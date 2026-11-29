@@ -191,9 +191,66 @@ type DetectRequest =
     removals: List<Conflicts.Removal> }
 
 
-/// Commit what <param request> names.
+/// Commit what <param request> names: the commit row and the stamping of its ops in one
+/// `Store.apply`, so a commit never holds nothing. Refuses, writing nothing, when no op of the
+/// request is in the draft.
 let commit(request: CommitRequest): Result<Committed, Failure> =
+  if request.collapse && request.branchId == Branch.mainBranchId then
+    // a collapse that fails is no reason to refuse: the draft still commits, every naming in it
+    let _ = discard(request.branchId, DiscardWhat.Collapse)
+    ()
+
+  commitTrying(request, 3)
+
+
+/// The same commit, made by the F# action. Kept to measure the two against each other.
+let commitInFSharp(request: CommitRequest): Result<Committed, Failure> =
   Builtin.scmCommit(request)
+
+
+/// The commit id: the same work committed onto the same history gets the same id on any machine.
+/// The op ids are taken in the order given; callers sort them.
+let mintCommitHash(message: String, stamp: String, opIds: List<String>, parent: String): String =
+  let material = $"{message}|{stamp}|{parent}|" + Stdlib.String.join(opIds, ",")
+  let digest = Stdlib.Base16.encode(Stdlib.Crypto.sha256(Stdlib.Utf8.encode(material)))
+  Stdlib.String.toLowercase(Stdlib.String.first(digest, 16))
+
+
+let commitTrying(request: CommitRequest, tries: Int64): Result<Committed, Failure> =
+  let b = request.branchId
+  match Store.read([ Store.Read.Draft(b), Store.Read.Head(b), Store.Read.NextStamp ]) with
+  | [draft, head, stamp] ->
+    let draft = Store.ids(draft)
+    let selected =
+      match request.scope with
+      | Whole -> draft
+      | Only(ids) -> Stdlib.List.filter(ids, fun id -> Stdlib.List.contains(draft, id))
+
+    let toStamp = Stdlib.List.sort(Stdlib.List.unique(selected))
+    if Stdlib.List.isEmpty(toStamp) then
+      Error(Failure.Refused(Refusal.NothingToCommit))
+    else
+      let parent = Store.text(head)
+      let stamp = Store.text(stamp)
+      let hash = mintCommitHash(request.message, stamp, toStamp, parent)
+      let applied =
+        Store.apply(
+          [ Store.Expect.HeadIs(b, parent)
+            Store.Expect.NextStampIs(stamp)
+            Store.Expect.InDraft(b, toStamp) ],
+          [ Store.Write.AddCommit(b, hash, request.message, stamp, parent)
+            Store.Write.StampOps(b, hash, toStamp) ])
+
+      match applied with
+      | Ok(_) ->
+        Ok(Committed { hash = hash, stamped = Stdlib.List.length(toStamp), parent = parent })
+      | Error(Moved) ->
+        if tries > 1 then
+          commitTrying(request, tries - 1)
+        else
+          Error(Failure.Refused(Refusal.Moved))
+      | Error(other) -> Error(Failure.Refused(other))
+  | _ -> Error(Failure.Failed("the store answered the wrong number of reads"))
 
 
 let branch(action: BranchAction): Result<BranchDone, Failure> =

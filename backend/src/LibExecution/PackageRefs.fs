@@ -668,6 +668,12 @@ module Type =
     let resolution = p [ "SCM"; "Actions" ] "Resolution"
     let detectRequest = p [ "SCM"; "Actions" ] "DetectRequest"
 
+    /// The store primitives (`storeRead`, `storeApply`).
+    let storeRead = p [ "SCM"; "Store" ] "Read"
+    let storeAnswer = p [ "SCM"; "Store" ] "Answer"
+    let storeExpect = p [ "SCM"; "Store" ] "Expect"
+    let storeWrite = p [ "SCM"; "Store" ] "Write"
+
     /// A conflict as Dark holds it, which `scmMerge` and `scmDetect` answer with.
     let conflict = p [ "SCM"; "Conflicts" ] "Conflict"
     let candidate = p [ "SCM"; "Conflicts" ] "Candidate"

@@ -1,0 +1,55 @@
+module Darklang.SCM.Store
+
+// The store's primitives for an SCM action written in Dark: read a snapshot, decide, then hand back
+// the writes together with what they were decided from. `apply` checks those facts and makes the
+// writes in one transaction, so an action cannot be left half-done, and a store that moved between
+// the read and the write gets nothing written and answers `Moved`.
+
+type Read =
+  /// The branch's draft: its uncommitted op ids, sorted.
+  | Draft(branchId: Uuid)
+
+  /// The newest commit the branch sees, "" for none.
+  | Head(branchId: Uuid)
+
+  /// The stamp the next commit gets.
+  | NextStamp
+
+
+type Answer =
+  | Ids(ids: List<String>)
+  | Text(text: String)
+
+
+type Expect =
+  | HeadIs(branchId: Uuid, hash: String)
+  | NextStampIs(stamp: String)
+  | InDraft(branchId: Uuid, opIds: List<String>)
+
+
+type Write =
+  | AddCommit(branchId: Uuid, hash: String, message: String, stamp: String, parent: String)
+  | StampOps(branchId: Uuid, hash: String, opIds: List<String>)
+
+
+/// Answers each of <param reads>, in order, from one snapshot.
+let read(reads: List<Read>): List<Answer> =
+  Builtin.storeRead(reads)
+
+
+/// Makes <param writes> in one transaction if every one of <param expects> still holds. Ok is how
+/// many rows the writes touched.
+let apply(expects: List<Expect>, writes: List<Write>): Result<Int64, Actions.Refusal> =
+  Builtin.storeApply(expects, writes)
+
+
+let ids(answer: Answer): List<String> =
+  match answer with
+  | Ids(ids) -> ids
+  | Text(_) -> []
+
+
+let text(answer: Answer): String =
+  match answer with
+  | Text(text) -> text
+  | Ids(_) -> ""

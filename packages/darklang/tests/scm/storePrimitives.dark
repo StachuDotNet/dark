@@ -1,0 +1,69 @@
+module Darklang.SCM.Tests.StorePrimitives
+
+// A commit made in Dark over the store primitives: the same id the F# action mints, and nothing
+// written when the store moved between the read and the write.
+
+test aCommitIdReDerivesFromItsInputs =
+  SCM.Actions.mintCommitHash(
+    "golden base",
+    "2026-11-04T20:10:35.255Z",
+    [ "05688f70-c0f0-12cc-f1c2-035b658b6942"
+      "37d93c5f-8987-c288-4460-1b79149105a4"
+      "528bf3bb-f0c5-dd8d-9ed3-35920bb5ade1"
+      "5987b23d-c8b6-95c0-436e-5d04ab133acc"
+      "a710664a-8dc4-8cb0-9345-a3564d19cd77"
+      "c7b9ab6f-9c0b-d3f9-5680-663e89d8d3ef" ],
+    "1a9c847662c364f5")
+  |> Stdlib.Test.equal("c3a61814e3828ab0")
+
+
+let headOf(b: Uuid): String =
+  match SCM.Store.read([ SCM.Store.Read.Head(b) ]) with
+  | [head] -> SCM.Store.text(head)
+  | _ -> ""
+
+
+let draftOf(b: Uuid): List<String> =
+  match SCM.Store.read([ SCM.Store.Read.Draft(b) ]) with
+  | [draft] -> SCM.Store.ids(draft)
+  | _ -> []
+
+
+test aCommitTakesTheDraftAndBecomesTheHead =
+  let main = Authoring.main()
+  let setup = Authoring.author("StoreTestCommit", "let c(): Int64 = 7001")
+  let draft = draftOf(main)
+  let committed =
+    SCM.Actions.commit(
+      SCM.Actions.CommitRequest
+        { branchId = main
+          message = "store test: commit"
+          scope = SCM.Actions.CommitScope.Whole
+          collapse = false })
+
+  match committed with
+  | Ok(c) ->
+    Stdlib.Test.all(
+      [ Authoring.ok(setup)
+        c.stamped |> Stdlib.Test.equal(Stdlib.List.length(draft))
+        draftOf(main) |> Stdlib.Test.equal([])
+        headOf(main) |> Stdlib.Test.equal(c.hash) ])
+  | Error(e) -> Stdlib.Test.fail($"commit refused: {e}")
+
+
+test aWriteDecidedOnAStaleHeadWritesNothing =
+  let main = Authoring.main()
+  let setup = Authoring.author("StoreTestStale", "let s(): Int64 = 7002")
+  let head = headOf(main)
+  let draft = draftOf(main)
+  let applied =
+    SCM.Store.apply(
+      [ SCM.Store.Expect.HeadIs(main, "not-the-head") ],
+      [ SCM.Store.Write.AddCommit(main, "0000000000000000", "stale", "", head)
+        SCM.Store.Write.StampOps(main, "0000000000000000", draft) ])
+
+  Stdlib.Test.all(
+    [ Authoring.ok(setup)
+      applied |> Stdlib.Test.equal(Error(SCM.Actions.Refusal.Moved))
+      headOf(main) |> Stdlib.Test.equal(head)
+      draftOf(main) |> Stdlib.Test.equal(draft) ])

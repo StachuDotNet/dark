@@ -215,6 +215,32 @@ let private markerCommitOn
   insertCommit conn b housekeeping hash message stamp parent
   hash
 
+/// Stamp <param b>'s uncommitted ops among <param opIds> with commit <param hash>, and move what they
+/// wrote to the branch's committed layer. Returns how many ops it stamped.
+let private stampOpsOn
+  (conn : SqliteConnection)
+  (b : PT.BranchId)
+  (hash : string)
+  (opIds : List<string>)
+  : int =
+  let stamped =
+    exec
+      conn
+      "UPDATE package_ops SET commit_hash = @hash
+       WHERE branch_id = @b AND commit_hash IS NULL
+         AND id IN (SELECT value FROM json_each(@ids))"
+      [ "@hash", box hash; "@b", box (string b); "@ids", box (jsonStrings opIds) ]
+  let ctx = PreparedBatch.newCtx conn
+  try
+    Layers.commitRowsOf
+      ctx
+      b
+      "op_id IN (SELECT id FROM package_ops WHERE branch_id = $branch AND commit_hash = $hash)"
+      (fun cmd -> PreparedBatch.p cmd "$hash" hash)
+  finally
+    PreparedBatch.disposeCtx ctx
+  stamped
+
 /// Stamp <param b>'s uncommitted ops among <param opIds> with a new commit under <param message>, and
 /// move what they wrote to the branch's committed layer. None when none of them is uncommitted.
 let private commitDraftOpsOn
@@ -238,24 +264,7 @@ let private commitDraftOpsOn
     let stamp = nextStampOn conn
     let hash = mintCommitHash message stamp (sortOrdinal toStamp) parent
     insertCommit conn b false hash message stamp parent
-    let _ =
-      exec
-        conn
-        "UPDATE package_ops SET commit_hash = @hash
-         WHERE branch_id = @b AND commit_hash IS NULL
-           AND id IN (SELECT value FROM json_each(@ids))"
-        [ "@hash", box hash
-          "@b", box (string b)
-          "@ids", box (jsonStrings toStamp) ]
-    let ctx = PreparedBatch.newCtx conn
-    try
-      Layers.commitRowsOf
-        ctx
-        b
-        "op_id IN (SELECT id FROM package_ops WHERE branch_id = $branch AND commit_hash = $hash)"
-        (fun cmd -> PreparedBatch.p cmd "$hash" hash)
-    finally
-      PreparedBatch.disposeCtx ctx
+    let _ = stampOpsOn conn b hash toStamp
     Some hash
 
 /// Delete what <param opIds> are on <param b>: their rows in the layered projections, then the ops.
@@ -847,6 +856,86 @@ let commit
         Ok { hash = hash; stamped = stamped; parent = parent })
   with e ->
     Error(Failed e.Message)
+
+
+// ---------------------------------------------------------------------------------------------
+// store primitives: Dark reads, decides, and hands back the writes with what it read
+// ---------------------------------------------------------------------------------------------
+
+type StoreRead =
+  /// The branch's draft: its uncommitted op ids, sorted.
+  | Draft of PT.BranchId
+  /// The newest commit the branch sees, "" for none.
+  | Head of PT.BranchId
+  /// The stamp the next commit gets.
+  | NextStamp
+
+type StoreAnswer =
+  | Ids of List<string>
+  | Text of string
+
+/// What a write was decided from. `apply` checks each inside its transaction, and writes nothing if
+/// one no longer holds.
+type StoreExpect =
+  | HeadIs of PT.BranchId * string
+  | NextStampIs of string
+  | InDraft of PT.BranchId * List<string>
+
+type StoreWrite =
+  | AddCommit of
+    branch : PT.BranchId *
+    hash : string *
+    message : string *
+    stamp : string *
+    parent : string
+  | StampOps of branch : PT.BranchId * hash : string * opIds : List<string>
+
+let private readOn (conn : SqliteConnection) (r : StoreRead) : StoreAnswer =
+  match r with
+  | Draft b ->
+    let where, ps = draftWhere b
+    Ids(
+      ids
+        conn
+        ("SELECT p.id FROM package_ops p WHERE " + where + " ORDER BY p.id")
+        ps
+    )
+  | Head b -> Text(parentCommitOn conn b)
+  | NextStamp -> Text(nextStampOn conn)
+
+/// Answer <param reads> from one snapshot of the store.
+let read (reads : List<StoreRead>) : List<StoreAnswer> =
+  use conn = LibDB.Sqlite.openConnection (LibDB.Sqlite.connString)
+  use _tx = conn.BeginTransaction(true)
+  reads |> List.map (readOn conn)
+
+/// Write <param writes> in one transaction if every one of <param expects> still holds; `Moved` and
+/// nothing written if one does not. Returns how many rows the writes touched.
+let apply
+  (expects : List<StoreExpect>)
+  (writes : List<StoreWrite>)
+  : Result<int64, Refusal> =
+  transact (fun conn ->
+    let holds (e : StoreExpect) =
+      match e with
+      | HeadIs(b, h) -> parentCommitOn conn b = h
+      | NextStampIs s -> nextStampOn conn = s
+      | InDraft(b, wanted) ->
+        match readOn conn (Draft b) with
+        | Ids draft ->
+          let draft = Set.ofList draft
+          wanted |> List.forall (fun id -> Set.contains id draft)
+        | Text _ -> false
+    if not (List.forall holds expects) then
+      Error Moved
+    else
+      let wrote (w : StoreWrite) : int64 =
+        match w with
+        | AddCommit(b, hash, message, stamp, parent) ->
+          insertCommit conn b false hash message stamp parent
+          1L
+        | StampOps(b, hash, opIds) -> int64 (stampOpsOn conn b hash opIds)
+      Ok(writes |> List.sumBy wrote))
 
 
 // ---------------------------------------------------------------------------------------------

@@ -336,6 +336,47 @@ let private resolve
   | other -> Exception.raiseInternal "unknown Resolution" [ "got", other ]
 
 
+// --- store primitives ------------------------------------------------------------------------
+
+let private uuidOf (d : Dval) : PT.BranchId =
+  match d with
+  | DUuid g -> branch g
+  | other -> Exception.raiseInternal "expected a Uuid" [ "got", other ]
+
+let private storeReadFromDT (d : Dval) : Actions.StoreRead =
+  match d with
+  | DEnum(_, _, _, "Draft", [ b ]) -> Actions.Draft(uuidOf b)
+  | DEnum(_, _, _, "Head", [ b ]) -> Actions.Head(uuidOf b)
+  | DEnum(_, _, _, "NextStamp", []) -> Actions.NextStamp
+  | other -> Exception.raiseInternal "unknown Store.Read" [ "got", other ]
+
+let private storeAnswerToDT (a : Actions.StoreAnswer) : Dval =
+  match a with
+  | Actions.Ids ids ->
+    enumCase Refs.storeAnswer "Ids" [ ids |> List.map DString |> Dval.list KTString ]
+  | Actions.Text s -> enumCase Refs.storeAnswer "Text" [ DString s ]
+
+let private storeExpectFromDT (d : Dval) : Actions.StoreExpect =
+  match d with
+  | DEnum(_, _, _, "HeadIs", [ b; DString h ]) -> Actions.HeadIs(uuidOf b, h)
+  | DEnum(_, _, _, "NextStampIs", [ DString s ]) -> Actions.NextStampIs s
+  | DEnum(_, _, _, "InDraft", [ b; DList(_, Items(ids)) ]) ->
+    Actions.InDraft(uuidOf b, strings ids)
+  | other -> Exception.raiseInternal "unknown Store.Expect" [ "got", other ]
+
+let private storeWriteFromDT (d : Dval) : Actions.StoreWrite =
+  match d with
+  | DEnum(_,
+          _,
+          _,
+          "AddCommit",
+          [ b; DString hash; DString message; DString stamp; DString parent ]) ->
+    Actions.AddCommit(uuidOf b, hash, message, stamp, parent)
+  | DEnum(_, _, _, "StampOps", [ b; DString hash; DList(_, Items(ids)) ]) ->
+    Actions.StampOps(uuidOf b, hash, strings ids)
+  | other -> Exception.raiseInternal "unknown Store.Write" [ "got", other ]
+
+
 let fns (pm : PT.PackageManager) : List<BuiltInFn> =
   [ { name = fn "scmCommit" 0
       typeParams = []
@@ -565,6 +606,53 @@ let fns (pm : PT.PackageManager) : List<BuiltInFn> =
         | _ -> incorrectArgs ())
       previewable = Pure
       callEffects = Set.empty
+      deprecated = NotDeprecated }
+
+
+    { name = fn "storeRead" 0
+      typeParams = []
+      parameters = [ Param.make "reads" (TList(tref Refs.storeRead)) "what to read" ]
+      returnType = TList(tref Refs.storeAnswer)
+      description =
+        "Answers each of <param reads>, in order, from one snapshot of the store."
+      fn =
+        (function
+        | _, _, _, [| reads |] ->
+          Actions.read (listOf storeReadFromDT reads)
+          |> List.map storeAnswerToDT
+          |> Dval.list (kt Refs.storeAnswer)
+        | _ -> incorrectArgs ())
+      previewable = Impure
+      callEffects = set [ Effect.PackageRead ]
+      deprecated = NotDeprecated }
+
+
+    { name = fn "storeApply" 0
+      typeParams = []
+      parameters =
+        [ Param.make
+            "expects"
+            (TList(tref Refs.storeExpect))
+            "what the writes were decided from"
+          Param.make "writes" (TList(tref Refs.storeWrite)) "the writes" ]
+      returnType = TypeReference.result TInt64 (tref Refs.refusal)
+      description =
+        "Makes <param writes> in one transaction if every one of <param expects> still holds, "
+        + "and answers how many rows they touched. Writes nothing, and answers Moved, if one "
+        + "does not."
+      fn =
+        (function
+        | _, _, _, [| expects; writes |] ->
+          match
+            Actions.apply
+              (listOf storeExpectFromDT expects)
+              (listOf storeWriteFromDT writes)
+          with
+          | Ok n -> Dval.resultOk KTInt64 (kt Refs.refusal) (DInt64 n)
+          | Error r -> Dval.resultError KTInt64 (kt Refs.refusal) (refusalToDT r)
+        | _ -> incorrectArgs ())
+      previewable = Impure
+      callEffects = set [ Effect.PackageRead; Effect.PackageWrite ]
       deprecated = NotDeprecated } ]
 
 
