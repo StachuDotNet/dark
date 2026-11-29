@@ -234,7 +234,12 @@ module Registry =
 
   let acceptsSync(): Accepts.Accepts =
     Accepts.subcommands(
-      [ ("have", Accepts.between(1, 1, []))
+      [ ("status", Accepts.nothing())
+        ("add", Accepts.between(1, 1, []))
+        ("now", Accepts.nothing())
+        ("off", Accepts.nothing())
+        ("watch", Accepts.nothing())
+        ("have", Accepts.between(1, 1, []))
         ("export", Accepts.between(2, 2, []))
         ("import", Accepts.between(1, 1, []))
         ("serve", Accepts.withValues([ "--bind", "--port" ], Accepts.nothing()))

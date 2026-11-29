@@ -133,10 +133,15 @@ test aResolutionTravels = withTwo(fun(a, b) ->
 
 /// A hub's token is printed once, kept only as a hash, and stops working when revoked.
 test aTokenIsShownOnceAndRevoked = Instance.withInstance(fun h ->
-  let made = Instance.call(h, Instance.command([ "sync", "token", "new", "me" ]))
+  let made =
+    Instance.call(h, Instance.command([ "sync", "token", "new", "me" ]))
+
   let secret = Stdlib.String.trim(made.stdout)
   let listed = Instance.said(h, [ "sync", "token", "list" ])
-  let kept = Stdlib.Cli.File.readText($"{h.dir}/sync/tokens.json") |> Stdlib.Result.withDefault("")
+  let kept =
+    Stdlib.Cli.File.readText($"{h.dir}/sync/tokens.json")
+    |> Stdlib.Result.withDefault("")
+
   let revoked = Instance.said(h, [ "sync", "token", "revoke", "me" ])
   let after = Instance.said(h, [ "sync", "token", "list" ])
   Stdlib.Test.all(
@@ -145,5 +150,327 @@ test aTokenIsShownOnceAndRevoked = Instance.withInstance(fun h ->
       Instance.doesNotSay(listed, secret, "the list never shows the token")
       Instance.doesNotSay(kept, secret, "the hub keeps only its hash")
       Instance.says(revoked, "revoked", "revoking says so")
-      Instance.says(after, "no tokens", "a revoked token is gone from the list") ]))
+      Instance.says(
+        after,
+        "no tokens",
+        "a revoked token is gone from the list") ]))
 
+
+// Through a hub
+
+/// A hub serving from instance <param h> on a port of its own, its log beside its store.
+type Hub =
+  { instance: Instance.T
+    url: String
+    process: Stdlib.Cli.Process.ProcessHandle }
+
+
+/// A port of the hub's own: from its directory, which no other instance shares. Not a random draw:
+/// a seeded run draws the same number in every test.
+let portFor(h: Instance.T): Int64 =
+  let digest =
+    Stdlib.Crypto.sha256(Stdlib.Utf8.encode(h.dir)) |> Stdlib.Bytes.toList
+
+  let n =
+    digest
+    |> Stdlib.List.take(2)
+    |> Stdlib.List.fold(0, fun(acc, b) -> acc * 256 + Stdlib.UInt8.toInt64(b))
+
+  20000 + n % 10000
+
+
+let startHub(h: Instance.T): Hub =
+  let port = portFor(h)
+  let env =
+    Instance.env(h)
+    |> Stdlib.List.map(fun((k, v)) -> Stdlib.Cli.Process.shellQuote($"{k}={v}"))
+    |> Stdlib.String.join(" ")
+
+  let cli = Stdlib.Cli.Process.shellQuote(h.cli)
+  let command =
+    $"exec /usr/bin/env {env} {cli} sync serve --port {Stdlib.display(port)} > {h.dir}/hub.log 2>&1"
+
+  Hub
+    { instance = h
+      url = $"http://127.0.0.1:{Stdlib.display(port)}"
+      process = Stdlib.Cli.Process.spawn(command) }
+
+
+let stopHub(hub: Hub): Unit =
+  let _ = Stdlib.Cli.Process.terminate(hub.process)
+  ()
+
+
+/// A client command: HTTP to this machine is opened for it, as a tailnet hub needs
+/// `http.private`.
+let client(
+  i: Instance.T,
+  args: List<String>,
+  stdin: Option<String>)
+  : Stdlib.Cli.Process.Output =
+  Instance.call(
+    i,
+    { Instance.command(args) with
+        stdin = stdin
+        env = [ ("DARK_CONFIG_HTTP_LOOPBACK", "on") ] })
+
+
+let said(out: Stdlib.Cli.Process.Output): String =
+  out.stdout + out.stderr
+
+
+let token(hub: Hub, person: String, flags: List<String>): String =
+  let out =
+    Instance.call(
+      hub.instance,
+      Instance.command(
+        Stdlib.List.concat([ "sync", "token", "new", person ], flags)))
+
+  Stdlib.String.trim(out.stdout)
+
+
+/// Join <param i> to <param hub> as <param person>. The watcher `add` starts is stopped again:
+/// these tests sync by hand, with `dark sync now`.
+let join(hub: Hub, i: Instance.T, person: String): Stdlib.Cli.Process.Output =
+  joinWith(hub, i, token(hub, person, []))
+
+
+let joinWith(
+  hub: Hub,
+  i: Instance.T,
+  secret: String)
+  : Stdlib.Cli.Process.Output =
+  let _ = waitForHub(hub.url, 60)
+  let out = client(i, [ "sync", "add", hub.url ], Some(secret))
+  let _ = stopWatcher(i)
+  out
+
+
+/// Stop the watcher `add` started, keeping the link.
+let stopWatcher(i: Instance.T): Unit =
+  match Stdlib.Cli.File.readText($"{i.dir}/sync/watch.pid") with
+  | Ok(text) ->
+    match Stdlib.Int64.parse(Stdlib.String.trim(text)) with
+    | Ok(n) ->
+      match Stdlib.Cli.Posix.Pid.fromInt64(n) with
+      | Ok(pid) ->
+        let _ = Stdlib.Cli.Process.kill(pid)
+        let _ = Stdlib.Cli.Process.waitFor(pid)
+        ()
+      | Error(_) -> ()
+    | Error(_) -> ()
+  | Error(_) -> ()
+
+
+let now(i: Instance.T): String =
+  said(client(i, [ "sync", "now" ], None))
+
+
+/// A hub and two stores joined to it as <param people>.
+let withHub(
+  people: (String * String),
+  f: (Hub, Instance.T, Instance.T) -> Stdlib.Test.Result)
+  : Stdlib.Test.Result =
+  Instance.withInstance(fun h ->
+    withTwo(fun(a, b) ->
+      let hub = startHub(h)
+      let (pa, pb) = people
+      let joinedA = join(hub, a, pa)
+      let joinedB = join(hub, b, pb)
+      let result =
+        if joinedA.exitCode != 0 then
+          Stdlib.Test.fail($"a couldn't join: {said(joinedA)}")
+        else if joinedB.exitCode != 0 then
+          Stdlib.Test.fail($"b couldn't join: {said(joinedB)}")
+        else
+          f(hub, a, b)
+
+      let _ = stopHub(hub)
+      result))
+
+
+test aSaveReachesTheOtherStoreThroughTheHub = withHub(
+  ("me", "me"),
+  fun(_, a, b) ->
+    let _ = define(a, "let viaHub(): String = \"through the hub\"\n")
+    let sent = now(a)
+    let took = now(b)
+    let again = now(b)
+    Stdlib.Test.all(
+      [ Instance.says(sent, "sent 2 ops", "a sends the fn and its name")
+        Instance.says(took, "took 2 ops", "b takes them")
+        Stdlib.Test.equal(value(b, "Me.Synced.viaHub()"), "through the hub")
+        Instance.says(again, "up to date", "nothing more the second time") ]))
+
+
+test aConflictThroughTheHubIsRecordedAndSettledEverywhere = withHub(
+  ("me", "me"),
+  fun(_, a, b) ->
+    let _ = define(a, "let f(): Int64 = 1\n")
+    let _ = now(a)
+    let _ = now(b)
+    let _ = edit(a, "f", "let f(): Int64 = 2\n")
+    let _ = edit(b, "f", "let f(): Int64 = 3\n")
+    let _ = now(a)
+    let _ = now(b)
+    let _ = now(a)
+    let inA = pendingIds(a)
+    let inB = pendingIds(b)
+    let _ = Instance.run(a, [ "conflicts", "override", "f", "A" ])
+    let _ = now(a)
+    let _ = now(b)
+    Stdlib.Test.all(
+      [ Stdlib.Test.expect(
+          Stdlib.List.length(inA) == 1,
+          $"one conflict on a: {inA}")
+
+        Stdlib.Test.equal(inA, inB)
+        Stdlib.Test.equal(pendingIds(b), [])
+        Stdlib.Test.equal(value(b, "Me.Synced.f()"), "2") ]))
+
+
+test aDraftGoesOnlyToItsOwnersStores = withHub(("alice", "bob"), fun(_, a, b) ->
+  let _ = define(a, "let draftOnly(): Int64 = 551177\n")
+  let _ = now(a)
+  let _ = now(b)
+  let before = value(b, "Me.Synced.draftOnly()")
+  let _ = Instance.run(a, [ "commit", "share it", "--yes" ])
+  let _ = now(a)
+  let _ = now(b)
+  Stdlib.Test.all(
+    [ Stdlib.Test.expect(before != "551177", $"bob has alice's draft: {before}")
+      Stdlib.Test.equal(value(b, "Me.Synced.draftOnly()"), "551177") ]))
+
+
+test aTokenTheHubDoesNotKnowIsRefused = Instance.withInstance(fun h ->
+  Instance.withInstance(fun a ->
+    let hub = startHub(h)
+    let _ = token(hub, "me", [])
+    let out = joinWith(hub, a, "not-a-token")
+    let status = said(client(a, [ "sync" ], None))
+    let _ = stopHub(hub)
+    Stdlib.Test.all(
+      [ Instance.exitedWith(out.exitCode, 1, "a refused join fails")
+        Instance.says(
+          said(out),
+          "doesn't take this machine's token",
+          "it says why")
+
+        Instance.says(status, "refused", "status says so") ])))
+
+
+test aRevokedTokenStopsWorking = withHub(("me", "me"), fun(hub, a, _) ->
+  let _ = Instance.run(hub.instance, [ "sync", "token", "revoke", "me" ])
+  let out = client(a, [ "sync", "now" ], None)
+  Stdlib.Test.all(
+    [ Instance.exitedWith(out.exitCode, 1, "a revoked token's sync fails")
+      Instance.says(
+        said(out),
+        "doesn't take this machine's token",
+        "it says why") ]))
+
+
+test aReadOnlyTokenSendsNothing = Instance.withInstance(fun h ->
+  withTwo(fun(a, b) ->
+    let hub = startHub(h)
+    let _ = joinWith(hub, a, token(hub, "me", [ "--read-only" ]))
+    let _ = join(hub, b, "me")
+    let _ = define(a, "let stays(): Int64 = 661188\n")
+    let _ = now(a)
+    let _ = now(b)
+    let there = value(b, "Me.Synced.stays()")
+    let _ = stopHub(hub)
+    Stdlib.Test.expect(
+      there != "661188",
+      $"a read-only store sent its work: {there}")))
+
+
+/// The hub goes away midway: nothing half-applied on either side, and the next sync catches up.
+test aDeadHubLeavesBothStoresWhole = withHub(("me", "me"), fun(hub, a, b) ->
+  let _ = define(a, "let late(): Int64 = 771199\n")
+  let _ = stopHub(hub)
+  let failed = client(a, [ "sync", "now" ], None)
+  let status = said(client(a, [ "sync" ], None))
+  let again = startHubOn(hub)
+  let _ = now(a)
+  let _ = now(b)
+  let _ = stopHub(again)
+  Stdlib.Test.all(
+    [ Instance.exitedWith(failed.exitCode, 1, "the sync fails")
+      Instance.says(status, "can't reach", "status says the hub is away")
+      Stdlib.Test.equal(value(b, "Me.Synced.late()"), "771199") ]))
+
+
+/// The same hub again, on the same port.
+let startHubOn(hub: Hub): Hub =
+  let h = hub.instance
+  let port =
+    Stdlib.String.split(hub.url, ":")
+    |> Stdlib.List.last
+    |> Stdlib.Option.withDefault("")
+
+  let env =
+    Instance.env(h)
+    |> Stdlib.List.map(fun((k, v)) -> Stdlib.Cli.Process.shellQuote($"{k}={v}"))
+    |> Stdlib.String.join(" ")
+
+  let cli = Stdlib.Cli.Process.shellQuote(h.cli)
+  let started =
+    { hub with
+        process =
+          Stdlib.Cli.Process.spawn(
+            $"exec /usr/bin/env {env} {cli} sync serve --port {port} >> {h.dir}/hub.log 2>&1") }
+
+  let _ = waitForHub(started.url, 60)
+  started
+
+
+let waitForHub(url: String, tries: Int64): Unit =
+  let out = Stdlib.Cli.Process.run("curl", [ "-sf", $"{url}/health" ])
+  match out with
+  | Ok(o) when o.exitCode == 0 -> ()
+  | _ ->
+    if tries <= 0 then
+      ()
+    else
+      let _ = Stdlib.Cli.Posix.sleep(500.0)
+      waitForHub(url, tries - 1)
+
+
+/// With the watcher on both sides, a save arrives without anyone asking.
+test theWatcherCarriesASave = withHub(("me", "me"), fun(hub, a, b) ->
+  let secret = token(hub, "me", [])
+  let _ = client(a, [ "sync", "add", hub.url ], Some(secret))
+  let _ = client(b, [ "sync", "add", hub.url ], Some(secret))
+  let _ = define(a, "let watched(): Int64 = 881100\n")
+  let arrived = arrives(b, "Me.Synced.watched()", "881100", 60)
+  let status = statusSettles(b, 40)
+  let _ = Instance.run(a, [ "sync", "off" ])
+  let _ = Instance.run(b, [ "sync", "off" ])
+  Stdlib.Test.all(
+    [ Stdlib.Test.expect(arrived, "the save reached b")
+      Instance.says(
+        status,
+        "sync: up to date with",
+        "status has the sync line") ]))
+
+
+let arrives(i: Instance.T, expr: String, expected: String, tries: Int64): Bool =
+  if value(i, expr) == expected then
+    true
+  else if tries <= 0 then
+    false
+  else
+    let _ = Stdlib.Cli.Posix.sleep(500.0)
+    arrives(i, expr, expected, tries - 1)
+
+
+/// The status line once the watcher's exchange has finished: it writes the line after the save
+/// is already in.
+let statusSettles(i: Instance.T, tries: Int64): String =
+  let status = said(client(i, [ "status" ], None))
+  if Stdlib.String.contains(status, "sync: up to date with") || tries <= 0 then
+    status
+  else
+    let _ = Stdlib.Cli.Posix.sleep(500.0)
+    statusSettles(i, tries - 1)

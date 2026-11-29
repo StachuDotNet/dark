@@ -462,7 +462,7 @@ let knownGood(
     ("traces", [ "inspect", run ])
     ("conflicts", [ "list" ])
     ("backups", [ "list" ])
-    ("sync", [ "have", "/dev/null" ])
+    ("sync", [ "status" ])
     ("permissions", [ "show", fnName ])
     ("effects", [ fnName ])
     ("typecheck", [ "Darklang.Stdlib.Bool" ])
