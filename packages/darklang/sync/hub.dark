@@ -1,0 +1,331 @@
+/// The hub: the one store every other store syncs through. `dark sync serve` answers four requests
+/// over HTTP, each with a bearer token: `POST /sync/hello`, `/sync/have`, `/sync/push` and
+/// `/sync/pull`, plus `GET /health`. What each answers is `Sync.Session`'s decision; this module
+/// keeps the files beside the store (the tokens, one record per store that syncs here) and speaks
+/// HTTP.
+module Darklang.Sync.Hub
+
+/// Everything sync keeps beside the store.
+let dir(): String =
+  Stdlib.Cli.Path.parent(LanguageTools.LocalStore.path()) + "/sync"
+
+
+let peersDir(): String =
+  dir() + "/peers"
+
+
+let tokensPath(): String =
+  dir() + "/tokens.json"
+
+
+/// Write <param text> to <param path> so no reader sees half of it, readable only by this user.
+let writePrivate(path: String, text: String): Result<Unit, String> =
+  match Stdlib.Cli.Unix.ensureDirectoryExists(Stdlib.Cli.Path.parent(path)) with
+  | Error(e) -> Error(e)
+  | Ok(_) ->
+    match Stdlib.Cli.File.writeAtomic(path, text) with
+    | Error(e) -> Error(Stdlib.display(e))
+    | Ok(_) ->
+      Stdlib.Cli.File.setPermissions(path, Stdlib.Cli.Posix.Modes.ownerOnly)
+      |> Stdlib.Result.mapError(fun e -> Stdlib.display(e))
+
+
+// Tokens
+
+/// One token the hub takes. Only its SHA-256 is kept, so a copy of the file lets nobody in. `id` is
+/// the hash's first 8 hex digits: what a person names to revoke one.
+type Token =
+  { id: String
+    hash: String
+    person: String
+    readOnly: Bool
+    label: String
+    createdAt: Int64
+    revokedAt: Option<Int64> }
+
+
+let hashOf(secret: String): String =
+  Stdlib.Base16.encode(Stdlib.Crypto.sha256(Stdlib.Utf8.encode(secret)))
+
+
+/// Every token the hub has made, revoked ones too. Read on every request, so a revoke counts from
+/// the next one.
+let tokens(): List<Token> =
+  match Stdlib.Cli.File.readText(tokensPath()) with
+  | Error(_) -> []
+  | Ok(text) -> Stdlib.Json.parse<List<Token>>(text) |> Stdlib.Result.withDefault([])
+
+
+let saveTokens(ts: List<Token>): Result<Unit, String> =
+  writePrivate(tokensPath(), Stdlib.Json.serialize<List<Token>>(ts))
+
+
+/// A new token for <param person>: the secret, shown once, and the record kept of it.
+let newToken(person: String, readOnly: Bool, label: String): Result<(String * Token), String> =
+  let secret =
+    Stdlib.List.range(1, 32)
+    |> Stdlib.List.map(fun _ -> Stdlib.UInt8.random(0u8, 255u8))
+    |> Stdlib.Bytes.fromList
+    |> Stdlib.Base16.encode
+
+  let hash = hashOf(secret)
+  let token =
+    Token
+      { id = Stdlib.String.first(hash, 8)
+        hash = hash
+        person = person
+        readOnly = readOnly
+        label = label
+        createdAt = Session.now()
+        revokedAt = None }
+
+  saveTokens(Stdlib.List.append(tokens(), token)) |> Stdlib.Result.map(fun _ -> (secret, token))
+
+
+/// <param t> is live, and <param which> is its id or its person.
+let names(t: Token, which: String): Bool =
+  t.revokedAt == None && (t.id == which || t.person == which)
+
+
+/// Revoke every live token whose id or person is <param which>. The ones revoked.
+let revoke(which: String): Result<List<Token>, String> =
+  let all = tokens()
+  let now = Session.now()
+  let revoked = all |> Stdlib.List.filter(fun t -> names(t, which))
+  let kept =
+    all |> Stdlib.List.map(fun t -> if names(t, which) then { t with revokedAt = Some(now) } else t)
+
+  match revoked with
+  | [] -> Ok([])
+  | _ -> saveTokens(kept) |> Stdlib.Result.map(fun _ -> revoked)
+
+
+/// The live token <param secret> is, if any. Compared in constant time.
+let check(secret: String): Option<Token> =
+  let presented = hashOf(secret)
+  tokens()
+  |> Stdlib.List.findFirst(fun t ->
+    t.revokedAt == None && Stdlib.Crypto.constantTimeEquals(presented, t.hash))
+
+
+// The stores that sync here
+
+let peerPath(id: String): String =
+  $"{peersDir()}/{id}.json"
+
+
+/// A store's id names a file, so only what an id can hold.
+let validId(id: String): Bool =
+  id != ""
+  && Stdlib.String.length(id) <= 64
+  && (Stdlib.String.toList(id)
+      |> Stdlib.List.all(fun c -> Stdlib.String.contains("0123456789abcdefABCDEF-", Stdlib.String.fromChar(c))))
+
+
+let peer(id: String): Option<Session.Peer> =
+  match Stdlib.Cli.File.readText(peerPath(id)) with
+  | Error(_) -> None
+  | Ok(text) -> Stdlib.Json.parse<Session.Peer>(text) |> Stdlib.Result.toOption
+
+
+let savePeer(p: Session.Peer): Unit =
+  let _ = writePrivate(peerPath(p.id), Stdlib.Json.serialize<Session.Peer>(p))
+  ()
+
+
+let peers(): List<Session.Peer> =
+  match Stdlib.Cli.FileSystem.listDirectory(peersDir()) with
+  | Error(_) -> []
+  | Ok(paths) ->
+    paths
+    |> Stdlib.List.filterMap(fun path ->
+      match Stdlib.Cli.File.readText(path) with
+      | Error(_) -> None
+      | Ok(text) -> Stdlib.Json.parse<Session.Peer>(text) |> Stdlib.Result.toOption)
+
+
+/// Trim the hub's journal once every store still syncing holds a fair amount more of it.
+let trimIfDue(): Unit =
+  let held = Session.heldByAll(peers())
+  let marker = dir() + "/trimmed"
+  let last =
+    Stdlib.Cli.File.readText(marker)
+    |> Stdlib.Result.toOption
+    |> Stdlib.Option.andThen(fun t -> Stdlib.Int64.parse(Stdlib.String.trim(t)) |> Stdlib.Result.toOption)
+    |> Stdlib.Option.withDefault(0)
+
+  if held - last >= 1000 then
+    let _ = Store.trim(held)
+    let _ = writePrivate(marker, Stdlib.display(held))
+    ()
+  else
+    ()
+
+
+let backupMarker(): String =
+  dir() + "/backed-up"
+
+
+/// A backup of the hub's store, once a day while it serves. The first is a day after it started.
+let backupIfDue(): Unit =
+  let now = Session.now()
+  let last =
+    Stdlib.Cli.File.readText(backupMarker())
+    |> Stdlib.Result.toOption
+    |> Stdlib.Option.andThen(fun t -> Stdlib.Int64.parse(Stdlib.String.trim(t)) |> Stdlib.Result.toOption)
+    |> Stdlib.Option.withDefault(now)
+
+  let marker = backupMarker()
+  if now - last >= 86400 then
+    let _ = writePrivate(marker, Stdlib.display(now))
+    let _ = LanguageTools.LocalStore.backups(LanguageTools.LocalStore.BackupAction.Create)
+    ()
+  else
+    ()
+
+
+// HTTP
+
+let json(status: Int64, body: String): Stdlib.Http.Response =
+  Stdlib.Http.responseWithJson(status, body)
+
+
+let refused(r: Session.Refusal): Stdlib.Http.Response =
+  let status =
+    match r with
+    | Token -> 401
+    | ReadOnly -> 403
+    | Owner(_) -> 403
+    | Apply(_) -> 503
+    | _ -> 409
+
+  json(status, Stdlib.Json.serialize<Session.Refusal>(r))
+
+
+let bearer(req: Stdlib.Http.Request): Option<String> =
+  match Stdlib.Http.Request.header(req, "authorization") with
+  | Some(v) ->
+    match Stdlib.String.splitFirst(Stdlib.String.trim(v), " ") with
+    | Some((scheme, secret)) when Stdlib.String.toLowercase(scheme) == "bearer" ->
+      Some(Stdlib.String.trim(secret))
+    | _ -> None
+  | None -> None
+
+
+let parsed(req: Stdlib.Http.Request): Result<'a, Stdlib.Http.Response> =
+  match Stdlib.Utf8.decode(req.body) with
+  | Error(_) -> Error(Stdlib.Http.badRequest("the body isn't UTF-8"))
+  | Ok(text) ->
+    Stdlib.Json.parse<'a>(text)
+    |> Stdlib.Result.mapError(fun e -> Stdlib.Http.badRequest(Stdlib.display(e)))
+
+
+let nowMs(): Int64 =
+  Stdlib.DateTime.subtractMs(Stdlib.DateTime.now(), Stdlib.DateTime.fromSeconds(0))
+
+
+/// What the hub logs about one request, as one JSON line on stdout.
+type LogLine =
+  { at: String
+    route: String
+    peer: String
+    status: Int64
+    ms: Int64 }
+
+
+let log(route: String, peerId: String, status: Int64, startedMs: Int64): Unit =
+  let line =
+    LogLine
+      { at = Stdlib.DateTime.toStringISO8601BasicDateTime(Stdlib.DateTime.now())
+        route = route
+        peer = peerId
+        status = status
+        ms = nowMs() - startedMs }
+
+  Stdlib.printLine(Stdlib.Json.serialize<LogLine>(line))
+
+
+/// The answer to one sync request from the holder of <param token>.
+let answer(route: String, req: Stdlib.Http.Request, token: Token): (String * Stdlib.Http.Response) =
+  let caller = Session.Caller { person = token.person, readOnly = token.readOnly }
+  match route with
+  | "hello" ->
+    match parsed<Session.Hello>(req) with
+    | Error(r) -> ("", r)
+    | Ok(h) ->
+      if Stdlib.Bool.not(validId(h.id)) then
+        (h.id, Stdlib.Http.badRequest("not a store id"))
+      else
+        match Session.welcome(h, caller, peer(h.id)) with
+        | Error(r) -> (h.id, refused(r))
+        | Ok((w, p)) ->
+          let _ = savePeer(p)
+          let _ = backupIfDue()
+          (h.id, json(200, Stdlib.Json.serialize<Session.Welcome>(w)))
+  | "have" -> ("", json(200, Stdlib.Json.serialize<Store.Holdings>(Store.holdings())))
+  | "push" ->
+    match parsed<Session.PushRequest>(req) with
+    | Error(r) -> ("", r)
+    | Ok(push) ->
+      // One push at a time: each finds the conflicts with what the last one brought.
+      let done =
+        Stdlib.Cli.File.withLock(dir() + "/push.lock", fun () ->
+          Session.pushed(push, caller, if validId(push.id) then peer(push.id) else None))
+
+      match done with
+      | Error(e) -> (push.id, Stdlib.Http.serverError(Stdlib.display(e)))
+      | Ok(Error(r)) -> (push.id, refused(r))
+      | Ok(Ok((pushed, p))) ->
+        let _ = savePeer(p)
+        (push.id, json(200, Stdlib.Json.serialize<Session.Pushed>(pushed)))
+  | "pull" ->
+    match parsed<Session.PullRequest>(req) with
+    | Error(r) -> ("", r)
+    | Ok(pull) ->
+      let all = peers()
+      let others = all |> Stdlib.List.filter(fun p -> p.id != pull.id)
+      match Session.pulled(pull, caller, if validId(pull.id) then peer(pull.id) else None, others) with
+      | Error(r) -> (pull.id, refused(r))
+      | Ok((changes, p)) ->
+        let _ = savePeer(p)
+        let _ = trimIfDue()
+        (pull.id, json(200, Stdlib.Json.serialize<Store.Changes>(changes)))
+  | _ -> ("", Stdlib.Http.notFound())
+
+
+/// The hub's router: `dark sync serve` runs it.
+let handle(req: Stdlib.Http.Request): Stdlib.Http.Response =
+  let started = nowMs()
+  let path = Stdlib.HttpServer.getPath(req)
+  let (route, peerId, response) =
+    match (req.method, Stdlib.String.split(path, "/") |> Stdlib.List.filter(fun s -> s != "")) with
+    | ("GET", [ "health" ]) -> ("health", "", Stdlib.Http.responseWithText(200, "ok"))
+    | ("POST", [ "sync", route ]) ->
+      match bearer(req) |> Stdlib.Option.andThen(check) with
+      | None -> (route, "", refused(Session.Refusal.Token))
+      | Some(token) ->
+        let (peerId, response) = answer(route, req, token)
+        (route, peerId, response)
+    | _ -> (path, "", Stdlib.Http.notFound())
+
+  let _ = log(route, peerId, response.statusCode, started)
+  response
+
+
+/// Serve the hub at <param address>:<param port> until stopped. <param onListening> runs once the
+/// port is bound.
+let serve(address: String, port: Stdlib.Net.Port, onListening: Unit -> Unit): Result<Unit, String> =
+  let config =
+    { Stdlib.HttpServer.Config.defaults(port) with
+        address = address
+        // a first sync carries what the other store lacks in one request
+        maxBodyBytes = 1073741824
+        middleware = [] }
+
+  let _ =
+    if Stdlib.Cli.File.exists(backupMarker()) then
+      Ok()
+    else
+      writePrivate(backupMarker(), Stdlib.display(Session.now()))
+
+  Stdlib.HttpServer.serve(config, handle, onListening)

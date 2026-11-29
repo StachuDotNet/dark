@@ -236,7 +236,9 @@ module Registry =
     Accepts.subcommands(
       [ ("have", Accepts.between(1, 1, []))
         ("export", Accepts.between(2, 2, []))
-        ("import", Accepts.between(1, 1, [])) ],
+        ("import", Accepts.between(1, 1, []))
+        ("serve", Accepts.withValues([ "--bind", "--port" ], Accepts.nothing()))
+        ("token", Accepts.between(1, 2, [ "--read-only" ])) ],
       Accepts.nothing())
 
 
