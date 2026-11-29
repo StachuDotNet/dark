@@ -20,6 +20,7 @@ let builtins (pm : PT.PackageManager) : Builtins =
       Libs.PM.ScmActions.builtins pm
       Libs.PM.Permissions.builtins ()
       Libs.PM.Store.builtins ()
+      Libs.PM.Sync.builtins ()
       Libs.PM.Scm.builtins ()
 
       // Traces (reader surface)

@@ -67,6 +67,7 @@
     <Compile Include="TestProcess.fs" />
     <Compile Include="PackageManager.fs" />
     <Compile Include="ScmActions.fs" />
+    <Compile Include="SyncStore.fs" />
     <Compile Include="PackageRefsGenerator.fs" />
     <Compile Include="UpgradeKeep.fs" />
     <Compile Include="Releases.fs" />

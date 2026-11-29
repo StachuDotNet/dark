@@ -748,6 +748,7 @@ module RuntimeError =
         | EvalApprovals -> "eval approvals require the trusted `dark eval` command"
         | PolicyChanges -> "policy changes require the trusted `dark permissions` command"
         | StoreBackups -> "store backups require the trusted `dark backups` command"
+        | Sync -> "syncing the store requires the trusted `dark sync` command"
         | PersonOnlySetting(key) ->
           $"code cannot change `{key}`, which decides what code may reach or what traces record. To change it yourself: `dark config set {key} on|off`"
 
