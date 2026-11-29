@@ -97,11 +97,109 @@ let executeImport(state: AppState, path: String): AppState =
         state
 
 
+// The hub
+
+/// The port a hub listens on unless told otherwise.
+val defaultPort = 7750
+
+
+/// `dark sync serve [--bind <address>] [--port <n>]`: be the hub, until stopped.
+let executeServe(state: AppState, args: List<String>): AppState =
+  let parsed =
+    Stdlib.List.fold(args, Ok(("127.0.0.1", defaultPort, "")), fun(acc, arg) ->
+      match acc with
+      | Error(e) -> Error(e)
+      | Ok((address, port, pending)) ->
+        match pending with
+        | "--bind" ->
+          match LanguageTools.Permissions.serverAddress(arg) with
+          | Some(a) -> Ok((a, port, ""))
+          | None -> Error($"--bind takes an IPv4 address or localhost, not {arg}")
+        | "--port" ->
+          match Stdlib.Int64.parse(arg) with
+          | Ok(n) -> Ok((address, n, ""))
+          | Error(_) -> Error($"--port takes a number, not {arg}")
+        | _ -> Ok((address, port, arg)))
+
+  match parsed with
+  | Error(e) ->
+    printErr(e)
+    failed(state)
+  | Ok((_, _, pending)) when pending != "" ->
+    printErr($"{pending} needs a value")
+    failed(state)
+  | Ok((address, n, _)) ->
+    match Stdlib.Net.Port.fromInt64(n) with
+    | Error(e) ->
+      printErr($"--port: {Stdlib.display(e)}")
+      failed(state)
+    | Ok(port) ->
+      let announce =
+        fun _ ->
+          Stderr.ok(
+            $"syncing through http://{address}:{Stdlib.display(n)} until stopped; one JSON line per request on stdout")
+
+      match Darklang.Sync.Hub.serve(address, port, announce) with
+      | Ok(_) -> state
+      | Error(e) ->
+        printErr($"couldn't serve: {e}")
+        failed(state)
+
+
+/// `dark sync token new <person> [--read-only]`: the token goes to stdout, once, and nowhere else.
+let executeTokenNew(state: AppState, person: String, readOnly: Bool): AppState =
+  match Darklang.Sync.Hub.newToken(person, readOnly, "") with
+  | Error(e) ->
+    printErr($"couldn't keep the token: {e}")
+    failed(state)
+  | Ok((secret, token)) ->
+    Stdlib.printLine(secret)
+    let reach = if readOnly then "reads" else "reads and writes"
+    printHint($"  token {token.id} for {person} {reach}; this is the only time it is shown.")
+    state
+
+
+/// `dark sync token list`
+let executeTokenList(state: AppState): AppState =
+  match Darklang.Sync.Hub.tokens() |> Stdlib.List.filter(fun t -> t.revokedAt == None) with
+  | [] ->
+    Stderr.ok("no tokens yet: `dark sync token new <person>` makes one.")
+    state
+  | live ->
+    live
+    |> Stdlib.List.iter(fun t ->
+      let reach = if t.readOnly then "read-only" else "read-write"
+      Stdlib.printLine($"{t.id}\t{t.person}\t{reach}"))
+
+    state
+
+
+/// `dark sync token revoke <id or person>`
+let executeTokenRevoke(state: AppState, which: String): AppState =
+  match Darklang.Sync.Hub.revoke(which) with
+  | Error(e) ->
+    printErr($"couldn't revoke: {e}")
+    failed(state)
+  | Ok([]) ->
+    printErr($"no live token is {which}.")
+    printHint("  `dark sync token list` lists them.")
+    failed(state)
+  | Ok(revoked) ->
+    revoked |> Stdlib.List.iter(fun t -> printOk($"revoked {t.id} ({t.person})"))
+    state
+
+
 let execute(state: AppState, args: List<String>): AppState =
   match args with
   | ["have", path] -> executeHave(state, path)
   | ["export", have, path] -> executeExport(state, have, path)
   | ["import", path] -> executeImport(state, path)
+  | ["serve", ...rest] -> executeServe(state, rest)
+  | ["token", "new", person] -> executeTokenNew(state, person, false)
+  | ["token", "new", person, "--read-only"] -> executeTokenNew(state, person, true)
+  | ["token", "new", "--read-only", person] -> executeTokenNew(state, person, true)
+  | ["token", "list"] -> executeTokenList(state)
+  | ["token", "revoke", which] -> executeTokenRevoke(state, which)
   | _ ->
     printErr($"""`dark sync {Stdlib.String.join(args, " ")}` isn't a form of this command.""")
     printHint("  `dark help sync` lists them.")
@@ -114,6 +212,10 @@ let help(_state: AppState): String =
     "  dark sync export <have-file> <file>    write everything here that store lacks"
     "  dark sync import <file>                take what another store exported"
     ""
+    "  dark sync serve [--bind <a>] [--port <n>]   be the hub (port 7750 unless told)"
+    "  dark sync token new <person> [--read-only]  a token for the hub, printed once"
+    "  dark sync token list | revoke <id or person>"
+    ""
     "  Carrying changes on a file: `have` on the store that is behind, `export`"
     "  against that file on the store that is ahead, `import` on the first again."
     "  Importing the same file twice changes nothing. A name changed on both is"
@@ -124,5 +226,6 @@ let help(_state: AppState): String =
 
 let complete(_state: AppState, args: List<String>): List<Completion.CompletionItem> =
   match args with
-  | [] -> [ "have", "export", "import" ] |> Stdlib.List.map(Completion.simple)
+  | [] -> [ "have", "export", "import", "serve", "token" ] |> Stdlib.List.map(Completion.simple)
+  | [ "token" ] -> [ "new", "list", "revoke" ] |> Stdlib.List.map(Completion.simple)
   | _ -> []
