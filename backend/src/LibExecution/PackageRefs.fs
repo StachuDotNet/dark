@@ -673,6 +673,29 @@ module Type =
     let conflict = p [ "SCM"; "Conflicts" ] "Conflict"
     let candidate = p [ "SCM"; "Conflicts" ] "Candidate"
 
+  /// What the sync store calls (`syncChangesSince`, `syncApply`, ...) are asked and answer.
+  module Sync =
+    let private p addl = p ("Sync" :: "Store" :: addl)
+    let cursor = p [] "Cursor"
+    let entry = p [] "Entry"
+    let naming = p [] "Naming"
+    let op = p [] "Op"
+    let commit = p [] "Commit"
+    let branch = p [] "Branch"
+    let nameBase = p [] "NameBase"
+    let blob = p [] "Blob"
+    let changes = p [] "Changes"
+    let opKey = p [] "OpKey"
+    let commitKey = p [] "CommitKey"
+    let branchState = p [] "BranchState"
+    let holdings = p [] "Holdings"
+    let held = p [] "Held"
+    let incoming = p [] "Incoming"
+    let found = p [] "Found"
+    let contact = p [] "Contact"
+    let applied = p [] "Applied"
+    let applyError = p [] "ApplyError"
+
 
 /// Traits are their own item kind.
 module Trait =

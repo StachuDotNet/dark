@@ -1,0 +1,671 @@
+/// The sync store calls (`LibDB.SyncStore`) between private copies of the test store, each at a
+/// path of its own. The exchange around them is Dark, and tested there
+/// (`packages/darklang/tests/cli/sync.dark`); the property test here plays its protocol over the
+/// same calls, with messages lost, repeated and replayed.
+module Tests.SyncStore
+
+open Expecto
+open Microsoft.Data.Sqlite
+
+open Prelude
+open TestUtils.TestUtils
+
+module PT = LibExecution.ProgramTypes
+module S = LibDB.SyncStore
+module Sqlite = LibDB.Sqlite
+module Batch = LibDB.PreparedBatch
+
+let private mainId = string PT.BranchId.Main
+
+let private openAt (store : string) : SqliteConnection =
+  Sqlite.openConnection (Sqlite.connStringFor store)
+
+let private execAt (store : string) (sql : string) (ps : List<string * obj>) : unit =
+  use conn = openAt store
+  use cmd = conn.CreateCommand()
+  cmd.CommandText <- sql
+  for (k, v) in ps do
+    cmd.Parameters.AddWithValue(k, v) |> ignore<SqliteParameter>
+  cmd.ExecuteNonQuery() |> ignore<int>
+
+let private rowsAt
+  (store : string)
+  (sql : string)
+  (ps : List<string * obj>)
+  (read : SqliteDataReader -> 'a)
+  : List<'a> =
+  use conn = openAt store
+  use cmd = conn.CreateCommand()
+  cmd.CommandText <- sql
+  for (k, v) in ps do
+    cmd.Parameters.AddWithValue(k, v) |> ignore<SqliteParameter>
+  use reader = cmd.ExecuteReader()
+  Sqlite.readRows read reader
+
+let private countAt
+  (store : string)
+  (sql : string)
+  (ps : List<string * obj>)
+  : int64 =
+  rowsAt store sql ps (fun r -> r.GetInt64 0)
+  |> List.tryHead
+  |> Option.defaultValue 0L
+
+let private idOf (store : string) : string =
+  rowsAt store "SELECT value FROM config_v0 WHERE key = 'instance.id'" [] (fun r ->
+    r.GetString 0)
+  |> List.tryHead
+  |> Option.defaultValue ""
+
+/// <param count> copies of the test store, each with an instance id of its own.
+let private withStores (count : int) (run : List<string> -> unit) : unit =
+  let directory = System.IO.Directory.CreateTempSubdirectory("sync-store-")
+  let stores =
+    [ 1..count ]
+    |> List.map (fun i ->
+      let path = System.IO.Path.Combine(directory.FullName, $"{i}.db")
+      match Sqlite.Backup.toTestBaseline Sqlite.currentDbPath path with
+      | Error error -> failtest $"{error}"
+      | Ok() -> ()
+      execAt
+        path
+        "INSERT OR REPLACE INTO config_v0 (key, value) VALUES ('instance.id', $id)"
+        [ "$id", box (string (System.Guid.NewGuid())) ]
+      path)
+  try
+    run stores
+  finally
+    SqliteConnection.ClearAllPools()
+    try
+      directory.Delete true
+    with _ ->
+      ()
+
+let private loc (name : string) : PT.PackageLocation =
+  { owner = "Tests"; modules = [ "Synced" ]; name = name }
+
+/// A fn under <param name> returning <param n>, as the two ops that add and name it.
+let private fnOps (name : string) (n : int64) : List<PT.PackageOp> =
+  let fn =
+    { testPackageFn [] (NEList.singleton "unit") PT.TInt64 (PT.EInt64(gid (), n)) with
+        hash = PT.Hash(System.Guid.NewGuid().ToString("N") + $"{n:x16}") }
+  [ PT.PackageOp.AddFn fn
+    PT.PackageOp.SetName(loc name, PT.Reference.PackageFn fn.hash, None) ]
+
+/// Write in one transaction of <param store>'s own, the way an action does.
+let private inTx (store : string) (f : Batch.Ctx -> 'a) : 'a =
+  use conn = openAt store
+  use tx = conn.BeginTransaction()
+  let ctx = Batch.newCtx conn
+  let r =
+    try
+      f ctx
+    finally
+      Batch.disposeCtx ctx
+  tx.Commit()
+  r
+
+/// Author <param ops> into <param store>'s main draft and fold them. The ids of the new ones.
+let private author (store : string) (ops : List<PT.PackageOp>) : List<string> =
+  inTx store (fun ctx ->
+    LibDB.Inserts.storeAndFoldOn
+      ctx
+      PT.BranchId.Main
+      "op"
+      (fun _ -> LibDB.OriginTs.next ())
+      (fun _ -> None)
+      ops)
+  |> List.map (fun op -> string (LibDB.Inserts.computeOpHash op))
+
+/// Drop the main draft's ops <param ids> and what they wrote, as a discard does.
+let private discard (store : string) (ids : List<string>) : unit =
+  inTx store (fun ctx ->
+    let json = Sqlite.jsonStrings ids
+    LibDB.Layers.dropRowsOf
+      ctx
+      PT.BranchId.Main
+      "op_id IN (SELECT value FROM json_each($ids))"
+      (fun cmd -> Batch.p cmd "$ids" json)
+    use cmd = ctx.conn.CreateCommand()
+    cmd.CommandText <-
+      "DELETE FROM package_ops
+       WHERE branch_id = $b AND commit_hash IS NULL AND id IN (SELECT value FROM json_each($ids))"
+    cmd.Parameters.AddWithValue("$b", mainId) |> ignore<SqliteParameter>
+    cmd.Parameters.AddWithValue("$ids", json) |> ignore<SqliteParameter>
+    cmd.ExecuteNonQuery() |> ignore<int>)
+
+/// Commit <param store>'s whole main draft, as `commit` does. Nothing when the draft is empty.
+let private commit (store : string) (message : string) : unit =
+  inTx store (fun ctx ->
+    let exec (sql : string) (ps : List<string * obj>) =
+      use cmd = ctx.conn.CreateCommand()
+      cmd.CommandText <- sql
+      for (k, v) in ps do
+        cmd.Parameters.AddWithValue(k, v) |> ignore<SqliteParameter>
+      cmd.ExecuteNonQuery()
+    let hash = System.Guid.NewGuid().ToString("N")
+    let moved =
+      exec
+        "UPDATE package_ops SET commit_hash = $h WHERE branch_id = $b AND commit_hash IS NULL"
+        [ "$h", box hash; "$b", box mainId ]
+    if moved > 0 then
+      exec
+        "INSERT INTO commits (hash, branch_id, message, origin_ts) VALUES ($h, $b, $m, $ts)"
+        [ "$h", box hash
+          "$b", box mainId
+          "$m", box message
+          "$ts", box (LibDB.OriginTs.next ()) ]
+      |> ignore<int>
+      LibDB.Layers.commitRowsOf
+        ctx
+        PT.BranchId.Main
+        "op_id IN (SELECT id FROM package_ops WHERE branch_id = $branch AND commit_hash = $hash)"
+        (fun cmd -> Batch.p cmd "$hash" hash))
+
+let private fnAt (store : string) (name : string) : Option<string> =
+  rowsAt store "SELECT item_hash FROM locations
+     WHERE owner = 'Tests' AND modules = 'Synced' AND name = $n AND branch_id = $b AND live = 1
+     ORDER BY draft DESC LIMIT 1" [ "$n", box name; "$b", box mainId ] (fun r ->
+    r.GetString 0)
+  |> List.tryHead
+  |> Option.filter (fun h -> h <> "")
+
+let private applyAt (store : string) (changes : S.Changes) : S.Applied =
+  match S.apply store changes [] S.Again with
+  | Ok a -> a
+  | Error e -> failtest $"apply failed: {e}"
+
+let private since (store : string) (c : S.Cursor) =
+  S.changesSince store c "elsewhere" [] 10000L
+
+let private mainDraft (store : string) : List<string> =
+  rowsAt
+    store
+    "SELECT id FROM package_ops WHERE commit_hash IS NULL AND branch_id = $b"
+    [ "$b", box mainId ]
+    (fun r -> r.GetString 0)
+
+
+let whatArrivesAppliesOnce =
+  testCase "what one store sends applies to another once"
+  <| fun () ->
+    withStores 2 (fun stores ->
+      let a, b = stores[0], stores[1]
+      let start = S.cursor a
+      let _ = author a (fnOps "once" 1L)
+      let changes = since a start
+      let first = applyAt b changes
+      let again = applyAt b changes
+      Expect.equal first.ops 2L "the fn and its name"
+      Expect.equal (fnAt b "once") (fnAt a "once") "the name resolves there"
+      Expect.equal again.ops 0L "the second time takes no op"
+      Expect.equal again.entries 0L "and no journal entry")
+
+let aDiscardTravels =
+  testCase "a discarded draft is removed from the other store"
+  <| fun () ->
+    withStores 2 (fun stores ->
+      let a, b = stores[0], stores[1]
+      let start = S.cursor a
+      let added = author a (fnOps "gone" 2L)
+      let first = since a start
+      discard a added
+      let second = since a first.upTo
+      let _ = applyAt b first
+      Expect.isSome (fnAt b "gone") "it arrived"
+      let after = applyAt b second
+      Expect.equal after.dropped 2L "both ops went"
+      Expect.isNone (fnAt b "gone") "and the name with them"
+      let again = applyAt b second
+      Expect.equal again.dropped 0L "a removal applies once")
+
+let aCommitOutlivesADiscardElsewhere =
+  testCase
+    "a draft committed on one store and discarded on another stays committed on both"
+  <| fun () ->
+    withStores 2 (fun stores ->
+      let a, b = stores[0], stores[1]
+      let start = S.cursor a
+      let added = author a (fnOps "both" 3L)
+      let first = since a start
+      let bStart = S.cursor b
+      let _ = applyAt b first
+      commit b "keep"
+      let fromB = since b bStart
+      discard a added
+      let fromA = since a first.upTo
+      let _ = applyAt a fromB
+      let _ = applyAt b fromA
+      let committed store =
+        countAt
+          store
+          "SELECT COUNT(*) FROM package_ops
+           WHERE id IN (SELECT value FROM json_each($ids)) AND commit_hash IS NOT NULL"
+          [ "$ids", box (Sqlite.jsonStrings added) ]
+      Expect.equal (committed b) 2L "b keeps the committed op"
+      Expect.equal (committed a) 2L "a takes the commit back")
+
+let draftsStayWithTheirOwner =
+  testCase "a draft that came from another person's store stays where it is"
+  <| fun () ->
+    withStores 2 (fun stores ->
+      let a, hub = stores[0], stores[1]
+      let fromA = (S.changesSince a (S.cursor a) "x" [] 1L).from
+      let start = S.cursor a
+      let added = author a (fnOps "draft" 4L)
+      let first = since a start
+      commit a "sync"
+      let second = since a first.upTo
+      let hubStart = S.cursor hub
+      let _ = applyAt hub first
+      let hidden = S.changesSince hub hubStart "someone" [ fromA ] 10000L
+      let shown = S.changesSince hub hubStart "someone" [] 10000L
+      Expect.isEmpty hidden.ops "another person gets none of the draft"
+      Expect.equal
+        (List.length shown.ops)
+        2
+        "the owner's other stores get all of it"
+      let _ = applyAt hub second
+      let committed = S.changesSince hub hubStart "someone" [ fromA ] 10000L
+      let ids = committed.ops |> List.map (fun o -> o.id) |> Set.ofList
+      Expect.isTrue
+        (Set.isSubset (Set.ofList added) ids)
+        "committed, it goes to everyone")
+
+let firstContactSendsWhatIsMissing =
+  testCase "first contact sends only what the other store lacks"
+  <| fun () ->
+    withStores 2 (fun stores ->
+      let a, b = stores[0], stores[1]
+      let have = S.holdings b
+      Expect.isEmpty
+        (S.changesFor a (S.holdings a) []).ops
+        "nothing for a store's own copy"
+      let _ = author a (fnOps "fresh" 5L)
+      let changes = S.changesFor a have []
+      Expect.equal (List.length changes.ops) 2 "just the new fn and its name"
+      Expect.equal
+        (match S.apply b changes [] S.First with
+         | Ok a -> a.ops
+         | Error _ -> -1L)
+        2L
+        "and they apply")
+
+/// Everything after <param c>, one journal entry a page.
+let rec private pages
+  (store : string)
+  (c : S.Cursor)
+  (acc : List<S.Changes>)
+  : List<S.Changes> =
+  let page = S.changesSince store c "elsewhere" [] 1L
+  if page.more then
+    pages store page.upTo (page :: acc)
+  else
+    List.rev (page :: acc)
+
+let pagesAddUpToTheWhole =
+  testCase "changes taken a page at a time add up to the whole"
+  <| fun () ->
+    withStores 2 (fun stores ->
+      let a, b = stores[0], stores[1]
+      let start = S.cursor a
+      let _ = author a (fnOps "p1" 6L @ fnOps "p2" 7L @ fnOps "p3" 8L)
+      let all = pages a start []
+      Expect.isGreaterThan (List.length all) 3 "one entry a page"
+      let took = all |> List.sumBy (fun page -> (applyAt b page).ops)
+      Expect.equal took 6L "every op, once"
+      for name in [ "p1"; "p2"; "p3" ] do
+        Expect.equal (fnAt b name) (fnAt a name) $"{name} resolves")
+
+let trimKeepsTheLatestEntry =
+  testCase "a trim drops replaced journal entries and keeps the latest of each row"
+  <| fun () ->
+    withStores 1 (fun stores ->
+      let a = stores[0]
+      let _ = author a (fnOps "trimmed" 9L)
+      let _ = author a (fnOps "trimmed" 10L)
+      commit a "trim"
+      let replaced () =
+        countAt
+          a
+          "SELECT COUNT(*) FROM sync_journal j
+           WHERE EXISTS (SELECT 1 FROM sync_journal k WHERE k.key = j.key AND k.seq > j.seq)"
+          []
+      let rows () = countAt a "SELECT COUNT(DISTINCT key) FROM sync_journal" []
+      let before = rows ()
+      Expect.isGreaterThan
+        (replaced ())
+        0L
+        "the commit replaced the draft's entries"
+      let dropped = S.trim a (S.cursor a).journal
+      Expect.isGreaterThan dropped 0L "some went"
+      Expect.equal (replaced ()) 0L "every replaced entry went"
+      Expect.equal (rows ()) before "every row still has its latest")
+
+
+let private addBlob (store : string) (text : string) : string =
+  let bytes = System.Text.Encoding.UTF8.GetBytes text
+  let hash =
+    System.Security.Cryptography.SHA256.HashData bytes
+    |> System.Convert.ToHexString
+    |> String.toLowercase
+  execAt
+    store
+    "INSERT OR IGNORE INTO package_blobs (hash, length, bytes) VALUES ($h, $l, $b)"
+    [ "$h", box hash; "$l", box (int64 bytes.Length); "$b", box bytes ]
+  hash
+
+let private hasBlob (store : string) (hash : string) : bool =
+  countAt
+    store
+    "SELECT COUNT(*) FROM package_blobs WHERE hash = $h"
+    [ "$h", box hash ] = 1L
+
+let aBlobAddedAfterASweepTravels =
+  testCase "a blob added after a sweep dropped the newest one still travels"
+  <| fun () ->
+    withStores 2 (fun stores ->
+      let a, b = stores[0], stores[1]
+      let start = S.cursor a
+      let kept = addBlob a "sync blob kept"
+      let swept = addBlob a "sync blob swept"
+      let first = since a start
+      let _ = applyAt b first
+      Expect.isTrue (hasBlob b swept) "both arrived"
+      // what `Bytes.sweepOrphans` does to an unreferenced blob: the next one takes its rowid
+      execAt a "DELETE FROM package_blobs WHERE hash = $h" [ "$h", box swept ]
+      let later = addBlob a "sync blob after the sweep"
+      let _ = applyAt b (since a first.upTo)
+      Expect.isTrue (hasBlob b kept) "the first is still there"
+      Expect.isTrue (hasBlob b later) "the one added after the sweep arrived")
+
+let aBlobFromFirstContactTravelsOn =
+  testCase "a blob that arrived on first contact travels on from there"
+  <| fun () ->
+    withStores 3 (fun stores ->
+      let a, hub, b = stores[0], stores[1], stores[2]
+      let blob = addBlob a "sync blob first contact"
+      // as if made before the journal: no entry for it
+      execAt a "DELETE FROM sync_journal WHERE kind = 'blob'" []
+      let hubStart = S.cursor hub
+      match S.apply hub (S.changesFor a (S.holdings hub) []) [] S.First with
+      | Error e -> failtest $"{e}"
+      | Ok _ -> ()
+      let _ = applyAt b (S.changesSince hub hubStart "b" [] 10000L)
+      Expect.isTrue (hasBlob b blob) "b has it from the hub")
+
+let oneOpCommittedOnTwoStoresEndsInOneCommit =
+  testCase "a draft committed on two stores apart ends in the same commit on both"
+  <| fun () ->
+    withStores 2 (fun stores ->
+      let a, b = stores[0], stores[1]
+      let aStart, bStart = S.cursor a, S.cursor b
+      let added =
+        [ 11L; 12L; 13L ] |> List.collect (fun n -> author a (fnOps $"twice{n}" n))
+      let _ = applyAt b (since a aStart)
+      let aNext = S.cursor a
+      commit a "on a"
+      commit b "on b"
+      // both in the same millisecond
+      for store in [ a; b ] do
+        execAt
+          store
+          "UPDATE sync_journal SET at = 4102444800000 WHERE commit_hash IS NOT NULL"
+          []
+      let fromA, fromB = since a aNext, since b bStart
+      let _ = applyAt b fromA
+      let _ = applyAt a fromB
+      let commitsOf store =
+        rowsAt
+          store
+          "SELECT DISTINCT commit_hash FROM package_ops
+           WHERE id IN (SELECT value FROM json_each($ids))"
+          [ "$ids", box (Sqlite.jsonStrings added) ]
+          (fun r -> r.GetString 0)
+      Expect.equal (List.length (commitsOf a)) 1 "one commit holds them on a"
+      Expect.equal (commitsOf a) (commitsOf b) "and the same one on b")
+
+let anOlderEditThatArrivesLateShowsWhenTheNewerGoes =
+  testCase
+    "an older edit that arrives after a newer one is what shows once the newer is discarded"
+  <| fun () ->
+    withStores 2 (fun stores ->
+      let a, b = stores[0], stores[1]
+      let aStart, bStart = S.cursor a, S.cursor b
+      let _ = author a (fnOps "late" 12L)
+      let newer = author b (fnOps "late" 13L)
+      let fromA = since a aStart
+      let fromB = since b bStart
+      let _ = applyAt a fromB
+      let _ = applyAt b fromA
+      Expect.equal (fnAt a "late") (fnAt b "late") "both show the newer one"
+      discard b newer
+      let _ = applyAt a (since b fromB.upTo)
+      Expect.isSome (fnAt b "late") "b shows the older one again"
+      Expect.equal (fnAt a "late") (fnAt b "late") "and so does a")
+
+
+// ------------------
+// the protocol, with faults
+// ------------------
+
+/// What happens to one message on its way.
+type private Fault =
+  | Delivered
+  /// Lost before it applied: nothing moves.
+  | LostBefore
+  /// Applied, but the answer was lost: the cursor stays where it was.
+  | LostAfter
+  | Twice
+
+/// A hub and its clients, as the Dark session keeps them: per client, how far into it the hub
+/// holds everything, and how far into the hub it holds everything.
+type private World =
+  {
+    hub : string
+    clients : List<string>
+    received : Map<string, S.Cursor>
+    acked : Map<string, S.Cursor>
+    /// Every page that was ever sent, to send again out of order.
+    sent : List<string * S.Changes>
+  }
+
+let private faultOf (rng : System.Random) : Fault =
+  match rng.Next 10 with
+  | 0 -> LostBefore
+  | 1 -> LostAfter
+  | 2 -> Twice
+  | _ -> Delivered
+
+let private deliver
+  (rng : System.Random)
+  (fault : Fault)
+  (target : string)
+  (changes : S.Changes)
+  : bool =
+  match fault with
+  | LostBefore -> false
+  | LostAfter ->
+    applyAt target changes |> ignore<S.Applied>
+    false
+  | Delivered ->
+    applyAt target changes |> ignore<S.Applied>
+    true
+  | Twice ->
+    applyAt target changes |> ignore<S.Applied>
+    applyAt target changes |> ignore<S.Applied>
+    rng.Next 2 = 0
+
+/// One page from <param client> to the hub.
+let private push
+  (rng : System.Random)
+  (fault : Fault)
+  (w : World)
+  (client : string)
+  : World =
+  let page = int64 (1 + rng.Next 40)
+  let changes = S.changesSince client w.received[client] (idOf w.hub) [] page
+  let moved = deliver rng fault w.hub changes
+  { w with
+      received = if moved then Map.add client changes.upTo w.received else w.received
+      sent = (w.hub, changes) :: w.sent }
+
+/// One page from the hub to <param client>.
+let private pull
+  (rng : System.Random)
+  (fault : Fault)
+  (w : World)
+  (client : string)
+  : World =
+  let page = int64 (1 + rng.Next 40)
+  let changes = S.changesSince w.hub w.acked[client] (idOf client) [] page
+  let moved = deliver rng fault client changes
+  { w with
+      acked = if moved then Map.add client changes.upTo w.acked else w.acked
+      sent = (client, changes) :: w.sent }
+
+/// <param client> lost its place in the hub (a lost link file): it meets the hub as the first time.
+let private rejoin (w : World) (client : string) : World =
+  let changes = S.changesFor w.hub (S.holdings client) []
+  match S.apply client changes [] S.First with
+  | Ok _ -> { w with acked = Map.add client changes.upTo w.acked }
+  | Error e -> failtest $"{e}"
+
+/// Each store drops the journal entries every store it syncs with holds, as the session does.
+let private trimAll (w : World) : unit =
+  for client in w.clients do
+    S.trim client w.received[client].journal |> ignore<int64>
+  let heldByAll = w.clients |> List.map (fun c -> w.acked[c].journal) |> List.min
+  S.trim w.hub heldByAll |> ignore<int64>
+
+/// Push and pull every client until a whole round moves nothing.
+let rec private settle (w : World) (rounds : int) : World =
+  let rng = System.Random 0
+  let step (w : World) (client : string) =
+    let rec drain (w : World) (go : World -> World) (cursorOf : World -> S.Cursor) =
+      let w2 = go w
+      if cursorOf w2 = cursorOf w then w2 else drain w2 go cursorOf
+    let w =
+      drain w (fun w -> push rng Delivered w client) (fun w -> w.received[client])
+    drain w (fun w -> pull rng Delivered w client) (fun w -> w.acked[client])
+  let before = w.clients |> List.map (fun c -> S.cursor c), S.cursor w.hub
+  let w = w.clients |> List.fold step w
+  let after = w.clients |> List.map (fun c -> S.cursor c), S.cursor w.hub
+  if before = after || rounds = 0 then w else settle w (rounds - 1)
+
+let private opsOf (store : string) : Set<string * string * string> =
+  rowsAt
+    store
+    "SELECT id, branch_id, COALESCE(commit_hash, '') FROM package_ops"
+    []
+    (fun r -> (r.GetString 0, r.GetString 1, r.GetString 2))
+  |> Set.ofList
+
+let private namesOf (store : string) : Set<string * string> =
+  rowsAt
+    store
+    "SELECT name, item_hash FROM locations l
+     WHERE owner = 'Tests' AND modules = 'Synced' AND branch_id = $b AND live = 1
+       AND NOT EXISTS (
+         SELECT 1 FROM locations k
+         WHERE k.owner = l.owner AND k.modules = l.modules AND k.name = l.name
+           AND k.branch_id = l.branch_id AND k.live = 1 AND k.draft > l.draft)"
+    [ "$b", box mainId ]
+    (fun r -> (r.GetString 0, r.GetString 1))
+  |> Set.ofList
+
+/// Random work on two clients of one hub, every message at risk of being lost, applied twice or
+/// sent again much later. Once the faults stop and everyone syncs, all three stores hold the same
+/// ops and the same names, and no op that was never discarded is missing anywhere.
+let convergesWhateverTheNetworkDoes =
+  testCase
+    "random work and a faulty network: every store ends up the same, nothing lost"
+  <| fun () ->
+    for seed in [ 1..5 ] do
+      withStores 3 (fun stores ->
+        let rng = System.Random seed
+        let hub, clients = stores[0], [ stores[1]; stores[2] ]
+        let start =
+          { hub = hub
+            clients = clients
+            received = clients |> List.map (fun c -> c, S.cursor c) |> Map.ofList
+            acked = clients |> List.map (fun c -> c, S.cursor hub) |> Map.ofList
+            sent = [] }
+        let names = [ "n1"; "n2"; "n3"; "n4" ]
+        let step
+          (w : World, authored : Set<string>, discarded : Set<string>)
+          (i : int)
+          =
+          let client = clients[rng.Next 2]
+          match rng.Next 12 with
+          | 0
+          | 1
+          | 2 ->
+            let ids =
+              author
+                client
+                (fnOps names[rng.Next names.Length] (int64 (seed * 1000 + i)))
+            (w, Set.union authored (Set.ofList ids), discarded)
+          | 3 ->
+            let some = mainDraft client |> List.filter (fun _ -> rng.Next 3 = 0)
+            discard client some
+            (w, authored, Set.union discarded (Set.ofList some))
+          | 4 ->
+            commit client $"c{i}"
+            (w, authored, discarded)
+          | 5
+          | 6 -> (push rng (faultOf rng) w client, authored, discarded)
+          | 7
+          | 8 -> (pull rng (faultOf rng) w client, authored, discarded)
+          | 10 ->
+            trimAll w
+            (w, authored, discarded)
+          | 11 when rng.Next 4 = 0 -> (rejoin w client, authored, discarded)
+          | _ ->
+            if not (List.isEmpty w.sent) then
+              let (target, old) = w.sent[rng.Next(List.length w.sent)]
+              applyAt target old |> ignore<S.Applied>
+            (w, authored, discarded)
+        let (w, authored, discarded) =
+          [ 1..80 ] |> List.fold step (start, Set.empty, Set.empty)
+        let w = settle w 10
+        let all = hub :: clients
+        let ops = all |> List.map opsOf
+        let names = all |> List.map namesOf
+        let same (i : int) =
+          Expect.equal
+            (Set.difference ops[i] ops[0], Set.difference ops[0] ops[i])
+            (Set.empty, Set.empty)
+            $"seed {seed}: client {i} holds the hub's ops (only there, only on the hub)"
+        same 1
+        same 2
+        Expect.equal
+          names[1]
+          names[0]
+          $"seed {seed}: client 1 binds the hub's names"
+        Expect.equal
+          names[2]
+          names[0]
+          $"seed {seed}: client 2 binds the hub's names"
+        let held = ops[0] |> Set.map (fun (id, _, _) -> id)
+        let lost = Set.difference (Set.difference authored discarded) held
+        Expect.isEmpty lost $"seed {seed}: no op that was never discarded is gone"
+        ignore<World> w)
+
+
+let tests =
+  testSequenced
+  <| testList
+    "SyncStore"
+    [ whatArrivesAppliesOnce
+      aDiscardTravels
+      aCommitOutlivesADiscardElsewhere
+      draftsStayWithTheirOwner
+      firstContactSendsWhatIsMissing
+      pagesAddUpToTheWhole
+      trimKeepsTheLatestEntry
+      aBlobAddedAfterASweepTravels
+      aBlobFromFirstContactTravelsOn
+      oneOpCommittedOnTwoStoresEndsInOneCommit
+      anOlderEditThatArrivesLateShowsWhenTheNewerGoes
+      convergesWhateverTheNetworkDoes ]

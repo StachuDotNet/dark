@@ -78,6 +78,7 @@
     <Compile Include="TestResultCache.Tests.fs" />
     <Compile Include="OpsProjections.Tests.fs" />
     <Compile Include="ReferenceNames.Tests.fs" />
+    <Compile Include="SyncStore.Tests.fs" />
     <Compile Include="TestBaseline.Tests.fs" />
     <Compile Include="LayerStores.Tests.fs" />
     <Compile Include="Lww.Tests.fs" />

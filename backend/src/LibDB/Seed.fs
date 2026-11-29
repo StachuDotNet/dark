@@ -126,6 +126,11 @@ let exportFrom (sourcePath : string) (outputPath : string) (cutAt : string) : un
         WHERE NOT EXISTS (SELECT 1 FROM package_ops WHERE package_ops.commit_hash = commits.hash);
       UPDATE commits SET parent = ''
         WHERE parent <> '' AND parent NOT IN (SELECT hash FROM commits);
+
+      -- Sync's record of the builder's changes and branch joins. Last, because the deletes above
+      -- are journalled too.
+      DELETE FROM sync_branch_aliases;
+      DELETE FROM sync_journal;
       """
     + AppliedOps.reset
   Telemetry.count "sql.seed"
