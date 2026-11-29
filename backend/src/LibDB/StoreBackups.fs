@@ -124,7 +124,21 @@ let beforeReset (dbPath : string) : Result<Backup, string> =
 /// copied aside first (`data.db.pre-restore-<time>`), so a restore can itself be undone; that copy
 /// is what this returns. Anything this process has already read is still the old store, so the
 /// caller says to restart.
+///
+/// The restored store takes a new `instance.id`: it is an earlier point of the store, and a store
+/// it syncs with would otherwise take its place in that store's history for the later one.
 let restore (dbPath : string) (name : string) : Result<Backup, string> =
+  let restoreInto (backup : Backup) =
+    copyInto backup.path dbPath
+    use conn =
+      LibDB.Sqlite.openConnection (
+        $"Data Source={dbPath};Mode=ReadWrite;Pooling=False"
+      )
+    use cmd = conn.CreateCommand()
+    cmd.CommandText <- "UPDATE config_v0 SET value = $id WHERE key = 'instance.id'"
+    cmd.Parameters.AddWithValue("$id", string (Guid.NewGuid()))
+    |> ignore<SqliteParameter>
+    cmd.ExecuteNonQuery() |> ignore<int>
   match find dbPath name with
   | Error e -> Error e
   | Ok backup ->
@@ -132,7 +146,7 @@ let restore (dbPath : string) (name : string) : Result<Backup, string> =
     | Error e ->
       Error $"couldn't copy the current store aside ({e}); nothing restored"
     | Ok aside ->
-      match attempt (fun () -> copyInto backup.path dbPath) with
+      match attempt (fun () -> restoreInto backup) with
       | Ok() -> Ok aside
       | Error e ->
         Error

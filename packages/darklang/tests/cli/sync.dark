@@ -1,0 +1,131 @@
+/// `dark sync` between two throwaway instances: what travels, what conflicts, and what settles.
+///
+/// Part of `Darklang.Cli.Tests`.
+module Darklang.Cli.Tests.Sync
+
+/// Two fresh instances, both disposed whatever `f` decided.
+let withTwo(
+  f: (Instance.T, Instance.T) -> Stdlib.Test.Result)
+  : Stdlib.Test.Result =
+  Instance.withInstance(fun a -> Instance.withInstance(fun b -> f(a, b)))
+
+
+/// Carry what `from` has and `to` lacks across on files, as a person would: `have` on the store
+/// that is behind, `export` against it on the other, `import` back. What `import` printed.
+let carry(from: Instance.T, to: Instance.T): String =
+  let have = $"{to.dir}/have.json"
+  let changes = $"{to.dir}/changes.json"
+  let _ = Instance.run(to, [ "sync", "have", have ])
+  let _ = Instance.run(from, [ "sync", "export", have, changes ])
+  Instance.said(to, [ "sync", "import", changes ])
+
+
+let define(i: Instance.T, source: String): Unit =
+  let _ = Instance.runWithStdin(i, [ "import", "-", "/Me.Synced" ], source)
+  ()
+
+
+let edit(i: Instance.T, name: String, source: String): Unit =
+  let _ = Instance.runWithStdin(i, [ "edit", $"Me.Synced.{name}", "-" ], source)
+  ()
+
+
+let value(i: Instance.T, expr: String): String =
+  Instance.output(i, [ "eval", expr ])
+
+
+/// The ids of the pending conflicts `dark conflicts list` shows.
+let pendingIds(i: Instance.T): List<String> =
+  Instance.output(i, [ "conflicts", "list" ])
+  |> Stdlib.String.split("\n")
+  |> Stdlib.List.filterMap(fun line ->
+    match Stdlib.String.split(Stdlib.String.trim(line), " ") with
+    | [id, ...] when Stdlib.String.startsWith(id, "#") -> Some(id)
+    | _ -> None)
+
+
+test aSaveTravelsAndCarryingItAgainChangesNothing = withTwo(fun(a, b) ->
+  let _ = define(a, "let greet(): String = \"from a\"\n")
+  let first = carry(a, b)
+  let again = carry(a, b)
+  Stdlib.Test.all(
+    [ Instance.says(first, "took 2 ops", "the fn and its name arrive")
+      Stdlib.Test.equal(value(b, "Me.Synced.greet()"), "from a")
+      Instance.says(
+        again,
+        "nothing new",
+        "the second carry finds everything already here") ]))
+
+
+test aDiscardTravels = withTwo(fun(a, b) ->
+  let _ = define(a, "let gone(): Int64 = 1\n")
+  let _ = carry(a, b)
+  let _ = Instance.run(a, [ "discard", "--yes" ])
+  let out = carry(a, b)
+  Stdlib.Test.all(
+    [ Instance.says(out, "removal", "the discard arrives as a removal")
+      Stdlib.Test.expect(
+        value(b, "Me.Synced.gone()") != "1",
+        "the discarded fn is gone there too") ]))
+
+
+test aCommitTravelsAndTakesTheDraftWithIt = withTwo(fun(a, b) ->
+  let _ = define(a, "let kept(): Int64 = 7\n")
+  let _ = carry(a, b)
+  let _ = Instance.run(a, [ "commit", "kept a fn", "--yes" ])
+  let _ = carry(a, b)
+  Stdlib.Test.all(
+    [ Instance.says(
+        Instance.said(b, [ "commits" ]),
+        "kept a fn",
+        "the commit is there")
+
+      Instance.doesNotSay(
+        Instance.said(b, [ "status" ]),
+        "kept",
+        "the draft copy moved into the commit") ]))
+
+
+/// Both stores change one name while apart: both record it, under one id, and both keep the
+/// newer version.
+test aNameChangedOnBothIsRecordedOnBoth = withTwo(fun(a, b) ->
+  let _ = define(a, "let f(): Int64 = 1\n")
+  let _ = carry(a, b)
+  let _ = edit(a, "f", "let f(): Int64 = 2\n")
+  let _ = edit(b, "f", "let f(): Int64 = 3\n")
+  let toB = carry(a, b)
+  let toA = carry(b, a)
+  let inA = pendingIds(a)
+  let inB = pendingIds(b)
+  Stdlib.Test.all(
+    [ Instance.says(toB, "Me.Synced.f", "b says what conflicted")
+      Instance.says(toA, "Me.Synced.f", "a says what conflicted")
+      Stdlib.Test.expect(
+        Stdlib.List.length(inA) == 1,
+        $"one conflict on a: {inA}")
+
+      Stdlib.Test.equal(inA, inB)
+      Stdlib.Test.equal(value(a, "Me.Synced.f()"), "3")
+      Stdlib.Test.equal(value(b, "Me.Synced.f()"), "3") ]))
+
+
+/// Settling a conflict on one store settles it on the other: a version chosen by hand (an op) and
+/// an auto-pick acked (a record) both travel.
+test aResolutionTravels = withTwo(fun(a, b) ->
+  let _ = define(a, "let f(): Int64 = 1\nlet g(): Int64 = 1\n")
+  let _ = carry(a, b)
+  let _ = edit(a, "f", "let f(): Int64 = 2\n")
+  let _ = edit(b, "f", "let f(): Int64 = 3\n")
+  let _ = edit(a, "g", "let g(): Int64 = 2\n")
+  let _ = edit(b, "g", "let g(): Int64 = 3\n")
+  let _ = carry(a, b)
+  let _ = carry(b, a)
+  let _ = Instance.run(a, [ "conflicts", "override", "f", "A" ])
+  let _ = Instance.run(b, [ "conflicts", "ack", "g" ])
+  let _ = carry(a, b)
+  let _ = carry(b, a)
+  Stdlib.Test.all(
+    [ Stdlib.Test.equal(pendingIds(a), [])
+      Stdlib.Test.equal(pendingIds(b), [])
+      Stdlib.Test.equal(value(b, "Me.Synced.f()"), "2")
+      Stdlib.Test.equal(value(a, "Me.Synced.g()"), "3") ]))
