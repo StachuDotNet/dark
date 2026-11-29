@@ -129,3 +129,21 @@ test aResolutionTravels = withTwo(fun(a, b) ->
       Stdlib.Test.equal(pendingIds(b), [])
       Stdlib.Test.equal(value(b, "Me.Synced.f()"), "2")
       Stdlib.Test.equal(value(a, "Me.Synced.g()"), "3") ]))
+
+
+/// A hub's token is printed once, kept only as a hash, and stops working when revoked.
+test aTokenIsShownOnceAndRevoked = Instance.withInstance(fun h ->
+  let made = Instance.call(h, Instance.command([ "sync", "token", "new", "me" ]))
+  let secret = Stdlib.String.trim(made.stdout)
+  let listed = Instance.said(h, [ "sync", "token", "list" ])
+  let kept = Stdlib.Cli.File.readText($"{h.dir}/sync/tokens.json") |> Stdlib.Result.withDefault("")
+  let revoked = Instance.said(h, [ "sync", "token", "revoke", "me" ])
+  let after = Instance.said(h, [ "sync", "token", "list" ])
+  Stdlib.Test.all(
+    [ Stdlib.Test.equal(Stdlib.String.length(secret), 64)
+      Instance.says(listed, "me", "the list names the person")
+      Instance.doesNotSay(listed, secret, "the list never shows the token")
+      Instance.doesNotSay(kept, secret, "the hub keeps only its hash")
+      Instance.says(revoked, "revoked", "revoking says so")
+      Instance.says(after, "no tokens", "a revoked token is gone from the list") ]))
+
