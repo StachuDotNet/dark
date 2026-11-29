@@ -1,0 +1,366 @@
+/// A store's side of sync: the hub it syncs through, the token, the HTTP calls, the background
+/// watcher, and what `dark status` says about it. Everything is kept in files beside the store
+/// (`Hub.dir`): `link.json` (where the hub is and how far each side holds the other), `token`
+/// (readable only by this user), and `state.json` (what the watcher last saw).
+module Darklang.Sync.Client
+
+let linkPath(): String =
+  Hub.dir() + "/link.json"
+
+
+let tokenPath(): String =
+  Hub.dir() + "/token"
+
+
+let statePath(): String =
+  Hub.dir() + "/state.json"
+
+
+let pidPath(): String =
+  Hub.dir() + "/watch.pid"
+
+
+let link(): Option<Session.Link> =
+  match Stdlib.Cli.File.readText(linkPath()) with
+  | Error(_) -> None
+  | Ok(text) -> Stdlib.Json.parse<Session.Link>(text) |> Stdlib.Result.toOption
+
+
+let saveLink(l: Session.Link): Unit =
+  let _ = Hub.writePrivate(linkPath(), Stdlib.Json.serialize<Session.Link>(l))
+  ()
+
+
+let token(): Option<String> =
+  Stdlib.Cli.File.readText(tokenPath())
+  |> Stdlib.Result.toOption
+  |> Stdlib.Option.map(Stdlib.String.trim)
+
+
+// Where the hub is
+
+/// Plain `http://` only where the network already keeps it private: a tailnet (`*.ts.net`, or
+/// Tailscale's 100.64.0.0/10), or this machine.
+let plainHttpAllowed(host: String): Bool =
+  let tailnetAddress =
+    match Stdlib.String.split(host, ".") |> Stdlib.List.map(Stdlib.Int64.parse) with
+    | [Ok(100), Ok(second), Ok(_), Ok(_)] -> second >= 64 && second <= 127
+    | _ -> false
+
+  Stdlib.String.endsWith(host, ".ts.net")
+  || tailnetAddress
+  || host == "localhost"
+  || host == "127.0.0.1"
+
+
+/// Why sync won't use <param url>, or the url without a trailing slash.
+let checkUrl(url: String): Result<String, String> =
+  let trimmed = Stdlib.String.trim(url)
+  let base =
+    if Stdlib.String.endsWith(trimmed, "/") then
+      Stdlib.String.dropLast(trimmed, 1)
+    else
+      trimmed
+
+  match Stdlib.String.splitFirst(base, "://") with
+  | Some(("https", rest)) when rest != "" -> Ok(base)
+  | Some(("http", rest)) when rest != "" ->
+    let host =
+      Stdlib.String.split(rest, "/")
+      |> Stdlib.List.head
+      |> Stdlib.Option.withDefault("")
+      |> Stdlib.String.split(":")
+      |> Stdlib.List.head
+      |> Stdlib.Option.withDefault("")
+
+    if plainHttpAllowed(host) then
+      Ok(base)
+    else
+      Error(
+        $"{url} isn't encrypted: use https://, or http:// on a tailnet (*.ts.net, 100.64.0.0/10)")
+  | _ -> Error($"{url} isn't a hub address: give it as https://host or http://host:port")
+
+
+// HTTP
+
+let route(c: Session.Call): (String * String) =
+  match c with
+  | Hello(h) -> ("hello", Stdlib.Json.serialize<Session.Hello>(h))
+  | Have -> ("have", "{}")
+  | Push(p) -> ("push", Stdlib.Json.serialize<Session.PushRequest>(p))
+  | Pull(p) -> ("pull", Stdlib.Json.serialize<Session.PullRequest>(p))
+
+
+let reply(c: Session.Call, text: String): Result<Session.Reply, Session.Problem> =
+  let garbled = fun e -> Session.Problem.Garbled(Stdlib.display(e))
+  match c with
+  | Hello(_) ->
+    Stdlib.Json.parse<Session.Welcome>(text)
+    |> Stdlib.Result.map(fun w -> Session.Reply.Welcomed(w))
+    |> Stdlib.Result.mapError(garbled)
+  | Have ->
+    Stdlib.Json.parse<Store.Holdings>(text)
+    |> Stdlib.Result.map(fun h -> Session.Reply.Holding(h))
+    |> Stdlib.Result.mapError(garbled)
+  | Push(_) ->
+    Stdlib.Json.parse<Session.Pushed>(text)
+    |> Stdlib.Result.map(fun p -> Session.Reply.Took(p))
+    |> Stdlib.Result.mapError(garbled)
+  | Pull(_) ->
+    Stdlib.Json.parse<Store.Changes>(text)
+    |> Stdlib.Result.map(fun c -> Session.Reply.Sent(c))
+    |> Stdlib.Result.mapError(garbled)
+
+
+/// Deliver <param c> to the hub at <param hub>, with <param secret> as the bearer token.
+let call(hub: String, secret: String, c: Session.Call): Result<Session.Reply, Session.Problem> =
+  let (path, body) = route(c)
+  let req =
+    Stdlib.HttpClient.Request.make(
+      "POST",
+      $"{hub}/sync/{path}",
+      [ ("authorization", $"Bearer {secret}"), ("content-type", "application/json") ],
+      Stdlib.Utf8.encode(body))
+
+  match Stdlib.HttpClient.sendRaw(req) with
+  | Error(e) -> Error(Session.Problem.Unreachable(Stdlib.HttpClient.toString(e)))
+  | Ok(response) ->
+    let text = Stdlib.Utf8.decode(response.body) |> Stdlib.Result.withDefault("")
+    if response.statusCode == 200 then
+      reply(c, text)
+    else
+      match Stdlib.Json.parse<Session.Refusal>(text) with
+      | Ok(r) -> Error(Session.Problem.Refused(r))
+      | Error(_) ->
+        Error(Session.Problem.Garbled($"the hub answered {Stdlib.display(response.statusCode)}"))
+
+
+/// One exchange with the hub this store syncs through.
+let syncOnce(): Result<Session.Outcome, Session.Problem> =
+  match link(), token() with
+  | Some(l), Some(secret) -> Session.exchange(l, (fun c -> call(l.hub, secret, c)), saveLink)
+  | _ -> Error(Session.Problem.Unreachable("sync is off"))
+
+
+// What the watcher saw
+
+/// How sync stands, as the watcher last recorded it.
+type State =
+  { /// "up", "offline" or "refused".
+    state: String
+
+    hub: String
+
+    /// When it came to be in this state, and when the hub last answered, in seconds.
+    since: Int64
+
+    lastContact: Option<Int64>
+
+    /// The token only reads: nothing made here goes.
+    readOnly: Bool
+
+    /// What stopped the last exchange, as a person reads it; "" when it went through.
+    detail: String }
+
+
+let state(): Option<State> =
+  match Stdlib.Cli.File.readText(statePath()) with
+  | Error(_) -> None
+  | Ok(text) -> Stdlib.Json.parse<State>(text) |> Stdlib.Result.toOption
+
+
+let refusalText(r: Session.Refusal): String =
+  match r with
+  | Format(theirs) -> $"the hub speaks sync format {theirs}; this build speaks {Session.format}"
+  | Clock(skew) -> $"this machine's clock is {Stdlib.display(skew)}s off the hub's"
+  | Token -> "the hub doesn't take this machine's token"
+  | ReadOnly -> "the token only reads"
+  | Owner(person) -> $"this store already syncs as {person}"
+  | NoHello -> "the hub lost track of this store; it will say hello again"
+  | Apply(Busy) -> "the hub's store stayed busy"
+  | Apply(Failed(m)) -> $"the hub couldn't apply what this store sent: {m}"
+
+
+let problemText(p: Session.Problem): String =
+  match p with
+  | Refused(r) -> refusalText(r)
+  | Unreachable(m) -> m
+  | Garbled(m) -> m
+  | NotApplied(Busy) -> "this store stayed busy with another write"
+  | NotApplied(Failed(m)) -> $"what arrived didn't apply here: {m}"
+
+
+/// Record how <param result> left things.
+let record(result: Result<Session.Outcome, Session.Problem>): State =
+  let now = Session.now()
+  let before = state()
+  let hub =
+    link()
+    |> Stdlib.Option.map(fun l -> l.hub)
+    |> Stdlib.Option.withDefault("")
+
+  let (name, contact, readOnly, detail) =
+    match result with
+    | Ok(o) -> ("up", Some(now), o.readOnly, "")
+    | Error(Refused(Token)) ->
+      (
+        "refused",
+        before |> Stdlib.Option.andThen(fun s -> s.lastContact),
+        false,
+        problemText(Session.Problem.Refused(Session.Refusal.Token)))
+    | Error(Unreachable(m)) ->
+      ("offline", before |> Stdlib.Option.andThen(fun s -> s.lastContact), false, m)
+    | Error(p) -> ("offline", Some(now), false, problemText(p))
+
+  let since =
+    match before with
+    | Some(s) when s.state == name -> s.since
+    | _ -> now
+
+  let s =
+    State
+      { state = name
+        hub = hub
+        since = since
+        lastContact = contact
+        readOnly = readOnly
+        detail = detail }
+
+  let _ = Hub.writePrivate(statePath(), Stdlib.Json.serialize<State>(s))
+  s
+
+
+/// Changes made here the hub hasn't said it holds yet.
+let behind(): Int64 =
+  match link() with
+  | Some(l) -> Stdlib.max(0, (Store.cursor()).journal - l.acked)
+  | None -> 0
+
+
+/// The running watcher's process id, if one runs.
+let watcherPid(): Option<Stdlib.Cli.Posix.Pid> =
+  Stdlib.Cli.File.readText(pidPath())
+  |> Stdlib.Result.toOption
+  |> Stdlib.Option.andThen(fun t ->
+    Stdlib.Int64.parse(Stdlib.String.trim(t)) |> Stdlib.Result.toOption)
+  |> Stdlib.Option.andThen(fun n -> Stdlib.Cli.Posix.Pid.fromInt64(n) |> Stdlib.Result.toOption)
+  |> Stdlib.Option.andThen(fun pid -> if Stdlib.Cli.Process.isRunning(pid) then Some(pid) else None)
+
+
+/// How often the watcher looks, in milliseconds.
+val pollMs = 1000
+
+
+/// Sync, then again every `pollMs`, for as long as sync is on. Recording each outcome.
+let watchLoop(): Unit =
+  match link() with
+  | None -> ()
+  | Some(_) ->
+    let _ = record(syncOnce())
+    let _ = Stdlib.Cli.Posix.sleep(Stdlib.Int64.toFloat64(pollMs))
+    watchLoop()
+
+
+/// Run the watcher here, unless another already runs. One per store: the lock is held for as long
+/// as it runs, and a second that starts at the same moment waits behind it.
+let watch(): Result<Unit, String> =
+  let me = Stdlib.Cli.Sys.currentPid()
+  match watcherPid() with
+  | Some(pid) when Stdlib.Cli.Posix.Pid.toInt64(pid) != me -> Ok()
+  | _ ->
+    Stdlib.Cli.File.withLock(Hub.dir() + "/watch.lock", fun () ->
+      let _ = Hub.writePrivate(pidPath(), Stdlib.display(me))
+      watchLoop())
+    |> Stdlib.Result.mapError(fun e -> Stdlib.display(e))
+
+
+/// Start the watcher in the background, detached from this terminal, and note its process id.
+let startWatcher(): Result<Unit, String> =
+  match watcherPid() with
+  | Some(_) -> Ok()
+  | None ->
+    let exe = Stdlib.Cli.Process.shellQuote(Stdlib.Cli.Sys.currentExecutablePath())
+    let log = Stdlib.Cli.Process.shellQuote(Hub.dir() + "/watch.log")
+    match Stdlib.Cli.Process.run(
+            "/bin/sh",
+            [ "-c", $"nohup {exe} sync watch < /dev/null >> {log} 2>&1 & echo $!" ]) with
+    | Ok(out) when out.exitCode == 0 -> Hub.writePrivate(pidPath(), Stdlib.String.trim(out.stdout))
+    | Ok(out) -> Error(out.stderr)
+    | Error(e) -> Error(Stdlib.display(e))
+
+
+/// Stop the watcher and forget the hub. What was synced stays.
+let off(): Unit =
+  let _ =
+    match watcherPid() with
+    | Some(pid) -> Stdlib.Cli.Process.kill(pid)
+    | None -> Ok()
+
+  let _ =
+    [ linkPath(), tokenPath(), statePath(), pidPath() ]
+    |> Stdlib.List.map(fun p -> Stdlib.Cli.File.delete(p))
+
+  ()
+
+
+// What `dark status` says
+
+/// A span of <param seconds>, the way a person says it.
+let span(seconds: Int64): String =
+  if seconds < 3600 then
+    $"{Stdlib.display(seconds / 60)} min"
+  else if seconds < 86400 then
+    $"{Stdlib.display(seconds / 3600)} h"
+  else
+    $"{Stdlib.display(seconds / 86400)} days"
+
+
+/// The one line `dark status` prints about sync, or None when sync is off.
+let line(): Option<String> =
+  match link() with
+  | None -> None
+  | Some(l) ->
+    let now = Session.now()
+    let n = behind()
+    let changes = if n == 1 then "1 change" else $"{Stdlib.display(n)} changes"
+    let running = Stdlib.Option.isSome(watcherPid())
+    match state() with
+    | None -> Some($"sync: connecting to {l.hub}.")
+    | Some(s) ->
+      let contact =
+        match s.lastContact with
+        | Some(t) ->
+          if now - t < 60 then
+            "last contact just now"
+          else
+            $"last contact {span(now - t)} ago"
+        | None -> "no contact yet"
+
+      let stopped =
+        if running then
+          ""
+        else
+          " The background sync isn't running: `dark sync now` syncs once."
+
+      let text =
+        match s.state with
+        | "refused" ->
+          $"sync: {l.hub} refused this machine's token. `dark sync add {l.hub}` with a new one."
+        | "up" ->
+          if s.readOnly then
+            $"sync: up to date with {l.hub}, read-only: what you change stays here ({contact})."
+          else if n == 0 then
+            $"sync: up to date with {l.hub} ({contact})."
+          else
+            $"sync: {changes} on their way to {l.hub} ({contact})."
+        | _ ->
+          let held =
+            if n == 0 then
+              $"nothing here that {l.hub} lacks"
+            else
+              $"{changes} not on {l.hub} yet"
+
+          let lasting = if now - s.since < 60 then "" else $" for {span(now - s.since)}"
+          $"sync: can't reach {l.hub}{lasting}: {s.detail}; {held} ({contact})."
+
+      Some(text + stopped)

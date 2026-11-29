@@ -119,7 +119,8 @@ let validId(id: String): Bool =
   id != ""
   && Stdlib.String.length(id) <= 64
   && (Stdlib.String.toList(id)
-      |> Stdlib.List.all(fun c -> Stdlib.String.contains("0123456789abcdefABCDEF-", Stdlib.String.fromChar(c))))
+      |> Stdlib.List.all(fun c ->
+        Stdlib.String.contains("0123456789abcdefABCDEF-", Stdlib.String.fromChar(c))))
 
 
 let peer(id: String): Option<Session.Peer> =
@@ -151,7 +152,8 @@ let trimIfDue(): Unit =
   let last =
     Stdlib.Cli.File.readText(marker)
     |> Stdlib.Result.toOption
-    |> Stdlib.Option.andThen(fun t -> Stdlib.Int64.parse(Stdlib.String.trim(t)) |> Stdlib.Result.toOption)
+    |> Stdlib.Option.andThen(fun t ->
+      Stdlib.Int64.parse(Stdlib.String.trim(t)) |> Stdlib.Result.toOption)
     |> Stdlib.Option.withDefault(0)
 
   if held - last >= 1000 then
@@ -172,7 +174,8 @@ let backupIfDue(): Unit =
   let last =
     Stdlib.Cli.File.readText(backupMarker())
     |> Stdlib.Result.toOption
-    |> Stdlib.Option.andThen(fun t -> Stdlib.Int64.parse(Stdlib.String.trim(t)) |> Stdlib.Result.toOption)
+    |> Stdlib.Option.andThen(fun t ->
+      Stdlib.Int64.parse(Stdlib.String.trim(t)) |> Stdlib.Result.toOption)
     |> Stdlib.Option.withDefault(now)
 
   let marker = backupMarker()
@@ -284,7 +287,11 @@ let answer(route: String, req: Stdlib.Http.Request, token: Token): (String * Std
     | Ok(pull) ->
       let all = peers()
       let others = all |> Stdlib.List.filter(fun p -> p.id != pull.id)
-      match Session.pulled(pull, caller, if validId(pull.id) then peer(pull.id) else None, others) with
+      match Session.pulled(
+              pull,
+              caller,
+              (if validId(pull.id) then peer(pull.id) else None),
+              others) with
       | Error(r) -> (pull.id, refused(r))
       | Ok((changes, p)) ->
         let _ = savePeer(p)
@@ -298,9 +305,9 @@ let handle(req: Stdlib.Http.Request): Stdlib.Http.Response =
   let started = nowMs()
   let path = Stdlib.HttpServer.getPath(req)
   let (route, peerId, response) =
-    match (req.method, Stdlib.String.split(path, "/") |> Stdlib.List.filter(fun s -> s != "")) with
-    | ("GET", [ "health" ]) -> ("health", "", Stdlib.Http.responseWithText(200, "ok"))
-    | ("POST", [ "sync", route ]) ->
+    match req.method, Stdlib.String.split(path, "/") |> Stdlib.List.filter(fun s -> s != "") with
+    | "GET", ["health"] -> ("health", "", Stdlib.Http.responseWithText(200, "ok"))
+    | "POST", ["sync", route] ->
       match bearer(req) |> Stdlib.Option.andThen(check) with
       | None -> (route, "", refused(Session.Refusal.Token))
       | Some(token) ->

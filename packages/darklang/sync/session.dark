@@ -369,12 +369,11 @@ let __unexpected(r: Reply): Problem =
 
 
 /// Send everything here the hub lacks, a page at a time. Answers how far the hub now holds this
-/// store's journal, and how many ops it took.
+/// store, and how many ops it took.
 let __push(
-  link: Link,
   w: Welcome,
   send: Call -> Result<Reply, Problem>)
-  : Result<(Int64 * Int64), Problem> =
+  : Result<(Store.Cursor * Int64), Problem> =
   let me = id()
   let here = Store.cursor()
   // A cursor past where this store stands was handed out by a copy of it (a restored backup).
@@ -393,7 +392,7 @@ let __push(
               Call.Push(
                 PushRequest { id = me, contact = Store.Contact.First, changes = changes })) with
       | Error(e) -> Error(e)
-      | Ok(Took(p)) -> Ok((p.received.journal, Stdlib.List.length(changes.ops)))
+      | Ok(Took(p)) -> Ok((p.received, Stdlib.List.length(changes.ops)))
       | Ok(other) -> Error(__unexpected(other))
     | Ok(other) -> Error(__unexpected(other))
   | Some(since) -> __pushSince(since, w.id, send, 0)
@@ -404,10 +403,10 @@ let __pushSince(
   hubId: String,
   send: Call -> Result<Reply, Problem>,
   sent: Int64)
-  : Result<(Int64 * Int64), Problem> =
+  : Result<(Store.Cursor * Int64), Problem> =
   let changes = Store.changesSince(since, hubId, [], pageSize)
   if changes.upTo == since then
-    Ok((since.journal, sent))
+    Ok((since, sent))
   else
     let req = PushRequest { id = id(), contact = Store.Contact.Again, changes = changes }
     match send(Call.Push(req)) with
@@ -417,7 +416,7 @@ let __pushSince(
       if changes.more then
         __pushSince(p.received, hubId, send, sent)
       else
-        Ok((p.received.journal, sent))
+        Ok((p.received, sent))
     | Ok(other) -> Error(__unexpected(other))
 
 
@@ -477,25 +476,54 @@ let exchange(
       else
         ({ link with hubId = w.id, hubName = w.name, received = None }, { w with received = None })
 
-    let pushedResult = if w.readOnly then Ok((link.acked, 0)) else __push(link, w, send)
-    match pushedResult with
+    let pushed =
+      if w.readOnly then
+        Ok(None)
+      else
+        __push(w, send) |> Stdlib.Result.map(fun r -> Some(r))
+
+    match pushed with
     | Error(e) -> Error(e)
-    | Ok((acked, sent)) ->
-      let link = { link with acked = acked }
+    | Ok(pushedTo) ->
+      let link =
+        match pushedTo with
+        | Some((c, _)) -> { link with acked = c.journal }
+        | None -> link
+
       let _ = save(link)
       match __pull(link, send, save, 0, []) with
       | Error(e) -> Error(e)
       | Ok((link, took, conflicts)) ->
-        // Trimming walks the journal, so only once a fair amount is held on the hub.
-        let link =
-          if link.acked - link.trimmed >= 1000 then
-            let _ = Store.trim(link.acked)
-            { link with trimmed = link.acked }
-          else
-            link
+        // What just arrived is in this store's journal too, and the hub has to hear it holds that
+        // much; nothing of it goes back.
+        let after =
+          match pushedTo with
+          | Some((c, sent)) ->
+            __pushSince(c, w.id, send, sent) |> Stdlib.Result.map(fun r -> Some(r))
+          | None -> Ok(None)
 
-        let _ = save(link)
-        Ok(
-          Outcome
-            { link = link, sent = sent, took = took, conflicts = conflicts, readOnly = w.readOnly })
+        match after with
+        | Error(e) -> Error(e)
+        | Ok(finished) ->
+          let (link, sent) =
+            match finished with
+            | Some((c, sent)) -> ({ link with acked = c.journal }, sent)
+            | None -> (link, 0)
+
+          // Trimming walks the journal, so only once a fair amount is held on the hub.
+          let link =
+            if link.acked - link.trimmed >= 1000 then
+              let _ = Store.trim(link.acked)
+              { link with trimmed = link.acked }
+            else
+              link
+
+          let _ = save(link)
+          Ok(
+            Outcome
+              { link = link
+                sent = sent
+                took = took
+                conflicts = conflicts
+                readOnly = w.readOnly })
   | Ok(other) -> Error(__unexpected(other))
