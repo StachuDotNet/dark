@@ -1,0 +1,187 @@
+/// The conflicts in what another store sent: names both stores moved while they were apart.
+///
+/// For each name the arrived ops change, the incoming LINE of versions (oldest first) is set
+/// against what this store holds there on the same branch. They diverged when this store's version
+/// is neither where the line ends nor anywhere on it: the other store never saw it, and this store
+/// moved the name while the other did. The other store, receiving this one's ops, finds the same
+/// pair from its side, so both record the same id, and the winner both name is the fold's.
+///
+/// The ids and winners come from the merge detector (`SCM.Conflicts.detect` and
+/// `detectRemovals`); this module only says which pair each line is.
+module Darklang.Sync.Conflicts
+
+/// One name's incoming line.
+type Line =
+  { branch: String
+
+    /// Oldest first.
+    versions: List<Store.Incoming> }
+
+
+let lineKey(i: Store.Incoming): String =
+  $"{i.branch}/{i.naming.owner}/{i.naming.modules}/{i.naming.name}"
+
+
+/// The arrived changes grouped by name, each line oldest first (ties by hash, as the fold breaks
+/// them).
+let lines(arrived: List<Store.Incoming>): List<Line> =
+  arrived
+  |> Stdlib.List.groupBy(lineKey)
+  |> Stdlib.List.map(fun((_, versions)) ->
+    let sorted = Stdlib.List.sortBy(versions, fun v -> v.originTs + "\t" + v.naming.hash)
+    let branch =
+      match versions with
+      | [first, ...] -> first.branch
+      | [] -> ""
+
+    Line { branch = branch, versions = sorted })
+
+
+/// The kind a line's versions say, else what this store holds there.
+let kindOf(line: Line, held: Store.Held): String =
+  line.versions
+  |> Stdlib.List.filterMap(fun v -> if v.naming.kind == "" then None else Some(v.naming.kind))
+  |> Stdlib.List.head
+  |> Stdlib.Option.withDefault(held.kind)
+
+
+let binding(
+  n: Store.Naming,
+  kind: String,
+  hash: String,
+  originTs: String,
+  previous: Option<String>)
+  : SCM.Conflicts.Binding =
+  SCM.Conflicts.Binding
+    { owner = n.owner
+      modules = n.modules
+      name = n.name
+      itemType = kind
+      hash = hash
+      originTs = originTs
+      author = ""
+      previous = previous }
+
+
+let removal(n: Store.Naming, originTs: String, previous: Option<String>): SCM.Conflicts.Removal =
+  SCM.Conflicts.Removal
+    { owner = n.owner
+      modules = n.modules
+      name = n.name
+      originTs = originTs
+      author = ""
+      previous = previous }
+
+
+/// A conflict whose two sides were swapped to ask the detector, put back: what it called local is
+/// incoming, and the other way round.
+let swapped(c: SCM.Conflicts.Conflict): SCM.Conflicts.Conflict =
+  { c with
+      candidates =
+        c.candidates
+        |> Stdlib.List.map(fun cand ->
+          { cand with side = if cand.side == "local" then "incoming" else "local" })
+        |> Stdlib.List.sortBy(fun cand -> if cand.side == "local" then 0 else 1)
+      reason = if c.reason == "your edit is newer" then "the edit is newer" else c.reason }
+
+
+/// A removal that came from a rename says where the name went.
+let withRename(c: SCM.Conflicts.Conflict, renamedTo: String): SCM.Conflicts.Conflict =
+  if renamedTo == "" then
+    c
+  else
+    { c with
+        candidates =
+          c.candidates
+          |> Stdlib.List.map(fun cand ->
+            if cand.removed then { cand with text = $"renamed to {renamedTo}" } else cand)
+        reason = if c.reason == "removal is newer" then "the rename is newer" else c.reason }
+
+
+/// Some version on <param line> is <param hash>, or was built on it.
+let onLine(line: Line, hash: String): Bool =
+  line.versions
+  |> Stdlib.List.any(fun v -> v.naming.hash == hash || v.naming.previous == Some(hash))
+
+
+/// The divergence one line makes with what this store holds, if any.
+let divergence(
+  line: Line,
+  localLabel: String,
+  incomingLabel: String)
+  : List<SCM.Conflicts.Conflict> =
+  match Stdlib.List.head(line.versions), Stdlib.List.last(line.versions) with
+  | Some(first), Some(last) ->
+    match last.held with
+    | None -> []
+    | Some(local) ->
+      let n = last.naming
+      let kind = kindOf(line, local)
+      if local.hash == n.hash then
+        []
+      else if local.hash != "" && onLine(line, local.hash) then
+        // The incoming line built on what this store holds.
+        []
+      else if local.hash == "" && n.hash == "" then
+        []
+      else if local.hash == "" then
+        // Removed here, changed there: a conflict when the change could not have seen the
+        // removal. It built on what this store removed, or it is older than the removal: the
+        // other store stamps after everything it holds, so an edit made there after the removal
+        // arrived is newer.
+        match local.previous with
+        | Some(removed) ->
+          let builtOnIt =
+            line.versions |> Stdlib.List.any(fun v -> v.naming.previous == Some(removed))
+
+          if removed != n.hash && (builtOnIt || last.originTs < local.originTs) then
+            SCM.Conflicts.detectRemovals(
+              incomingLabel,
+              localLabel,
+              [ binding(n, kind, n.hash, last.originTs, first.naming.previous) ],
+              [ removal(n, local.originTs, Some(removed)) ])
+            |> Stdlib.List.map(swapped)
+          else
+            []
+        | None -> []
+      else if n.hash == "" then
+        // Changed here, removed (or renamed away) there.
+        SCM.Conflicts.detectRemovals(
+          localLabel,
+          incomingLabel,
+          [ binding(n, kind, local.hash, local.originTs, local.previous) ],
+          [ removal(n, last.originTs, n.previous) ])
+        |> Stdlib.List.map(fun c -> withRename(c, n.renamedTo))
+      else
+        // Both bound it. The line started from `first.previous`, which this store had already
+        // moved on from: that is the base both sides moved.
+        let bases =
+          match first.naming.previous, local.previous with
+          | None, None -> []
+          | start, _ ->
+            [ SCM.Conflicts.NameBase
+                { owner = n.owner
+                  modules = n.modules
+                  name = n.name
+                  baseHash = Stdlib.Option.withDefault(start, "") } ]
+
+        SCM.Conflicts.detect(
+          localLabel,
+          incomingLabel,
+          [ binding(n, kind, local.hash, local.originTs, local.previous) ],
+          [ binding(n, kind, n.hash, last.originTs, first.naming.previous) ],
+          bases)
+  | _ -> []
+
+
+/// The conflicts in <param arrived>, each with the branch to record it on.
+let find(
+  arrived: List<Store.Incoming>,
+  localLabel: String,
+  incomingLabel: String)
+  : List<Store.Found> =
+  lines(arrived)
+  |> Stdlib.List.map(fun line ->
+    divergence(line, localLabel, incomingLabel)
+    |> Stdlib.List.map(fun c -> Store.Found { branch = line.branch, conflict = c }))
+  |> Stdlib.List.flatten
