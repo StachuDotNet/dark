@@ -118,6 +118,11 @@ let exportFrom (sourcePath : string) (outputPath : string) (cutAt : string) : un
       -- refuse or not depending on what ran last. The bindings need no separate
       -- delete; every projection went above.
       DELETE FROM package_ops WHERE commit_hash IS NULL;
+
+      -- Sync's record of the builder's changes and branch joins. Last, because the deletes above
+      -- are journalled too.
+      DELETE FROM sync_branch_aliases;
+      DELETE FROM sync_journal;
       """
     + AppliedOps.reset
   Telemetry.count "sql.seed"

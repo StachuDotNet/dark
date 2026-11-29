@@ -1,0 +1,238 @@
+/// What sync asks of this instance's store, and what it answers: the few calls that need the
+/// store itself (what changed, what it holds, applying what another store sent). Everything around
+/// them is Dark: `Sync.Session`, `Sync.Hub`, `Sync.Client`.
+///
+/// Only the CLI itself may make these calls, as with `LanguageTools.LocalStore.backups`: code it
+/// runs cannot send the store away or rewrite it from what arrived.
+module Darklang.Sync.Store
+
+/// How far into a store another store has everything: its journal's position.
+type Cursor =
+  { journal: Int64 }
+
+
+/// One entry of a store's sync journal: what one row (an op on a branch, a commit, a branch, a
+/// conflict record, a blob) is now. For each row the latest entry wins, by `at` and then `id`.
+type Entry =
+  { id: String
+
+    at: Int64
+
+    /// "op", "op-gone", "commit", "branch" or "conflict".
+    kind: String
+
+    key: String
+
+    branch: String
+
+    op: String
+
+    commitHash: Option<String>
+
+    name: Option<String>
+
+    mergedAt: Option<String>
+
+    archivedAt: Option<String> }
+
+
+/// What an op says about one name. `hash` is "" where the name ends, `kind` is "" when the op does
+/// not say (removing a name), and `renamedTo` is where a rename took it, dotted.
+type Naming =
+  { owner: String
+    modules: String
+    name: String
+    kind: String
+    hash: String
+    previous: Option<String>
+    renamedTo: String }
+
+
+/// One op as a store logs it. `blob` is the stored op, base64, exactly as stored, so its hash
+/// survives the trip.
+type Op =
+  { id: String
+    branch: String
+    authoredOn: String
+    blob: String
+    kind: String
+    commitHash: Option<String>
+    source: String
+    originTs: String
+    namings: List<Naming> }
+
+
+type Commit =
+  { hash: String
+    branch: String
+    message: String
+    originTs: String
+    createdAt: String
+    parent: String
+    housekeeping: Bool }
+
+
+type Branch =
+  { id: String
+    name: String
+    parent: String
+    createdAt: String }
+
+
+type NameBase =
+  { branch: String
+    owner: String
+    modules: String
+    name: String
+    baseHash: String }
+
+
+/// Content an op points at, `bytes` base64.
+type Blob =
+  { hash: String
+    length: Int64
+    bytes: String }
+
+
+/// What one store sends another. `from` is the sender's instance id; `upTo` is how far into the
+/// sender it reaches, and `more` says the sender holds more past it.
+type Changes =
+  { from: String
+    upTo: Cursor
+    more: Bool
+    entries: List<Entry>
+    ops: List<Op>
+    commits: List<Commit>
+    branches: List<Branch>
+    bases: List<NameBase>
+    blobs: List<Blob> }
+
+
+type OpKey =
+  { id: String
+    branch: String
+    commitHash: Option<String> }
+
+
+type CommitKey =
+  { hash: String
+    branch: String }
+
+
+type BranchState =
+  { id: String
+    name: String
+    mergedAt: Option<String>
+    archivedAt: Option<String> }
+
+
+/// What a store holds, for a store meeting it for the first time.
+type Holdings =
+  { ops: List<OpKey>
+    commits: List<CommitKey>
+    branches: List<BranchState>
+    blobs: List<String>
+    entries: List<String> }
+
+
+/// What this store holds at a name, on the branch something arrives on. `hash` is "" where the name
+/// was removed here.
+type Held =
+  { hash: String
+    originTs: String
+    previous: Option<String>
+    kind: String }
+
+
+/// One change to a name that arrived and is new here, on the branch it lands on here, with what
+/// this store holds there.
+type Incoming =
+  { branch: String
+    naming: Naming
+    originTs: String
+    held: Option<Held> }
+
+
+/// A conflict found in what arrived, and the branch to record it on.
+type Found =
+  { branch: String
+    conflict: SCM.Conflicts.Conflict }
+
+
+/// The first exchange between two stores, or a later one. The first joins each branch the other
+/// store made to this store's live branch of the same name.
+type Contact =
+  | First
+  | Again
+
+
+/// What applying changed here.
+type Applied =
+  { ops: Int64
+
+    dropped: Int64
+
+    committed: Int64
+
+    commits: Int64
+
+    branches: Int64
+
+    blobs: Int64
+
+    entries: Int64
+
+    /// Conflicts settled here because they were settled where the changes came from.
+    settled: Int64
+
+    /// The conflicts recorded here for the first time.
+    conflicts: List<SCM.Conflicts.Conflict>
+
+    /// Where this store stands now.
+    cursor: Cursor }
+
+
+type ApplyError =
+  /// Another writer held the store too long.
+  | Busy
+
+  | Failed(message: String)
+
+
+/// Where this store stands now.
+let cursor(): Cursor =
+  Builtin.syncCursor()
+
+
+/// What changed here after <param since>, for the store <param peer>: at most <param limit>
+/// journal entries and what they name, never what came from <param peer>, and no draft that came
+/// from a store in <param skipDraftsFrom>.
+let changesSince(since: Cursor, peer: String, skipDraftsFrom: List<String>, limit: Int64): Changes =
+  Builtin.syncChangesSince(since, peer, skipDraftsFrom, limit)
+
+
+/// What this store holds, for a store meeting it for the first time.
+let holdings(): Holdings =
+  Builtin.syncHoldings()
+
+
+/// Everything here the store holding <param have> lacks, but drafts that came from a store in
+/// <param skipDraftsFrom>.
+let changesFor(have: Holdings, skipDraftsFrom: List<String>): Changes =
+  Builtin.syncChangesFor(have, skipDraftsFrom)
+
+
+/// Each change to a name in <param changes> that is new here, with what this store holds there.
+let incoming(changes: Changes, contact: Contact): List<Incoming> =
+  Builtin.syncIncoming(changes, contact)
+
+
+/// Apply <param changes> in one transaction, recording <param found> first. Applying the same
+/// changes again changes nothing.
+let apply(changes: Changes, found: List<Found>, contact: Contact): Result<Applied, ApplyError> =
+  Builtin.syncApply(changes, found, contact)
+
+
+/// Drop the journal entries up to <param heldByAll> that a later entry replaced. How many went.
+let trim(heldByAll: Int64): Int64 =
+  Builtin.syncTrim(heldByAll)
