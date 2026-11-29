@@ -1,0 +1,128 @@
+module Darklang.Cli.Sync
+
+// `dark sync`: keep this store in step with others through one hub. The work is `Darklang.Sync`;
+// this is what a person types and reads.
+
+/// One line about what an apply did, or None when it took nothing.
+let appliedLine(a: Sync.Store.Applied, from: String): Option<String> =
+  let parts =
+    [ (a.ops, "op"), (a.dropped, "removal"), (a.commits, "commit"), (a.settled, "resolution") ]
+    |> Stdlib.List.filterMap(fun((n, what)) -> if n == 0 then None else Some(Text.plural(n, what)))
+
+  match parts with
+  | [] -> None
+  | _ -> Some($"""took {Stdlib.String.join(parts, ", ")} from {from}""")
+
+
+/// The conflicts an exchange recorded, one line each, and where to settle them.
+let printConflicts(conflicts: List<SCM.Conflicts.Conflict>): Unit =
+  match conflicts with
+  | [] -> ()
+  | _ ->
+    Stderr.line(
+      Stdlib.Cli.UI.Colors.warning(
+        $"""{Text.plural(Stdlib.List.length(conflicts), "name")} changed here and there; kept the newer of each:"""))
+
+    conflicts |> Stdlib.List.iter(fun c -> Stdlib.printLine(SCM.Conflicts.summaryLine(c)))
+    printHint("  `dark conflicts` to see both sides and choose.")
+
+
+let applyErrorText(e: Sync.Store.ApplyError): String =
+  match e with
+  | Busy -> "the store stayed busy with another write; nothing was changed. Run it again."
+  | Failed(m) -> $"nothing was changed: {m}"
+
+
+let writeJson(state: AppState, path: String, json: String, what: String): AppState =
+  match Stdlib.Cli.File.writeText(path, json) with
+  | Ok(_) ->
+    printOk($"wrote {what} to {path}")
+    state
+  | Error(e) ->
+    printErr($"couldn't write {path}: {Stdlib.display(e)}")
+    failed(state)
+
+
+let readJson(path: String): Result<String, String> =
+  Stdlib.Cli.File.readText(path)
+  |> Stdlib.Result.mapError(fun e -> $"couldn't read {path}: {Stdlib.display(e)}")
+
+
+/// `dark sync have <file>`: what this store holds, for another store's `export`.
+let executeHave(state: AppState, path: String): AppState =
+  let json = Stdlib.Json.serialize<Sync.Store.Holdings>(Sync.Store.holdings())
+  writeJson(state, path, json, "what this store holds")
+
+
+/// `dark sync export <have-file> <file>`: everything here the store that wrote <have-file> lacks.
+let executeExport(state: AppState, havePath: String, path: String): AppState =
+  match readJson(havePath) with
+  | Error(e) ->
+    printErr(e)
+    failed(state)
+  | Ok(text) ->
+    match Stdlib.Json.parse<Sync.Store.Holdings>(text) with
+    | Error(e) ->
+      printErr($"{havePath} isn't what `dark sync have` writes: {Stdlib.display(e)}")
+      failed(state)
+    | Ok(have) ->
+      let changes = Sync.Store.changesFor(have, [])
+      let json = Stdlib.Json.serialize<Sync.Store.Changes>(changes)
+      writeJson(state, path, json, Text.plural(Stdlib.List.length(changes.ops), "op"))
+
+
+/// `dark sync import <file>`: apply what another store exported, recording what conflicts.
+let executeImport(state: AppState, path: String): AppState =
+  match readJson(path) with
+  | Error(e) ->
+    printErr(e)
+    failed(state)
+  | Ok(text) ->
+    match Stdlib.Json.parse<Sync.Store.Changes>(text) with
+    | Error(e) ->
+      printErr($"{path} isn't what `dark sync export` writes: {Stdlib.display(e)}")
+      failed(state)
+    | Ok(changes) ->
+      let from = Stdlib.String.first(changes.from, 8)
+      match Sync.Session.receive(changes, Sync.Store.Contact.First, Sync.Session.name(), from) with
+      | Error(e) ->
+        printErr(applyErrorText(e))
+        failed(state)
+      | Ok(applied) ->
+        match appliedLine(applied, from) with
+        | Some(line) -> printOk(line)
+        | None -> Stderr.ok("nothing new: this store already holds all of it.")
+
+        printConflicts(applied.conflicts)
+        state
+
+
+let execute(state: AppState, args: List<String>): AppState =
+  match args with
+  | ["have", path] -> executeHave(state, path)
+  | ["export", have, path] -> executeExport(state, have, path)
+  | ["import", path] -> executeImport(state, path)
+  | _ ->
+    printErr($"""`dark sync {Stdlib.String.join(args, " ")}` isn't a form of this command.""")
+    printHint("  `dark help sync` lists them.")
+    failed(state)
+
+
+let help(_state: AppState): String =
+  [ ""
+    "  dark sync have <file>                  write what this store holds"
+    "  dark sync export <have-file> <file>    write everything here that store lacks"
+    "  dark sync import <file>                take what another store exported"
+    ""
+    "  Carrying changes on a file: `have` on the store that is behind, `export`"
+    "  against that file on the store that is ahead, `import` on the first again."
+    "  Importing the same file twice changes nothing. A name changed on both is"
+    "  kept at the newer version and recorded; `dark conflicts` shows both sides."
+    "" ]
+  |> Stdlib.String.join("\n")
+
+
+let complete(_state: AppState, args: List<String>): List<Completion.CompletionItem> =
+  match args with
+  | [] -> [ "have", "export", "import" ] |> Stdlib.List.map(Completion.simple)
+  | _ -> []
