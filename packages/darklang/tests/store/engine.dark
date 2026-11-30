@@ -1,0 +1,221 @@
+module Darklang.Store.Engine.Tests
+
+let appendBatches(
+  dir: String,
+  tag: String,
+  batches: Int64)
+  : Result<Store.Engine.Index, String> =
+  Store.Engine.openWriter(dir, false)
+  |> Stdlib.Result.andThen(fun w ->
+    let result =
+      Stdlib.List.fold(Stdlib.List.range(1, batches), Ok(w), fun(acc, b) ->
+        acc
+        |> Stdlib.Result.andThen(fun w1 ->
+          Store.Engine.append(w1, Store.Engine.Tests.Crash.crashOps(tag, b))))
+
+    match result with
+    | Ok(w2) ->
+      Store.Engine.close(w2)
+      Ok(w2.index)
+    | Error(e) ->
+      Store.Engine.close(w)
+      Error(e))
+
+
+let fullFold(dir: String): Result<Store.Engine.Index, String> =
+  Store.Engine.openRead(dir + "/log")
+  |> Stdlib.Result.andThen(fun l ->
+    Store.Engine.openRead(dir + "/pack")
+    |> Stdlib.Result.andThen(fun p ->
+      let r = Store.Engine.load(l, p, Store.Engine.emptyIndex)
+      let _ = Stdlib.Cli.Posix.fdClose(l)
+      let _ = Stdlib.Cli.Posix.fdClose(p)
+      r))
+
+
+let fileSize(path: String): Int64 =
+  Stdlib.Cli.File.size(path) |> Stdlib.Result.withDefault(-1)
+
+
+let appendBytes(path: String, bytes: Bytes): Unit =
+  let flags =
+    Stdlib.Cli.Posix.OpenFlags.wronly() | Stdlib.Cli.Posix.OpenFlags.append()
+
+  match Stdlib.Cli.Posix.openFile(path, flags, Stdlib.Cli.Posix.Modes.none) with
+  | Ok(fd) ->
+    let _ = Stdlib.Cli.Posix.fdWrite(fd, bytes)
+    let _ = Stdlib.Cli.Posix.fdClose(fd)
+    ()
+  | Error(_) -> ()
+
+
+// What a writer appends, a reader sees after the writer is gone
+test appendThenReopen =
+  Stdlib.Cli.Dir.withTemp(fun dir ->
+    let written = appendBatches(dir, "a", 4)
+    let read = Store.Engine.openReader(dir)
+    (
+      written == read,
+      read
+      |> Stdlib.Result.map(fun ix ->
+        (
+          ix.ops,
+          Store.Engine.Tests.Crash.problems(
+            ix,
+            Stdlib.Dict.fromList([ ("a", 14) ]))))))
+  |> Stdlib.Test.equal(Ok((true, Ok((28, [])))))
+
+
+// Bytes past the last whole record are dropped on open, and the next append writes over them
+test tornTailDropped =
+  Stdlib.Cli.Dir.withTemp(fun dir ->
+    let before =
+      appendBatches(dir, "a", 3) |> Stdlib.Result.map(fun ix -> ix.ops)
+
+    let _ =
+      appendBytes(
+        dir + "/log",
+        Stdlib.Bytes.fromList([ 40u8, 0u8, 0u8, 0u8, 1u8, 2u8, 3u8 ]))
+
+    let _ = appendBytes(dir + "/pack", Stdlib.Bytes.fromList([ 9u8, 9u8 ]))
+    let reopened =
+      Store.Engine.openReader(dir) |> Stdlib.Result.map(fun ix -> ix.ops)
+
+    let more = appendBatches(dir, "b", 2) |> Stdlib.Result.map(fun ix -> ix.ops)
+
+    let after =
+      Store.Engine.openReader(dir)
+      |> Stdlib.Result.map(fun ix ->
+        (
+          ix.ops,
+          Store.Engine.Tests.Crash.problems(
+            ix,
+            Stdlib.Dict.fromList([ ("a", 9), ("b", 5) ]))))
+
+    (before, reopened, more, after))
+  |> Stdlib.Test.equal(Ok((Ok(18), Ok(18), Ok(28), Ok((28, [])))))
+
+
+// An append counts only once its last record is in: a cut anywhere before that leaves the store
+// as it was
+test partialAppendInvisible =
+  Stdlib.Cli.Dir.withTemp(fun dir ->
+    let _ = appendBatches(dir, "a", 2)
+    match Store.Engine.openWriter(dir, false) with
+    | Error(e) -> Error(e)
+    | Ok(w) ->
+      let (packBytes, logBytes, _) =
+        Store.Engine.prepare(w.index, Store.Engine.Tests.Crash.crashOps("a", 3))
+
+      let cut = Stdlib.Bytes.take(logBytes, Stdlib.Bytes.length(logBytes) - 1)
+      let _ = Store.Engine.writeAt(w.packFd, w.index.pack.offset, packBytes)
+      let _ = Store.Engine.writeAt(w.logFd, w.index.log.offset, cut)
+      Store.Engine.close(w)
+      Store.Engine.openReader(dir)
+      |> Stdlib.Result.map(fun ix ->
+        (
+          ix.ops,
+          Store.Engine.Tests.Crash.problems(
+            ix,
+            Stdlib.Dict.fromList([ ("a", 5) ])))))
+  |> Stdlib.Test.equal(Ok(Ok((10, []))))
+
+
+// A whole record left past a torn one, as an overwrite by a shorter record can leave, is not read
+// as committed: it does not chain to the record before it
+test staleRecordNotResurrected =
+  Stdlib.Cli.Dir.withTemp(fun dir ->
+    let _ = appendBatches(dir, "a", 1)
+    let size = fileSize(dir + "/log")
+    let _ = appendBatches(dir, "b", 1)
+    let log =
+      Stdlib.Cli.File.readBytes(dir + "/log")
+      |> Stdlib.Result.withDefault(Stdlib.Bytes.fromList([]))
+
+    // b's batch, written a second time past its own end: whole records, wrong chain
+    let _ = appendBytes(dir + "/log", Stdlib.Bytes.drop(log, size))
+    Store.Engine.openReader(dir) |> Stdlib.Result.map(fun ix -> ix.ops))
+  |> Stdlib.Test.equal(Ok(Ok(8)))
+
+
+// Opening from the snapshot and the tail past it gives what a fold from nothing gives
+test snapshotPlusTailIsFullFold =
+  Stdlib.Cli.Dir.withTemp(fun dir ->
+    let _ =
+      Store.Engine.openWriter(dir, false)
+      |> Stdlib.Result.andThen(fun w ->
+        Store.Engine.append(w, Store.Engine.Tests.Crash.crashOps("a", 1))
+        |> Stdlib.Result.andThen(fun w1 ->
+          Store.Engine.saveIndex(w1)
+          |> Stdlib.Result.andThen(fun _ ->
+            Store.Engine.append(w1, Store.Engine.Tests.Crash.crashOps("a", 2)))
+          |> Stdlib.Result.map(fun w2 -> Store.Engine.close(w2))))
+
+    let viaSnapshot = Store.Engine.openReader(dir)
+    (
+      viaSnapshot == fullFold(dir),
+      viaSnapshot |> Stdlib.Result.map(fun ix -> ix.ops)))
+  |> Stdlib.Test.equal(Ok((true, Ok(10))))
+
+
+// A torn snapshot is ignored: the store refolds from the log
+test tornSnapshotRefolds =
+  Stdlib.Cli.Dir.withTemp(fun dir ->
+    let _ =
+      Store.Engine.openWriter(dir, false)
+      |> Stdlib.Result.andThen(fun w ->
+        Store.Engine.append(w, Store.Engine.Tests.Crash.crashOps("a", 1))
+        |> Stdlib.Result.andThen(fun w1 ->
+          Store.Engine.saveIndex(w1)
+          |> Stdlib.Result.map(fun _ -> Store.Engine.close(w1))))
+
+    let snap =
+      Stdlib.Cli.File.readBytes(dir + "/index.snap")
+      |> Stdlib.Result.withDefault(Stdlib.Bytes.fromList([]))
+
+    let _ = Stdlib.Cli.File.delete(dir + "/index.snap")
+    let _ = appendBytes(dir + "/index.snap", Stdlib.Bytes.take(snap, 20))
+    Store.Engine.openReader(dir) |> Stdlib.Result.map(fun ix -> ix.ops))
+  |> Stdlib.Test.equal(Ok(Ok(4)))
+
+
+// One writer at a time: a second one that will not wait is refused while the first holds the lock
+test secondWriterRefused =
+  Stdlib.Cli.Dir.withTemp(fun dir ->
+    match Store.Engine.openWriter(dir, false) with
+    | Error(e) -> Error(e)
+    | Ok(first) ->
+      let second =
+        Store.Engine.openWriter(dir, false) |> Stdlib.Result.map(fun _ -> ())
+
+      Store.Engine.close(first)
+      let third =
+        Store.Engine.openWriter(dir, false)
+        |> Stdlib.Result.map(fun w -> Store.Engine.close(w))
+
+      Ok((second, third)))
+  |> Stdlib.Test.equal(
+    Ok(Ok((Error("locked: another writer holds the store"), Ok()))))
+
+
+// Items come back from the pack by hash
+test itemByHash =
+  Stdlib.Cli.Dir.withTemp(fun dir ->
+    let _ = appendBatches(dir, "a", 1)
+    Store.Engine.openReader(dir)
+    |> Stdlib.Result.andThen(fun ix ->
+      let h = Store.Engine.Tests.Crash.crashHash("a", 1)
+      Store.Engine.item(dir, ix, h)
+      |> Stdlib.Result.map(fun op ->
+        (
+          Store.Engine.lookup(
+            ix,
+            "main",
+            Store.Engine.Tests.Crash.crashLocation("a", 1)),
+          op |> Stdlib.Option.andThen(Store.Engine.itemOf)))))
+  |> Stdlib.Test.equal(
+    Ok(
+      Ok(
+        (
+          Some("value:" + Store.Engine.Tests.Crash.crashHash("a", 1)),
+          Some(("value", Store.Engine.Tests.Crash.crashHash("a", 1)))))))

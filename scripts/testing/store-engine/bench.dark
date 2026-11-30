@@ -1,0 +1,34 @@
+// bench.dark <dir> <lookups file>: fold time (no snapshot), open time (snapshot), lookups
+let time(f: Unit -> 'a): (Int64 * 'a) =
+  let t0 = Stdlib.DateTime.__monotonicMilliseconds()
+  let r = f()
+  (Stdlib.DateTime.__monotonicMilliseconds() - t0, r)
+
+match args with
+| [ dir, names ] ->
+  let (foldMs, full) =
+    time(fun () ->
+      Darklang.Store.Engine.openRead(dir + "/log") |> Stdlib.Result.andThen(fun l ->
+        Darklang.Store.Engine.openRead(dir + "/pack") |> Stdlib.Result.andThen(fun p -> Darklang.Store.Engine.load(l, p, Darklang.Store.Engine.emptyIndex))))
+  let (openMs, snap) = time(fun () -> Darklang.Store.Engine.openReader(dir))
+  match (full, snap) with
+  | (Ok(a), Ok(b)) ->
+    Stdlib.printLine($"fold ms {foldMs} ops {a.ops} names {Stdlib.Dict.size(a.names)} items {Stdlib.Dict.size(a.items)}")
+    Stdlib.printLine($"open ms {openMs} (snapshot + tail) same {a == b}")
+    let locs = Stdlib.Cli.File.readLines(names) |> Stdlib.Result.withDefault([]) |> Stdlib.List.filter(fun l -> l != "")
+    let (dictMs, found) =
+      time(fun () ->
+        Stdlib.List.filterMap(locs, fun l ->
+          match Stdlib.String.split(l, "\t") with
+          | [ branch, loc ] -> Darklang.Store.Engine.lookup(b, branch, loc)
+          | _ -> None))
+    let (itemMs, items) =
+      time(fun () ->
+        Stdlib.List.filterMap(found, fun kh ->
+          match Stdlib.String.split(kh, ":") with
+          | [ _, h ] -> Darklang.Store.Engine.item(dir, b, h) |> Stdlib.Result.toOption |> Stdlib.Option.andThen(fun x -> x)
+          | _ -> None))
+    let n = Stdlib.List.length(locs)
+    Stdlib.printLine($"lookups {n}: name->hash ms {dictMs}, found {Stdlib.List.length(found)}; name->item ms {dictMs + itemMs}, items {Stdlib.List.length(items)}")
+  | _ -> Stdlib.printLine("open failed: " + Stdlib.inspect(full) + " / " + Stdlib.inspect(snap))
+| _ -> Stdlib.printLine("usage: bench.dark <dir> <names>")

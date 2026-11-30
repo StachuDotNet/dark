@@ -1,0 +1,55 @@
+// verify.dark <dir> <ackDir> full|read <rounds>
+//   full: the snapshot view must equal a fold from nothing, and nothing acked may be missing.
+//   read: a concurrent reader; each view must hold every op acked before it opened, whole batches only.
+let fullFold(dir: String): Result<Darklang.Store.Engine.Index, String> =
+  Darklang.Store.Engine.openRead(dir + "/log") |> Stdlib.Result.andThen(fun l ->
+    Darklang.Store.Engine.openRead(dir + "/pack") |> Stdlib.Result.andThen(fun p ->
+      let r = Darklang.Store.Engine.load(l, p, Darklang.Store.Engine.emptyIndex)
+      let _ = Stdlib.Cli.Posix.fdClose(l)
+      let _ = Stdlib.Cli.Posix.fdClose(p)
+      r))
+
+let readerRound(dir: String, ackDir: String, i: Int64, lastOps: Int64): Result<Int64, String> =
+  let acks = Darklang.Store.Engine.Tests.Crash.readAcks(ackDir)
+  let exists = Stdlib.Cli.File.exists(dir + "/log") && Stdlib.Cli.File.exists(dir + "/pack")
+  match (if exists then Darklang.Store.Engine.openReader(dir) else Ok(Darklang.Store.Engine.emptyIndex)) with
+  | Error(e) -> Error(e)
+  | Ok(ix) ->
+    let ps = Darklang.Store.Engine.Tests.Crash.problems(ix, acks)
+    if Stdlib.Bool.not(Stdlib.List.isEmpty(ps)) then Error(Stdlib.String.join(ps, "; "))
+    else if ix.ops < lastOps then Error($"went back: ops {ix.ops} after {lastOps}")
+    else Ok(ix.ops)
+
+match args with
+| [ dir, ackDir, "full", _ ] ->
+  let acks = Darklang.Store.Engine.Tests.Crash.readAcks(ackDir)
+  let exists = Stdlib.Cli.File.exists(dir + "/log") && Stdlib.Cli.File.exists(dir + "/pack")
+  let views = if exists then (Darklang.Store.Engine.openReader(dir), fullFold(dir)) else (Ok(Darklang.Store.Engine.emptyIndex), Ok(Darklang.Store.Engine.emptyIndex))
+  match views with
+  | (Ok(a), Ok(b)) ->
+    let ps = Darklang.Store.Engine.Tests.Crash.problems(b, acks)
+    let ps2 = if a == b then ps else [ "snapshot view differs from a full fold", ...ps ]
+    if Stdlib.List.isEmpty(ps2) then
+      Stdlib.printLine($"VERIFY OK ops {b.ops} names {Stdlib.Dict.size(b.names)} items {Stdlib.Dict.size(b.items)} log {b.log.offset} pack {b.pack.offset}")
+      0
+    else
+      Stdlib.printLine("VERIFY FAIL " + Stdlib.String.join(ps2, "; "))
+      1
+  | (a, b) ->
+    Stdlib.printLine("VERIFY FAIL open: " + Stdlib.inspect(a) + " / " + Stdlib.inspect(b))
+    1
+| [ dir, ackDir, "read", rounds ] ->
+  let n = Stdlib.Int64.parse(rounds) |> Stdlib.Result.withDefault(5)
+  let result =
+    Stdlib.List.fold(Stdlib.List.range(1, n), Ok(0), fun(acc, i) ->
+      acc |> Stdlib.Result.andThen(fun last -> readerRound(dir, ackDir, i, last)))
+  match result with
+  | Ok(ops) ->
+    Stdlib.printLine($"READER OK {n} views, last ops {ops}")
+    0
+  | Error(e) ->
+    Stdlib.printLine("READER FAIL " + e)
+    1
+| _ ->
+  Stdlib.printLine("usage: verify.dark <dir> <ackDir> full|read <rounds>")
+  2

@@ -1,0 +1,153 @@
+module Darklang.Store.Engine.Tests.Crash
+
+// Shared by the crash harness workers: the ops a writer appends, and the checks.
+// Writer <tag> appends batches 1, 2, 3...; batch b holds items k in batchRange(b), each an
+// AddValue and a SetName of `Crash.<tag>.n<k>` to it.
+
+let batchSize(b: Int64): Int64 =
+  b % 7 + 1
+
+
+/// The first k of batch <param b>, 1-based.
+let batchFirst(b: Int64): Int64 =
+  Stdlib.List.fold(Stdlib.List.range(1, b - 1), 1, fun(acc, i) ->
+    acc + batchSize(i))
+
+
+let crashHash(tag: String, k: Int64): String =
+  Stdlib.Base16.encode(
+    Stdlib.Crypto.sha256(Stdlib.Utf8.encode(tag + "/" + Stdlib.display(k))))
+
+
+let crashLocation(tag: String, k: Int64): String =
+  "Crash." + tag + ".n" + Stdlib.display(k)
+
+
+let crashOps(tag: String, b: Int64): List<Store.Engine.Op> =
+  let first = batchFirst(b)
+  Stdlib.List.flatten(
+    Stdlib.List.map(Stdlib.List.range(first, first + batchSize(b) - 1), fun k ->
+      let h = LanguageTools.ProgramTypes.Hash.Hash(crashHash(tag, k))
+      let value =
+        LanguageTools.ProgramTypes.PackageValue.PackageValue
+          { hash = h
+            body = LanguageTools.ProgramTypes.Expr.EInt64(k, k)
+            description = tag
+            typ = None }
+
+      let loc =
+        LanguageTools.ProgramTypes.PackageLocation
+          { owner = "Crash", modules = [ tag ], name = "n" + Stdlib.display(k) }
+
+      [ Store.Engine.Op
+          { id = tag + "-a" + Stdlib.display(k)
+            branch = "main"
+            op = LanguageTools.ProgramTypes.PackageOp.AddValue(value) }
+
+        Store.Engine.Op
+          { id = tag + "-s" + Stdlib.display(k)
+            branch = "main"
+            op =
+              LanguageTools.ProgramTypes.PackageOp.SetName(
+                loc,
+                LanguageTools.ProgramTypes.Reference.PackageValue(h),
+                None) } ]))
+
+
+/// Acked (tag, last k) from the ack files in <param ackDir>: a line is `<tag> <batch> <lastK>`.
+let readAcks(ackDir: String): Dict<String, Int64> =
+  let files = Stdlib.Cli.Posix.listDir(ackDir) |> Stdlib.Result.withDefault([])
+  Stdlib.List.fold(files, Dict {}, fun(acc, f) ->
+    let text =
+      Stdlib.Cli.File.readText(ackDir + "/" + f)
+      |> Stdlib.Result.withDefault("")
+
+    let lines = Stdlib.String.split(text, "\n")
+    // the last piece is the unfinished line, or empty
+    let whole = Stdlib.List.dropLast(lines)
+    Stdlib.List.fold(whole, acc, fun(a, line) ->
+      match Stdlib.String.split(line, " ") with
+      | [tag, _, last] ->
+        match Stdlib.Int64.parse(last) with
+        | Ok(k) ->
+          let prior = Stdlib.Dict.get(a, tag) |> Stdlib.Option.withDefault(0)
+          if k > prior then Stdlib.Dict.set(a, tag, k) else a
+        | Error(_) -> a
+      | _ -> a))
+
+
+/// The crash names in <param index>, per tag: the k's present.
+let presentByTag(index: Store.Engine.Index): Dict<String, List<Int64>> =
+  Stdlib.List.fold(Stdlib.Dict.keys(index.names), Dict {}, fun(acc, key) ->
+    match Stdlib.String.split(key, "/") with
+    | [_, loc] ->
+      match Stdlib.String.split(loc, ".") with
+      | ["Crash", tag, n] ->
+        match Stdlib.Int64.parse(Stdlib.String.dropFirst(n, 1)) with
+        | Ok(k) ->
+          Stdlib.Dict.set(
+            acc,
+            tag,
+            [ k
+              ...Stdlib.Dict.get(acc, tag) |> Stdlib.Option.withDefault([]) ])
+        | Error(_) -> acc
+      | _ -> acc
+    | _ -> acc)
+
+
+/// Is <param k> the last k of some batch (or 0)?
+let atBatchEnd(k: Int64): Bool =
+  let (_, hit) = Stdlib.List.fold(
+    Stdlib.List.range(1, k + 1),
+    (0, k == 0),
+    fun((end, hit), b) ->
+      let e = end + batchSize(b)
+      (e, hit || e == k))
+
+  hit
+
+
+/// Problems with <param index> given what was acked: lost acked ops, partial batches, gaps,
+/// names whose item is missing or points elsewhere.
+let problems(
+  index: Store.Engine.Index,
+  acks: Dict<String, Int64>)
+  : List<String> =
+  let present = presentByTag(index)
+  let lost = Stdlib.List.filterMap(
+    Stdlib.Dict.toList(acks),
+    fun((tag, acked)) ->
+      let ks = Stdlib.Dict.get(present, tag) |> Stdlib.Option.withDefault([])
+      let top = Stdlib.List.fold(ks, 0, fun(a, k) -> if k > a then k else a)
+      if top < acked then
+        Some($"lost: {tag} acked through {acked}, store has through {top}")
+      else
+        None)
+
+  let shape = Stdlib.List.filterMap(
+    Stdlib.Dict.toList(present),
+    fun((tag, ks)) ->
+      let n = Stdlib.List.length(ks)
+      let top = Stdlib.List.fold(ks, 0, fun(a, k) -> if k > a then k else a)
+      if n != top then
+        Some($"gap: {tag} has {n} names but goes to {top}")
+      else if Stdlib.Bool.not(atBatchEnd(top)) then
+        Some($"partial batch: {tag} ends at {top}")
+      else
+        None)
+
+  let items = Stdlib.List.filterMap(
+    Stdlib.Dict.toList(present),
+    fun((tag, ks)) ->
+      let bad = Stdlib.List.filter(ks, fun k ->
+        let h = crashHash(tag, k)
+        Stdlib.Dict.get(index.names, "main/" + crashLocation(tag, k))
+        != Some("value:" + h)
+        || Stdlib.Bool.not(Stdlib.Dict.containsKey(index.items, h)))
+
+      if Stdlib.List.isEmpty(bad) then
+        None
+      else
+        Some($"bad names/items: {tag} {Stdlib.inspect(bad)}"))
+
+  Stdlib.List.flatten([ lost, shape, items ])
