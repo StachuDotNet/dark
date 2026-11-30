@@ -1,0 +1,37 @@
+// import.dark <dir> <manifest>: Darklang.Store.Engine.append every op in the manifest, 500 to an Darklang.Store.Engine.append
+let chunks(xs: List<String>, n: Int64, acc: List<List<String>>): List<List<String>> =
+  if Stdlib.List.isEmpty(xs) then Stdlib.List.reverse(acc)
+  else chunks(Stdlib.List.drop(xs, n), n, [ Stdlib.List.take(xs, n), ...acc ])
+
+let importChunk(w: Darklang.Store.Engine.Writer, lines: List<String>): Result<Darklang.Store.Engine.Writer, String> =
+  let pairs =
+    Stdlib.List.filterMap(lines, fun l ->
+      match Stdlib.String.split(l, "\t") with
+      | [ id, branch ] -> Some((id, branch))
+      | _ -> None)
+  let branches = Stdlib.Dict.fromList(pairs)
+  let rows = Darklang.SCM.PackageOps.rowsOf(Darklang.SCM.PackageOps.OpFilter.Ids(Stdlib.List.map(pairs, fun p -> Stdlib.Tuple2.first(p))))
+  let ops =
+    Stdlib.List.filterMap(rows, fun r ->
+      r.op |> Stdlib.Option.map(fun op ->
+        Darklang.Store.Engine.Op { id = r.id, branch = Stdlib.Dict.get(branches, r.id) |> Stdlib.Option.withDefault("main"), op = op }))
+  Darklang.Store.Engine.append(w, ops)
+
+match args with
+| [ dir, manifest ] ->
+  let lines = Stdlib.Cli.File.readLines(manifest) |> Stdlib.Result.withDefault([]) |> Stdlib.List.filter(fun l -> l != "")
+  let t0 = Stdlib.DateTime.__monotonicMilliseconds()
+  match Darklang.Store.Engine.openWriter(dir, false) with
+  | Error(e) -> Stdlib.printLine("open: " + e)
+  | Ok(w) ->
+    let result = Stdlib.List.fold(chunks(lines, 500, []), Ok(w), fun(acc, c) -> acc |> Stdlib.Result.andThen(fun w -> importChunk(w, c)))
+    match result with
+    | Error(e) -> Stdlib.printLine("import: " + e)
+    | Ok(w2) ->
+      let t1 = Stdlib.DateTime.__monotonicMilliseconds()
+      let saved = Darklang.Store.Engine.saveIndex(w2)
+      let t2 = Stdlib.DateTime.__monotonicMilliseconds()
+      Stdlib.printLine($"imported {Stdlib.List.length(lines)} ops -> index ops {w2.index.ops}, names {Stdlib.Dict.size(w2.index.names)}, items {Stdlib.Dict.size(w2.index.items)}")
+      Stdlib.printLine($"import ms {t1 - t0}; snapshot save ms {t2 - t1}; saved {Stdlib.inspect(saved)}")
+      Darklang.Store.Engine.close(w2)
+| _ -> Stdlib.printLine("usage: import.dark <dir> <manifest>")
