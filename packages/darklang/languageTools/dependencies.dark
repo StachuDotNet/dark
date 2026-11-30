@@ -1,0 +1,209 @@
+/// What a package item refers to: each package fn, type, value and trait its definition names,
+/// with the location it was named by. The same edges the store records for an item.
+module Darklang.LanguageTools.Dependencies
+
+type Dependency =
+  { hash: String
+    kind: ProgramTypes.ItemKind
+    location: Option<ProgramTypes.PackageLocation> }
+
+
+let ofResolution(
+  nr: ProgramTypes.NameResolution<'a>,
+  kind: ProgramTypes.ItemKind,
+  hashOf: 'a -> Option<ProgramTypes.Hash>)
+  : List<Dependency> =
+  match nr.resolved with
+  | Ok(r) ->
+    match hashOf(r.name) with
+    | Some(h) ->
+      [ Dependency { hash = ProgramTypes.hashToString(h), kind = kind, location = r.location } ]
+    | None -> []
+  | Error(_) -> []
+
+
+let typeHash(n: ProgramTypes.FQTypeName.FQTypeName): Option<ProgramTypes.Hash> =
+  match n with
+  | Package(h) -> Some(h)
+
+
+let fnHash(n: ProgramTypes.FQFnName.FQFnName): Option<ProgramTypes.Hash> =
+  match n with
+  | Package(h) -> Some(h)
+  | _ -> None
+
+
+let valueHash(n: ProgramTypes.FQValueName.FQValueName): Option<ProgramTypes.Hash> =
+  match n with
+  | Package(h) -> Some(h)
+  | _ -> None
+
+
+let traitHash(n: ProgramTypes.FQTraitName.FQTraitName): Option<ProgramTypes.Hash> =
+  match n with
+  | Package(h) -> Some(h)
+
+
+/// A chosen implementation is a fn edge; one left to a type param, or unknown, is none.
+let ofChoice(c: ProgramTypes.FQFnName.ImplChoice): List<Dependency> =
+  match c with
+  | Chosen(r) ->
+    [ Dependency
+        { hash = ProgramTypes.hashToString(r.name)
+          kind = ProgramTypes.ItemKind.Fn
+          location = r.location } ]
+  | _ -> []
+
+
+let ofType(t: ProgramTypes.TypeReference): List<Dependency> =
+  match t with
+  | TList(inner) -> ofType(inner)
+  | TStream(inner) -> ofType(inner)
+  | TDict(key, value) -> Stdlib.List.concat(ofType(key), ofType(value))
+  | TTuple(first, second, rest) -> ofTypes([ first, second, ...rest ])
+  | TCustomType(nr, args) ->
+    Stdlib.List.concat(ofResolution(nr, ProgramTypes.ItemKind.Type, typeHash), ofTypes(args))
+  | TFn(args, ret) -> Stdlib.List.concat(ofTypes(args), ofType(ret))
+  | _ -> []
+
+
+let ofTypes(ts: List<ProgramTypes.TypeReference>): List<Dependency> =
+  Stdlib.List.flatten(Stdlib.List.map(ts, ofType))
+
+
+let ofExprs(es: List<ProgramTypes.Expr>): List<Dependency> =
+  Stdlib.List.flatten(Stdlib.List.map(es, ofExpr))
+
+
+let ofPipe(p: ProgramTypes.PipeExpr): List<Dependency> =
+  match p with
+  | EPipeLambda(_, _, body) -> ofExpr(body)
+  | EPipeInfix(_, _, body, implFn) -> Stdlib.List.concat(ofChoice(implFn), ofExpr(body))
+  | EPipeFnCall(_, nr, typeArgs, args, _) ->
+    Stdlib.List.flatten(
+      [ ofResolution(nr, ProgramTypes.ItemKind.Fn, fnHash), ofExprs(args), ofTypes(typeArgs) ])
+  | EPipeEnum(_, nr, _, fields) ->
+    Stdlib.List.concat(ofResolution(nr, ProgramTypes.ItemKind.Type, typeHash), ofExprs(fields))
+  | EPipeVariable(_, _, args) -> ofExprs(args)
+
+
+let ofExpr(e: ProgramTypes.Expr): List<Dependency> =
+  match e with
+  | EString(_, segments) ->
+    Stdlib.List.flatten(
+      Stdlib.List.map(segments, fun s ->
+        match s with
+        | StringInterpolation(inner) -> ofExpr(inner)
+        | StringText(_) -> []))
+  | EUnwrap(_, operand) -> ofExpr(operand)
+  | EIf(_, cond, thenExpr, elseExpr) ->
+    ofExprs(Stdlib.List.concat([ cond, thenExpr ], Stdlib.Option.toList(elseExpr)))
+  | EPipe(_, first, pipes) ->
+    Stdlib.List.concat(ofExpr(first), Stdlib.List.flatten(Stdlib.List.map(pipes, ofPipe)))
+  | EMatch(_, arg, cases) ->
+    Stdlib.List.concat(
+      ofExpr(arg),
+      Stdlib.List.flatten(
+        Stdlib.List.map(cases, fun c ->
+          ofExprs(Stdlib.List.concat(Stdlib.Option.toList(c.whenCondition), [ c.rhs ])))))
+  | ELet(_, _, value, body) -> ofExprs([ value, body ])
+  | EList(_, items) -> ofExprs(items)
+  | EDict(_, pairs) -> Stdlib.List.flatten(Stdlib.List.map(pairs, fun((k, v)) -> ofExprs([ k, v ])))
+  | ETuple(_, first, second, rest) -> ofExprs([ first, second, ...rest ])
+  | EApply(_, fn, typeArgs, args) ->
+    Stdlib.List.flatten([ ofExpr(fn), ofTypes(typeArgs), ofExprs(args) ])
+  | EFnName(_, nr, boundImpls, typeArgs) ->
+    let traitEdges =
+      match nr.resolved with
+      | Ok(r) ->
+        match r.name with
+        | TraitMethod(m) ->
+          Stdlib.List.concat(
+            [ Dependency
+                { hash = ProgramTypes.hashToString(m.trait_)
+                  kind = ProgramTypes.ItemKind.Trait
+                  location = r.location } ],
+            ofChoice(m.implFn))
+        | _ -> []
+      | Error(_) -> []
+
+    Stdlib.List.flatten(
+      [ ofTypes(typeArgs)
+        ofResolution(nr, ProgramTypes.ItemKind.Fn, fnHash)
+        Stdlib.List.flatten(Stdlib.List.map(boundImpls, fun b -> ofChoice(b.choice)))
+        traitEdges ])
+  | ELambda(_, _, body) -> ofExpr(body)
+  | EInfix(_, _, left, right, implFn) ->
+    Stdlib.List.concat(ofChoice(implFn), ofExprs([ left, right ]))
+  | ERecord(_, nr, typeArgs, fields) ->
+    Stdlib.List.flatten(
+      [ ofResolution(nr, ProgramTypes.ItemKind.Type, typeHash)
+        ofExprs(Stdlib.List.map(fields, fun((_, v)) -> v))
+        ofTypes(typeArgs) ])
+  | ERecordFieldAccess(_, record, _) -> ofExpr(record)
+  | ERecordUpdate(_, record, updates) ->
+    ofExprs([ record, ...Stdlib.List.map(updates, fun((_, v)) -> v) ])
+  | EEnum(_, nr, typeArgs, _, fields) ->
+    Stdlib.List.flatten(
+      [ ofResolution(nr, ProgramTypes.ItemKind.Type, typeHash)
+        ofExprs(fields)
+        ofTypes(typeArgs) ])
+  | EValue(_, nr) -> ofResolution(nr, ProgramTypes.ItemKind.Value, valueHash)
+  | EStatement(_, first, next) -> ofExprs([ first, next ])
+  | _ -> []
+
+
+let ofBounds(bounds: List<ProgramTypes.Bound>): List<Dependency> =
+  Stdlib.List.flatten(
+    Stdlib.List.map(bounds, fun b ->
+      Stdlib.List.concat(
+        ofResolution(b.trait_.trait_, ProgramTypes.ItemKind.Trait, traitHash),
+        ofTypes(b.trait_.typeArgs))))
+
+
+/// The edges of the item <param op> adds, each once; none for an op that adds no item.
+let ofOp(op: ProgramTypes.PackageOp): List<Dependency> =
+  let all =
+    match op with
+    | AddFn(f) ->
+      Stdlib.List.flatten(
+        [ ofExpr(f.body)
+          ofTypes(Stdlib.List.map(f.parameters, fun p -> p.typ))
+          ofType(f.returnType)
+          ofBounds(f.bounds) ])
+    | AddValue(v) -> Stdlib.List.concat(ofExpr(v.body), ofTypes(Stdlib.Option.toList(v.typ)))
+    | AddTest(t) -> ofExpr(t.body)
+    | AddType(t) ->
+      let types =
+        match t.declaration.definition with
+        | Alias(typ) -> [ typ ]
+        | Record(fields) -> Stdlib.List.map(fields, fun f -> f.typ)
+        | Enum(cases) ->
+          Stdlib.List.flatten(
+            Stdlib.List.map(cases, fun c -> Stdlib.List.map(c.fields, fun f -> f.typ)))
+
+      Stdlib.List.concat(ofTypes(types), ofBounds(t.declaration.bounds))
+    | AddTrait(t) ->
+      Stdlib.List.flatten(
+        [ ofTypes(
+            Stdlib.List.flatten(
+              Stdlib.List.map(t.methods, fun m ->
+                Stdlib.List.concat(
+                  Stdlib.List.map(m.parameters, fun p -> p.typ),
+                  [ m.returnType ]))))
+
+          ofBounds(t.bounds)
+          Stdlib.List.flatten(Stdlib.List.map(t.methods, fun m -> ofBounds(m.bounds))) ])
+    | AddTraitImpl(i) ->
+      Stdlib.List.flatten(
+        [ ofResolution(i.trait_, ProgramTypes.ItemKind.Trait, traitHash)
+          ofTypes(i.traitTypeArgs)
+          ofType(i.self)
+          Stdlib.List.flatten(
+            Stdlib.List.map(i.methods, fun((_, nr)) ->
+              ofResolution(nr, ProgramTypes.ItemKind.Fn, fnHash)))
+
+          ofBounds(i.bounds) ])
+    | _ -> []
+
+  Stdlib.List.unique(all)

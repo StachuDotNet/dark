@@ -1,0 +1,60 @@
+// import-compiled.dark: import.dark as a compiled main (compiled.py): /tmp/se-ops.bin into
+// /tmp/se-cimp
+let now(): Int64 = Stdlib.DateTime.toMilliseconds(Stdlib.DateTime.now())
+
+let fields(b: Bytes, at: Int64, n: Int64, acc: List<Bytes>): (List<Bytes> * Int64) =
+  if n == 0 || at < 0 then
+    (Stdlib.List.reverse(acc), at)
+  else
+    let (length, a1) = Stdlib.Binary.Read.u32(b, at)
+    let (x, a2) = Stdlib.Binary.Read.bytes(b, a1, length)
+    fields(b, a2, n - 1, [ x, ...acc ])
+
+let text(b: Bytes): String =
+  Stdlib.Utf8.decode(b) |> Stdlib.Result.withDefault("")
+
+/// The next <param n> ops of the dump from <param at>, decoded, and where the rest start.
+let take(b: Bytes, at: Int64, n: Int64, acc: List<Darklang.Store.Engine.Op>): (List<Darklang.Store.Engine.Op> * Int64) =
+  if n == 0 then
+    (Stdlib.List.reverse(acc), at)
+  else
+    match fields(b, at, 6, []) with
+    | ([ id, branch, ts, commit, _, blob ], next) when next > 0 ->
+      match Darklang.LanguageTools.BinarySerialization.opOfBlob(blob) with
+      | Some(op) ->
+        let o =
+          Darklang.Store.Engine.Op
+            { id = text(id), branch = text(branch), ts = text(ts), committed = text(commit) != "", op = op, blob = Some(blob) }
+        take(b, next, n - 1, [ o, ...acc ])
+      | None -> take(b, next, n - 1, acc)
+    | _ -> (Stdlib.List.reverse(acc), -1)
+
+let run(w: Darklang.Store.Engine.Writer, b: Bytes, at: Int64, count: Int64): Result<(Darklang.Store.Engine.Writer * Int64), String> =
+  let (ops, next) = take(b, at, 500, [])
+  match Darklang.Store.Engine.append(w, ops) with
+  | Error(e) -> Error(e)
+  | Ok(w2) ->
+    if next < 0 then Ok((w2, count + Stdlib.List.length(ops))) else run(w2, b, next, count + Stdlib.List.length(ops))
+
+let main(): Int64 =
+  let dir = "/tmp/se-cimp"
+  let t0 = now()
+  let b =
+    Darklang.Store.Engine.openRead("/tmp/se-ops.bin")
+    |> Stdlib.Result.andThen(fun fd -> Darklang.Store.Engine.readFrom(fd, 0))
+    |> Stdlib.Result.withDefault(Stdlib.Utf8.encode(""))
+  match Darklang.Store.Engine.openWriter(dir, false) with
+  | Error(e) ->
+    Stdlib.printLine("open: " + e)
+    1
+  | Ok(w) ->
+    match run(w, b, 0, 0) with
+    | Error(e) ->
+      Stdlib.printLine("import: " + e)
+      1
+    | Ok((w2, n)) ->
+      let t1 = now()
+      Stdlib.printLine($"imported {Stdlib.display(n)} ops (decode + append) ms {Stdlib.display(t1 - t0)}")
+      let saved = Darklang.Store.Engine.saveIndex(w2)
+      Stdlib.printLine($"snapshot ms {Stdlib.display(now() - t1)} {Stdlib.display(Stdlib.Result.isOk(saved))}")
+      0

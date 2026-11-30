@@ -1,263 +1,248 @@
 module Darklang.Store.Engine
 
-// A store engine over plain files: an append-only op log, a content-addressed item pack,
-// and an index snapshot. Every file is a run of framed records:
+// A store engine over plain files:
 //
-//   length (4 bytes, little-endian) | check (8 bytes) | body (length bytes)
+// - `log`: one record per append. Its header is text, one line per op or event (what the
+//   fold needs: id, branch, stamp, kind, location, target, where the op's blob is), then the
+//   blobs of the ops that add no item.
+// - `pack`: the blobs of item ops (`Add*`), back to back; their log lines say where.
+// - `index.snap`: the folded index, tagged with the log record it covers.
 //
-// `check` is the first 8 bytes of SHA-256 over the previous record's check and this body, so a
-// record is only good where the one before it is, and a stale record left past a torn tail
-// can never be read as committed. A body is a 4-byte header length, a JSON header, and the rest.
+// A record is length (4 bytes, little-endian) | check (8 bytes) | body. The check is the first
+// 8 bytes of SHA-256 over the previous record's check and this body, so a record counts only
+// where the one before it does, and a stale record left past a torn tail never counts.
+//
+// Blobs are `LanguageTools.BinarySerialization`'s, byte for byte the SQLite store's op blobs.
+// File access is the `Builtin.syscall*` fns on raw descriptors.
 
-type Fd = Stdlib.Cli.Posix.Fd
-
-
-/// Where a framed file stands: the byte after its last good record, where that record starts,
-/// and its check.
+/// Where the log stands: the byte after its last good record, where that record starts, and
+/// its check.
 type Tail =
   { offset: Int64
     start: Int64
-    check: String }
+    check: Bytes }
 
 
-/// What the log says, folded.
+/// The log, folded. Every table is text keyed by text, so a snapshot loads with a few splits.
+///
+/// A layered table (`names`, `deprecations`, `docs`) maps `branch\tkey` to the rows ops wrote
+/// there, `|`-separated; a row is `draft ts value seq opId where`, space-separated. A branch
+/// sees its own draft rows, then its own committed rows, then each ancestor's committed rows
+/// up to main's; within a layer the newest row answers (`newer`).
+///
+/// Dependencies are a projection of their own (`Deps`), loaded only when asked for.
 type Index =
-  { /// `branch/owner.module.name` to `kind:hash`
+  { /// `branch\towner.module.name`: rows whose value is `kind:hash`, or empty for a removal
     names: Dict<String, String>
 
-    /// item hash to the offset of its record in the pack
-    items: Dict<String, Int64>
+    /// `branch\towner.module.name\tkind:hash`: rows whose value is `deprecated` or
+    /// `undeprecated`; `where` is the op's blob, which holds the kind and message
+    deprecations: Dict<String, String>
+
+    /// `branch\towner.module.name\tpart`: rows whose `where` is the `UpdateDoc` op's blob
+    docs: Dict<String, String>
+
+    /// item hash: `kind where`
+    items: Dict<String, String>
+
+    /// `branch\topId` of a draft op: the table rows it wrote, `table\tkey` joined by `|`, for
+    /// its commit or drop
+    opRows: Dict<String, String>
+
+    /// branch id: its parent's
+    branches: Dict<String, String>
 
     ops: Int64
 
     log: Tail
 
-    pack: Tail }
+    /// the end of the pack's last committed item
+    pack: Int64 }
 
 
-/// One op's header in the log: what the fold needs, without decoding the op.
-type Entry =
-  { id: String
-
-    branch: String
-
-    kind: String
-
-    /// the location an op binds or unbinds, `owner.module.name`; empty otherwise
-    location: String
-
-    /// the item an op adds or a name points at
-    hash: String
-
-    /// true on the last op of an append: the ops before it count only once it is there
-    last: Bool }
+/// Item hash to its dependencies, `hash kind location` joined by `|`, as of <param log>.
+type Deps =
+  { table: Dict<String, String>
+    log: Tail }
 
 
-type ItemHeader =
-  { hash: String }
-
-
-/// A record read back: where it starts, where the next one starts, its check, header and rest.
-type Record =
-  { start: Int64
-    next: Int64
-    check: String
-    header: Bytes
-    rest: Bytes }
-
-
-/// One op to append: its id, its branch and the op.
+/// One op to append: <param committed> when it goes straight to its branch's committed layer,
+/// <param blob> when the caller has its blob already.
 type Op =
   { id: String
     branch: String
-    op: LanguageTools.ProgramTypes.PackageOp }
+    ts: String
+    committed: Bool
+    op: LanguageTools.ProgramTypes.PackageOp
+    blob: Option<Bytes> }
+
+
+/// A record read back: where it starts, where the next one starts, its check, its header
+/// text, and where its data starts in the file.
+type Record =
+  { start: Int64
+    next: Int64
+    check: Bytes
+    header: String
+    data: Int64 }
 
 
 type Writer =
   { dir: String
-    logFd: Fd
-    packFd: Fd
-    index: Index }
+    logFd: BigInt
+    packFd: BigInt
+    index: Index
+    deps: Deps }
 
 
-val zeroCheck = "0000000000000000"
+/// <param pack> is the whole pack once `withPack` has read it.
+type Reader =
+  { dir: String
+    logFd: BigInt
+    packFd: BigInt
+    index: Index
+    pack: Option<Bytes> }
 
 
-val emptyIndex =
+let int(s: String): Int64 =
+  Stdlib.Int64.parse(s) |> Stdlib.Result.withDefault(-1)
+
+
+let zeroCheck(): Bytes =
+  Builtin.bytesFromList([ 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8 ])
+
+
+let emptyIndex(): Index =
   Index
     { names = Dict {}
+      deprecations = Dict {}
+      docs = Dict {}
       items = Dict {}
+      opRows = Dict {}
+      branches = Dict {}
       ops = 0
-      log = Tail { offset = 0, start = 0, check = zeroCheck }
-      pack = Tail { offset = 0, start = 0, check = zeroCheck } }
+      log = Tail { offset = 0, start = 0, check = zeroCheck() }
+      pack = 0 }
 
 
-// -- bytes --------------------------------------------------------
-
-let u32(n: Int64): Bytes =
-  Stdlib.Bytes.fromList(
-    Stdlib.List.map([ 0, 8, 16, 24 ], fun shift ->
-      Stdlib.UInt8.fromInt64(n >> shift & 255) |> Stdlib.Option.withDefault(0u8)))
+let emptyDeps(): Deps =
+  Deps { table = Dict {}, log = (emptyIndex()).log }
 
 
-let byteAt(bytes: Bytes, at: Int64): Int64 =
-  match Builtin.bytesGetAt(bytes, at) with
-  | Some(b) -> Stdlib.UInt8.toInt64(b)
-  | None -> -1
+// -- records ------------------------------------------------------
+
+let checkOf(previous: Bytes, body: Bytes): Bytes =
+  Stdlib.Bytes.take(Stdlib.Crypto.sha256(Stdlib.Bytes.concat(previous, body)), 8)
 
 
-/// The little-endian 4-byte length at <param at>, or -1 past the end.
-let readU32(bytes: Bytes, at: Int64): Int64 =
-  let top = byteAt(bytes, at + 3)
-  if top < 0 then
-    -1
-  else
-    byteAt(bytes, at) | byteAt(bytes, at + 1) << 8 | byteAt(bytes, at + 2) << 16 | top << 24
-
-
-let slice(bytes: Bytes, start: Int64, end: Int64): Bytes =
-  Stdlib.Bytes.slice(bytes, start, end) |> Stdlib.Result.withDefault(Stdlib.Bytes.fromList([]))
-
-
-let checkOf(previous: String, body: Bytes): String =
-  let digest = Stdlib.Crypto.sha256(Stdlib.Bytes.concat(Stdlib.Utf8.encode(previous), body))
-  Stdlib.Base16.encode(Stdlib.Bytes.take(digest, 8))
-
-
-/// A framed record chained to <param previous>, and its check.
-let frame(previous: String, header: Bytes, rest: Bytes): (Bytes * String) =
-  let body = Stdlib.Bytes.concatAll([ u32(Stdlib.Bytes.length(header)), header, rest ])
+/// <param body> framed and chained to <param previous>, and its check.
+let frame(previous: Bytes, body: Bytes): (Bytes * Bytes) =
   let check = checkOf(previous, body)
-  let framed =
-    Stdlib.Bytes.concatAll(
-      [ u32(Stdlib.Bytes.length(body))
-        Stdlib.Base16.decode(check) |> Stdlib.Result.withDefault(Stdlib.Bytes.fromList([]))
-        body ])
-
-  (framed, check)
+  let head = Stdlib.Binary.Write.u32([], Stdlib.Bytes.length(body))
+  (Stdlib.Binary.Write.toBytes([ body, check, ...head ]), check)
 
 
-/// Where each record that fits starts, and its length, from <param at> on. Only the lengths
-/// are read here; whether a record is good is <fn readRecords>' question.
-let walk(bytes: Bytes, at: Int64, acc: List<(Int64 * Int64)>): List<(Int64 * Int64)> =
-  let total = Stdlib.Bytes.length(bytes)
-  // 512 records per fold rather than one per call: deep recursion is what costs here.
-  let (next, found, stopped) = Stdlib.List.fold(
-    Stdlib.List.range(1, 512),
-    (at, acc, false),
-    fun(state, _) ->
-      let (a, rs, stop) = state
-      if stop then
-        state
-      else
-        let length = readU32(bytes, a)
-        if length < 4 || a + 12 + length > total then
-          (a, rs, true)
-        else
-          (a + 12 + length, [ (a, length), ...rs ], false))
-
-  if stopped then Stdlib.List.reverse(found) else walk(bytes, next, found)
+/// Every good record in <param bytes> (which start at file offset <param base>) from the
+/// first on, up to the first that is torn or does not chain to the one before.
+let readRecords(bytes: Bytes, base: Int64, previous: Bytes): List<Record> =
+  readRecordsFrom(bytes, base, 0, previous, [])
 
 
-/// The record at <param at>, if its stored check is the one its body and <param previous> give.
-let readRecord(
+let readRecordsFrom(
   bytes: Bytes,
   base: Int64,
   at: Int64,
-  length: Int64,
-  previous: String)
-  : Option<Record> =
-  let stored = Stdlib.Base16.encode(slice(bytes, at + 4, at + 12))
-  let body = slice(bytes, at + 12, at + 12 + length)
-  let headerLength = readU32(body, 0)
-  if checkOf(previous, body) != stored || headerLength < 0 || 4 + headerLength > length then
-    None
-  else
-    Some(
+  previous: Bytes,
+  acc: List<Record>)
+  : List<Record> =
+  let (length, a1) = Stdlib.Binary.Read.u32(bytes, at)
+  let (check, a2) = Stdlib.Binary.Read.bytes(bytes, a1, 8)
+  let (body, a3) = Stdlib.Binary.Read.bytes(bytes, a2, length)
+  let (headerLength, a4) = Stdlib.Binary.Read.u32(body, 0)
+  let (header, a5) = Stdlib.Binary.Read.bytes(body, a4, headerLength)
+  let good = a3 >= 0 && a5 >= 0 && checkOf(previous, body) == check
+  match if good then Stdlib.Utf8.decode(header) |> Stdlib.Result.toOption else None with
+  | Some(text) ->
+    let r =
       Record
-        { start = base + at
-          next = base + at + 12 + length
-          check = stored
-          header = slice(body, 4, 4 + headerLength)
-          rest = slice(body, 4 + headerLength, length) })
+        { start = base + at, next = base + a3, check = check, header = text, data = base + a2 + a5 }
+
+    readRecordsFrom(bytes, base, a3, check, [ r, ...acc ])
+  | None -> Stdlib.List.reverse(acc)
 
 
-/// Every good record from <param at> on, up to the first that is torn or does not chain.
-/// <param base> is the file offset of <param bytes>' first byte. Each record's check needs only
-/// the check stored in the one before, so the checks are independent and run in a map.
-let readRecords(bytes: Bytes, base: Int64, at: Int64, previous: String): List<Record> =
-  let spans = walk(bytes, at, [])
-  let previousChecks =
-    [ previous
-      ...Stdlib.List.map(spans, fun((s, _)) -> Stdlib.Base16.encode(slice(bytes, s + 4, s + 12))) ]
+// -- files --------------------------------------------------------
 
-  let checked =
-    Stdlib.List.map(Stdlib.List.zipShortest(spans, previousChecks), fun(((s, length), p)) ->
-      readRecord(bytes, base, s, length, p))
-
-  let (good, _) = Stdlib.List.fold(checked, ([], true), fun(state, r) ->
-    let (acc, going) = state
-    match going, r with
-    | true, Some(record) -> ([ record, ...acc ], true)
-    | _ -> (acc, false))
-
-  Stdlib.List.reverse(good)
+let errno(what: String, e: Int64): String =
+  $"{what}: errno {Stdlib.display(e)}"
 
 
-// -- syscalls -----------------------------------------------------
-
-let err(what: String, e: Stdlib.Cli.Posix.Error): String =
-  what + ": " + Stdlib.display(e)
+let openFile(path: String, flags: Int64): Result<BigInt, String> =
+  Builtin.syscallOpen(path, flags, 420) |> Stdlib.Result.mapError(fun e -> errno("open " + path, e))
 
 
-let openRw(path: String): Result<Fd, String> =
-  let flags = Stdlib.Cli.Posix.OpenFlags.rdwr() | Stdlib.Cli.Posix.OpenFlags.creat()
-  Stdlib.Cli.Posix.openFile(path, flags, Stdlib.Cli.Posix.Modes.defaultFile)
-  |> Stdlib.Result.mapError(fun e -> err("open " + path, e))
+/// O_RDWR | O_CREAT
+let openRw(path: String): Result<BigInt, String> =
+  openFile(path, 66)
 
 
-let openRead(path: String): Result<Fd, String> =
-  Stdlib.Cli.Posix.openFile(path, Stdlib.Cli.Posix.OpenFlags.rdonly(), Stdlib.Cli.Posix.Modes.none)
-  |> Stdlib.Result.mapError(fun e -> err("open " + path, e))
+let openRead(path: String): Result<BigInt, String> =
+  openFile(path, 0)
 
 
-/// pread: there is no positioned read, so seek then read.
-let readAt(fd: Fd, offset: Int64, count: Int64): Result<Bytes, String> =
-  Stdlib.Cli.Posix.fdSeekFromStart(fd, offset)
-  |> Stdlib.Result.andThen(fun _ -> Stdlib.Cli.File.readFully(fd, count, []))
-  |> Stdlib.Result.mapError(fun e -> err("read", e))
+let close(fd: BigInt): Unit =
+  let _ = Builtin.syscallClose(fd)
+  ()
 
 
-/// The file's size, and everything from <param offset> to its end.
-let readFrom(fd: Fd, offset: Int64): Result<(Int64 * Bytes), String> =
-  Builtin.syscallLseek(fd.__fd, 0, 2)
-  |> Stdlib.Result.mapError(fun e -> "seek: errno " + Stdlib.display(e))
+let readAt(fd: BigInt, offset: Int64, count: Int64): Result<Bytes, String> =
+  Builtin.syscallPread(fd, count, offset) |> Stdlib.Result.mapError(fun e -> errno("read", e))
+
+
+/// Everything from <param offset> to the end of the file.
+let readFrom(fd: BigInt, offset: Int64): Result<Bytes, String> =
+  Builtin.syscallLseek(fd, 0, 2)
+  |> Stdlib.Result.mapError(fun e -> errno("seek", e))
   |> Stdlib.Result.andThen(fun size ->
     if size <= offset then
-      Ok((size, Stdlib.Bytes.fromList([])))
+      Ok(Builtin.bytesFromList([]))
     else
-      readAt(fd, offset, size - offset) |> Stdlib.Result.map(fun bytes -> (size, bytes)))
+      readAt(fd, offset, size - offset))
 
 
-/// pwrite: there is no positioned write, so seek then write. Only the writer writes, under
-/// its lock, so nothing moves the offset in between.
-let writeAt(fd: Fd, offset: Int64, bytes: Bytes): Result<Unit, String> =
-  Stdlib.Cli.Posix.fdSeekFromStart(fd, offset)
-  |> Stdlib.Result.andThen(fun _ -> Stdlib.Cli.Posix.fdWrite(fd, bytes))
-  |> Stdlib.Result.map(fun _ -> ())
-  |> Stdlib.Result.mapError(fun e -> err("write", e))
+let writeAt(fd: BigInt, offset: Int64, bytes: Bytes): Result<Unit, String> =
+  let length = Stdlib.Bytes.length(bytes)
+  if length == 0 then
+    Ok()
+  else
+    match Builtin.syscallPwrite(fd, bytes, offset) with
+    | Ok(n) when n >= length -> Ok()
+    | Ok(n) -> writeAt(fd, offset + n, Stdlib.Bytes.drop(bytes, n))
+    | Error(e) -> Error(errno("write", e))
+
+
+/// Until this returns, what was written to <param fd> may not survive a power loss.
+let sync(fd: BigInt): Result<Unit, String> =
+  Builtin.syscallFsync(fd) |> Stdlib.Result.mapError(fun e -> errno("fsync", e))
+
+
+let syncDir(dir: String): Result<Unit, String> =
+  openRead(dir)
+  |> Stdlib.Result.andThen(fun fd ->
+    let r = sync(fd)
+    close(fd)
+    r)
 
 
 /// The writer's lock: LOCK_EX, or LOCK_EX | LOCK_NB when <param wait> is false.
-let lock(fd: Fd, wait: Bool): Result<Unit, String> =
-  let operation = if wait then 2 else 6
-  match Builtin.syscallFlock(fd.__fd, operation) with
+let lock(fd: BigInt, wait: Bool): Result<Unit, String> =
+  match Builtin.syscallFlock(fd, if wait then 2 else 6) with
   | Ok(_) -> Ok()
   | Error(11) -> Error("locked: another writer holds the store")
-  | Error(e) -> Error("flock: errno " + Stdlib.display(e))
+  | Error(e) -> Error(errno("flock", e))
 
 
-// -- fold ---------------------------------------------------------
+// -- lines --------------------------------------------------------
 
 let locationKey(l: LanguageTools.ProgramTypes.PackageLocation): String =
   Stdlib.String.join([ l.owner, ...Stdlib.List.append(l.modules, l.name) ], ".")
@@ -265,18 +250,21 @@ let locationKey(l: LanguageTools.ProgramTypes.PackageLocation): String =
 
 let referenceKey(r: LanguageTools.ProgramTypes.Reference): String =
   let kind =
-    match r with
-    | PackageType(_) -> "type"
-    | PackageValue(_) -> "value"
-    | PackageFn(_) -> "fn"
-    | PackageTrait(_) -> "trait"
-    | PackageTraitImpl(_) -> "impl"
-    | PackageTest(_) -> "test"
+    LanguageTools.ProgramTypes.ItemKind.toString(LanguageTools.ProgramTypes.Reference.kind(r))
 
   kind + ":" + LanguageTools.ProgramTypes.hashToString(LanguageTools.ProgramTypes.Reference.hash(r))
 
 
-/// The item an op adds, as (kind, hash), if it adds one.
+let docPartKey(p: LanguageTools.ProgramTypes.DocPart): String =
+  match p with
+  | WholeItem -> "item"
+  | RecordField(name) -> "record-field/" + name
+  | EnumCase(name) -> "enum-case/" + name
+  | Parameter(i) -> "parameter/" + Stdlib.display(i)
+  | ParameterName(i) -> "parameter-name/" + Stdlib.display(i)
+
+
+/// The item <param op> adds: its kind and hash.
 let itemOf(op: LanguageTools.ProgramTypes.PackageOp): Option<(String * String)> =
   let h = fun hash -> LanguageTools.ProgramTypes.hashToString(hash)
   match op with
@@ -289,304 +277,701 @@ let itemOf(op: LanguageTools.ProgramTypes.PackageOp): Option<(String * String)> 
   | _ -> None
 
 
-let entryOf(o: Op, last: Bool): Entry =
-  let base =
-    Entry { id = o.id, branch = o.branch, kind = "other", location = "", hash = "", last = last }
-
-  match itemOf(o.op) with
-  | Some((kind, hash)) -> { base with kind = "add-" + kind, hash = hash }
-  | None ->
+/// The header line of one op whose blob is at <param where>:
+/// `op id branch draft ts kind location location2 target extra where deps`, where `deps` are
+/// the item's dependencies, `hash kind location` joined by `|`.
+let lineOf(o: Op, where: String): String =
+  let at = locationKey
+  let none = ""
+  let (kind, location, location2, target, extra, deps) =
     match o.op with
-    | SetName(location, target, _) ->
-      { base with kind = "set-name", location = locationKey(location), hash = referenceKey(target) }
-    | Unbind(location, _) -> { base with kind = "unbind", location = locationKey(location) }
-    | _ -> base
+    | AddType(t) -> itemFields(o.op, "type", t.hash)
+    | AddValue(v) -> itemFields(o.op, "value", v.hash)
+    | AddFn(f) -> itemFields(o.op, "fn", f.hash)
+    | AddTrait(t) -> itemFields(o.op, "trait", t.hash)
+    | AddTraitImpl(i) -> itemFields(o.op, "impl", i.hash)
+    | AddTest(t) -> itemFields(o.op, "test", t.hash)
+    | SetName(l, target, _) -> ("set-name", at(l), none, referenceKey(target), none, none)
+    | Unbind(l, _) -> ("unbind", at(l), none, none, none, none)
+    | Rename(old, new, target, _, _) ->
+      ("rename", at(old), at(new), referenceKey(target), none, none)
+    | Deprecate(l, target, _, _, _) ->
+      ("deprecate", at(l), none, referenceKey(target), "deprecated", none)
+    | Undeprecate(l, target, _) ->
+      ("undeprecate", at(l), none, referenceKey(target), "undeprecated", none)
+    | UpdateDoc(l, part, _, _, _) -> ("update-doc", at(l), none, none, docPartKey(part), none)
+    | Decision(_, l, _, Override(target)) ->
+      ("decision", at(l), none, referenceKey(target), none, none)
+    | Decision(_, l, _, Restore(_, target, _)) ->
+      ("decision", at(l), none, referenceKey(target), none, none)
+    | Decision(_, l, _, Ack(_)) -> ("decision", at(l), none, none, none, none)
+    | SetReferenceNames(l, target, _, _) ->
+      ("reference-names", at(l), none, referenceKey(target), none, none)
+
+  Stdlib.String.join(
+    [ "op"
+      o.id
+      o.branch
+      if o.committed then "0" else "1"
+      o.ts
+      kind
+      location
+      location2
+      target
+      extra
+      where
+      deps ],
+    "\t")
 
 
-let applyEntry(index: Index, e: Entry): Index =
-  let key = e.branch + "/" + e.location
-  let names =
-    match e.kind with
-    | "set-name" -> Stdlib.Dict.set(index.names, key, e.hash)
-    | "unbind" -> Stdlib.Dict.remove(index.names, key)
-    | _ -> index.names
+/// The line fields of an op that adds an item: its kind, hash and dependencies.
+let itemFields(
+  op: LanguageTools.ProgramTypes.PackageOp,
+  kind: String,
+  hash: LanguageTools.ProgramTypes.Hash)
+  : (String * String * String * String * String * String) =
+  let deps =
+    LanguageTools.Dependencies.ofOp(op)
+    |> Stdlib.List.map(fun d ->
+      let loc =
+        d.location
+        |> Stdlib.Option.map(locationKey)
+        |> Stdlib.Option.withDefault("")
 
-  { index with names = names, ops = index.ops + 1 }
+      Stdlib.String.join(
+        [ d.hash, LanguageTools.ProgramTypes.ItemKind.toString(d.kind), loc ],
+        " "))
+    |> Stdlib.String.join("|")
+
+  ("add-" + kind, "", "", kind + ":" + LanguageTools.ProgramTypes.hashToString(hash), "", deps)
 
 
-let parseEntry(r: Record): Option<Entry> =
-  match Stdlib.Utf8.decode(r.header) with
-  | Error(_) -> None
-  | Ok(text) -> Stdlib.Json.parse<Entry>(text) |> Stdlib.Result.toOption
+// -- fold ---------------------------------------------------------
+
+let addRow(table: Dict<String, String>, key: String, row: String): Dict<String, String> =
+  match Stdlib.Dict.get(table, key) with
+  | Some(rows) -> Stdlib.Dict.set(table, key, rows + "|" + row)
+  | None -> Stdlib.Dict.set(table, key, row)
 
 
-/// Fold log records into <param index>. An append's ops count only once its last op is in, so
-/// the fold keeps them aside until then; the log's tail moves only at an append's end.
-let foldLog(index: Index, records: List<Record>): Index =
-  let entries = Stdlib.List.map(records, fun r -> (r, parseEntry(r)))
-  let (folded, _, _) = Stdlib.List.fold(entries, (index, [], false), fun(state, (r, entry)) ->
-    let (ix, pending, stop) = state
-    if stop then
-      state
+/// Index after one op line. <param data> is where its record's data starts in the log.
+let applyOp(ix: Index, fields: List<String>, data: Int64): Index =
+  match fields with
+  | [id, branch, draft, ts, kind, location, location2, target, extra, where, _] ->
+    let seq = ix.ops + 1
+    let counted = { ix with ops = seq }
+    let row = fun(value, blob) ->
+      Stdlib.String.join([ draft, ts, value, Stdlib.display(seq), id, blob ], " ")
+
+    // a draft's rows are noted, so its commit or drop can find them
+    let note = fun(opRows, tableKey) ->
+      if draft == "1" then addRow(opRows, branch + "\t" + id, tableKey) else opRows
+
+    let bind = fun(x, loc, value) ->
+      let key = branch + "\t" + loc
+      { x with
+          names = addRow(x.names, key, row(value, ""))
+          opRows = note(x.opRows, "names\t" + key) }
+
+    // `rec:offset:length` is relative to the record's data
+    let blob = fun () ->
+      match Stdlib.String.split(where, ":") with
+      | ["rec", offset, length] -> $"log:{Stdlib.display(data + int(offset))}:{length}"
+      | _ -> where
+
+    match kind with
+    | "set-name" -> bind(counted, location, target)
+    | "unbind" -> bind(counted, location, "")
+    | "rename" -> bind(bind(counted, location, ""), location2, target)
+    | "decision" -> if target == "" then counted else bind(counted, location, target)
+    | "deprecate" | "undeprecate" ->
+      let key = branch + "\t" + location + "\t" + target
+      { counted with
+          deprecations = addRow(ix.deprecations, key, row(extra, blob()))
+          opRows = note(ix.opRows, "deprecations\t" + key) }
+    | "update-doc" ->
+      let key = branch + "\t" + location + "\t" + extra
+      { counted with
+          docs = addRow(ix.docs, key, row("", blob()))
+          opRows = note(ix.opRows, "docs\t" + key) }
+    | "reference-names" -> counted
+    | _ ->
+      // an item, at `pack:offset:length`
+      match Stdlib.String.split(target, ":"), Stdlib.String.split(where, ":") with
+      | [k, hash], ["pack", offset, length] ->
+        let end = int(offset) + int(length)
+        { counted with
+            items = Stdlib.Dict.set(ix.items, hash, k + " " + where)
+            pack = if end > ix.pack then end else ix.pack }
+      | _ -> counted
+  | _ -> ix
+
+
+/// Rows of <param rows> as <param f> changes them; a row it maps to None is dropped.
+let mapRows(rows: String, f: List<String> -> Option<List<String>>): String =
+  Stdlib.String.split(rows, "|")
+  |> Stdlib.List.filterMap(fun r ->
+    f(Stdlib.String.split(r, " ")) |> Stdlib.Option.map(fun fs -> Stdlib.String.join(fs, " ")))
+  |> Stdlib.String.join("|")
+
+
+let reshape(
+  table: Dict<String, String>,
+  key: String,
+  opId: String,
+  commit: Bool)
+  : Dict<String, String> =
+  match Stdlib.Dict.get(table, key) with
+  | None -> table
+  | Some(rows) ->
+    let changed = mapRows(rows, fun fs ->
+      match fs with
+      | [_, ts, value, seq, id, where] when id == opId ->
+        if commit then Some([ "0", ts, value, seq, id, where ]) else None
+      | _ -> Some(fs))
+
+    if changed == "" then
+      Stdlib.Dict.remove(table, key)
     else
-      match entry with
-      | None -> (ix, pending, true)
-      | Some(e) ->
-        if e.last then
-          let applied = Stdlib.List.fold(Stdlib.List.reverse([ e, ...pending ]), ix, applyEntry)
-          (
-            { applied with log = Tail { offset = r.next, start = r.start, check = r.check } },
-            [],
-            false)
-        else
-          (ix, [ e, ...pending ], false))
-
-  folded
+      Stdlib.Dict.set(table, key, changed)
 
 
-let itemHash(r: Record): Option<String> =
-  Stdlib.Utf8.decode(r.header)
-  |> Stdlib.Result.toOption
-  |> Stdlib.Option.andThen(fun t -> Stdlib.Json.parse<ItemHeader>(t) |> Stdlib.Result.toOption)
-  |> Stdlib.Option.map(fun h -> h.hash)
+/// A commit moves what the ops wrote on <param branch> to its committed layer; a drop removes it.
+let applyOps(ix: Index, branch: String, ids: String, commit: Bool): Index =
+  Stdlib.List.fold(Stdlib.String.split(ids, ","), ix, fun(x, id) ->
+    let opKey = branch + "\t" + id
+    match Stdlib.Dict.get(x.opRows, opKey) with
+    | None -> x
+    | Some(keys) ->
+      let moved = Stdlib.List.fold(Stdlib.String.split(keys, "|"), x, fun(y, tk) ->
+        match Stdlib.String.split(tk, "\t") with
+        | ["names", ...rest] ->
+          { y with names = reshape(y.names, Stdlib.String.join(rest, "\t"), id, commit) }
+        | ["deprecations", ...rest] ->
+          { y with
+              deprecations = reshape(y.deprecations, Stdlib.String.join(rest, "\t"), id, commit) }
+        | ["docs", ...rest] ->
+          { y with docs = reshape(y.docs, Stdlib.String.join(rest, "\t"), id, commit) }
+        | _ -> y)
+
+      // committed or dropped, an op's rows never move again
+      { moved with opRows = Stdlib.Dict.remove(moved.opRows, opKey) })
 
 
-let foldPack(index: Index, records: List<Record>): Index =
-  let hashes = Stdlib.List.map(records, fun r -> (r, itemHash(r)))
-  Stdlib.List.fold(hashes, index, fun(acc, (r, hash)) ->
-    let items =
-      match hash with
-      | Some(h) -> Stdlib.Dict.set(acc.items, h, r.start)
-      | None -> acc.items
-
-    { acc with items = items, pack = Tail { offset = r.next, start = r.start, check = r.check } })
+let applyLine(ix: Index, line: String, data: Int64): Index =
+  match Stdlib.String.split(line, "\t") with
+  | ["op", ...fields] -> applyOp(ix, fields, data)
+  | ["commit", branch, _, ids] -> applyOps(ix, branch, ids, true)
+  | ["drop", branch, ids] -> applyOps(ix, branch, ids, false)
+  | ["branch", id, parent] -> { ix with branches = Stdlib.Dict.set(ix.branches, id, parent) }
+  | _ -> ix
 
 
-// -- snapshot -----------------------------------------------------
+let applyRecord(ix: Index, r: Record): Index =
+  let folded =
+    Stdlib.List.fold(Stdlib.String.split(r.header, "\n"), ix, fun(x, line) ->
+      applyLine(x, line, r.data))
 
-let snapshotPath(dir: String): String =
-  dir + "/index.snap"
+  { folded with log = Tail { offset = r.next, start = r.start, check = r.check } }
+
+
+let foldRecords(ix: Index, records: List<Record>): Index =
+  Stdlib.List.fold(records, ix, applyRecord)
+
+
+let applyDeps(d: Deps, r: Record): Deps =
+  let table = Stdlib.List.fold(Stdlib.String.split(r.header, "\n"), d.table, fun(t, line) ->
+    match Stdlib.String.split(line, "\t") with
+    | ["op", _, _, _, _, _, _, _, target, _, _, deps] when deps != "" ->
+      match Stdlib.String.split(target, ":") with
+      | [_, hash] -> addRow(t, hash, deps)
+      | _ -> t
+    | _ -> t)
+
+  Deps { table = table, log = Tail { offset = r.next, start = r.start, check = r.check } }
+
+
+// -- snapshots --------------------------------------------------
+
+let tailText(t: Tail): List<String> =
+  [ Stdlib.display(t.offset), Stdlib.display(t.start), Stdlib.Base16.encode(t.check) ]
+
+
+let tailOf(offset: String, start: String, check: String): Tail =
+  Tail
+    { offset = int(offset)
+      start = int(start)
+      check = Stdlib.Base16.decode(check) |> Stdlib.Result.withDefault(zeroCheck()) }
+
+
+/// A table as two sections: its keys and its values, each joined by newlines.
+let tableText(t: Dict<String, String>): List<String> =
+  [ Stdlib.String.join(Stdlib.Dict.keys(t), "\n"), Stdlib.String.join(Stdlib.Dict.values(t), "\n") ]
+
+
+let tableOf(keys: String, values: String): Dict<String, String> =
+  if keys == "" then
+    Dict {}
+  else
+    Stdlib.Dict.fromList(
+      Stdlib.List.zipShortest(Stdlib.String.split(keys, "\n"), Stdlib.String.split(values, "\n")))
+
+
+/// <param sections> written to <param path> whole or not at all: one record in a temp file,
+/// synced, renamed over the old one, and the directory synced.
+let saveSections(dir: String, path: String, sections: List<String>): Result<Unit, String> =
+  // an empty header, so the record reads as any other; the sections are its data
+  let body = Stdlib.List.fold(sections, Stdlib.Binary.Write.u32([], 0), fun(out, section) ->
+    let b = Stdlib.Utf8.encode(section)
+    Stdlib.Binary.Write.bytes(Stdlib.Binary.Write.u32(out, Stdlib.Bytes.length(b)), b))
+
+  let (framed, _) = frame(zeroCheck(), Stdlib.Binary.Write.toBytes(body))
+  let tmp = path + ".tmp"
+  // O_WRONLY | O_CREAT | O_TRUNC
+  openFile(tmp, 577)
+  |> Stdlib.Result.andThen(fun fd ->
+    let written = writeAt(fd, 0, framed) |> Stdlib.Result.andThen(fun _ -> sync(fd))
+    close(fd)
+    written)
+  |> Stdlib.Result.andThen(fun _ ->
+    Builtin.syscallRename(tmp, path) |> Stdlib.Result.mapError(fun e -> errno("rename", e)))
+  |> Stdlib.Result.andThen(fun _ -> syncDir(dir))
+
+
+let sectionsOf(b: Bytes, at: Int64, acc: List<String>): List<String> =
+  let (length, a1) = Stdlib.Binary.Read.u32(b, at)
+  let (raw, a2) = Stdlib.Binary.Read.bytes(b, a1, length)
+  if a2 < 0 then
+    Stdlib.List.reverse(acc)
+  else
+    match Stdlib.Utf8.decode(raw) with
+    | Ok(s) -> sectionsOf(b, a2, [ s, ...acc ])
+    | Error(_) -> Stdlib.List.reverse(acc)
+
+
+/// The sections saved at <param path>, if the file is there and whole.
+let loadSections(path: String): List<String> =
+  let read =
+    openRead(path)
+    |> Stdlib.Result.andThen(fun fd ->
+      let r = readFrom(fd, 0)
+      close(fd)
+      r)
+
+  match read with
+  | Ok(bytes) ->
+    match readRecords(bytes, 0, zeroCheck()) with
+    | [_] -> sectionsOf(bytes, 16, [])
+    | _ -> []
+  | Error(_) -> []
+
+
+let saveSnapshot(dir: String, ix: Index): Result<Unit, String> =
+  let meta =
+    Stdlib.String.join(
+      [ Stdlib.display(ix.ops), Stdlib.display(ix.pack), ...tailText(ix.log) ],
+      "\t")
+
+  let tables = [ ix.names, ix.deprecations, ix.docs, ix.items, ix.opRows, ix.branches ]
+  saveSections(
+    dir,
+    dir + "/index.snap",
+    [ meta, ...Stdlib.List.flatten(Stdlib.List.map(tables, tableText)) ])
 
 
 /// The saved index, if there is one and it is whole.
-let loadSnapshot(dir: String): Index =
-  match Stdlib.Cli.File.readBytes(snapshotPath(dir)) with
-  | Error(_) -> emptyIndex
-  | Ok(bytes) ->
-    match readRecords(bytes, 0, 0, zeroCheck) with
-    | [] -> emptyIndex
-    | [r, ...] ->
-      Stdlib.Utf8.decode(r.rest)
-      |> Stdlib.Result.toOption
-      |> Stdlib.Option.andThen(fun t -> Stdlib.Json.parse<Index>(t) |> Stdlib.Result.toOption)
-      |> Stdlib.Option.withDefault(emptyIndex)
+let loadSnapshot(dir: String): Option<Index> =
+  match loadSections(dir + "/index.snap") with
+  | [meta, nk, nv, dk, dv, ck, cv, ik, iv, ok, ov, bk, bv] ->
+    match Stdlib.String.split(meta, "\t") with
+    | [ops, pack, offset, start, check] ->
+      Some(
+        Index
+          { names = tableOf(nk, nv)
+            deprecations = tableOf(dk, dv)
+            docs = tableOf(ck, cv)
+            items = tableOf(ik, iv)
+            opRows = tableOf(ok, ov)
+            branches = tableOf(bk, bv)
+            ops = int(ops)
+            log = tailOf(offset, start, check)
+            pack = int(pack) })
+    | _ -> None
+  | _ -> None
 
 
-/// Write the index beside the log, whole or not at all: a temp file, then rename over the old.
-let saveSnapshot(dir: String, index: Index): Result<Unit, String> =
-  let (framed, _) =
-    frame(
-      zeroCheck,
-      Stdlib.Bytes.fromList([]),
-      Stdlib.Utf8.encode(Stdlib.Json.serialize<Index>(index)))
+let saveDeps(dir: String, d: Deps): Result<Unit, String> =
+  saveSections(
+    dir,
+    dir + "/deps.snap",
+    [ Stdlib.String.join(tailText(d.log), "\t"), ...tableText(d.table) ])
 
-  let tmp = snapshotPath(dir) + ".tmp"
-  let flags =
-    Stdlib.Cli.Posix.OpenFlags.wronly()
-    | Stdlib.Cli.Posix.OpenFlags.creat()
-    | Stdlib.Cli.Posix.OpenFlags.trunc()
 
-  Stdlib.Cli.Posix.openFile(tmp, flags, Stdlib.Cli.Posix.Modes.defaultFile)
-  |> Stdlib.Result.mapError(fun e -> err("open " + tmp, e))
-  |> Stdlib.Result.andThen(fun fd ->
-    let written =
-      Stdlib.Cli.Posix.fdWrite(fd, framed) |> Stdlib.Result.mapError(fun e -> err("write", e))
-
-    let _ = Stdlib.Cli.Posix.fdClose(fd)
-    written)
-  |> Stdlib.Result.andThen(fun _ ->
-    Stdlib.Cli.Posix.rename(tmp, snapshotPath(dir))
-    |> Stdlib.Result.mapError(fun e -> err("rename", e)))
+let loadDepsSnapshot(dir: String): Option<Deps> =
+  match loadSections(dir + "/deps.snap") with
+  | [meta, keys, values] ->
+    match Stdlib.String.split(meta, "\t") with
+    | [offset, start, check] ->
+      Some(Deps { table = tableOf(keys, values), log = tailOf(offset, start, check) })
+    | _ -> None
+  | _ -> None
 
 
 // -- open ---------------------------------------------------------
 
-/// Does the file still hold the record <param tail> says ends what a snapshot covers?
-let holds(fd: Fd, tail: Tail): Bool =
+/// Does the log still hold the record <param tail> says ends what a snapshot covers?
+let holds(fd: BigInt, tail: Tail): Bool =
   if tail.offset == 0 then
     true
   else
     match readAt(fd, tail.start, 12) with
     | Ok(head) ->
-      readU32(head, 0) == tail.offset - tail.start - 12
-      && Stdlib.Base16.encode(slice(head, 4, 12)) == tail.check
+      let (length, a1) = Stdlib.Binary.Read.u32(head, 0)
+      let (check, _) = Stdlib.Binary.Read.bytes(head, a1, 8)
+      length == tail.offset - tail.start - 12 && check == tail.check
     | Error(_) -> false
 
 
-/// The snapshot, then the pack and log past what it covers. A snapshot whose last records the
-/// files no longer hold is ignored, and everything refolds.
-let load(logFd: Fd, packFd: Fd, start: Index): Result<Index, String> =
-  if
-    start != emptyIndex && Stdlib.Bool.not(holds(logFd, start.log) && holds(packFd, start.pack))
-  then
-    load(logFd, packFd, emptyIndex)
-  else
-    readFrom(logFd, start.log.offset)
-    |> Stdlib.Result.andThen(fun log ->
-      readFrom(packFd, start.pack.offset) |> Stdlib.Result.map(fun pack -> (log, pack)))
-    |> Stdlib.Result.map(fun(((_, logBytes), (_, packBytes))) ->
-      let packed = foldPack(start, readRecords(packBytes, start.pack.offset, 0, start.pack.check))
-      foldLog(packed, readRecords(logBytes, start.log.offset, 0, start.log.check)))
+/// The log's records past <param tail>.
+let recordsAfter(logFd: BigInt, tail: Tail): Result<List<Record>, String> =
+  readFrom(logFd, tail.offset)
+  |> Stdlib.Result.map(fun bytes -> readRecords(bytes, tail.offset, tail.check))
+
+
+/// The snapshot, if the log still holds what it covers, then the log past it.
+let load(logFd: BigInt, snapshot: Option<Index>): Result<Index, String> =
+  let start =
+    match snapshot with
+    | Some(ix) when holds(logFd, ix.log) -> ix
+    | _ -> emptyIndex()
+
+  recordsAfter(logFd, start.log) |> Stdlib.Result.map(fun rs -> foldRecords(start, rs))
+
+
+let loadDeps(dir: String, logFd: BigInt): Result<Deps, String> =
+  let start =
+    match loadDepsSnapshot(dir) with
+    | Some(d) when holds(logFd, d.log) -> d
+    | _ -> emptyDeps()
+
+  recordsAfter(logFd, start.log)
+  |> Stdlib.Result.map(fun rs -> Stdlib.List.fold(rs, start, applyDeps))
 
 
 /// A reader's view: the snapshot plus the committed tail. Takes no lock.
-let openReader(dir: String): Result<Index, String> =
+let openReader(dir: String): Result<Reader, String> =
   openRead(dir + "/log")
   |> Stdlib.Result.andThen(fun logFd ->
-    let result =
-      openRead(dir + "/pack")
-      |> Stdlib.Result.andThen(fun packFd ->
-        let index = load(logFd, packFd, loadSnapshot(dir))
-        let _ = Stdlib.Cli.Posix.fdClose(packFd)
-        index)
+    match openRead(dir + "/pack") with
+    | Error(e) ->
+      close(logFd)
+      Error(e)
+    | Ok(packFd) ->
+      load(logFd, loadSnapshot(dir))
+      |> Stdlib.Result.map(fun ix ->
+        Reader { dir = dir, logFd = logFd, packFd = packFd, index = ix, pack = None }))
 
-    let _ = Stdlib.Cli.Posix.fdClose(logFd)
-    result)
+
+/// <param r> with the whole pack read, for many item reads.
+let withPack(r: Reader): Result<Reader, String> =
+  readFrom(r.packFd, 0) |> Stdlib.Result.map(fun bytes -> { r with pack = Some(bytes) })
+
+
+/// The dependencies <param r>'s log records, folded.
+let deps(r: Reader): Result<Deps, String> =
+  loadDeps(r.dir, r.logFd)
+
+
+let closeReader(r: Reader): Unit =
+  close(r.packFd)
+  close(r.logFd)
+
+
+/// The index and dependencies a fold of the whole log gives, ignoring any snapshot.
+let fullFold(dir: String): Result<(Index * Deps), String> =
+  openRead(dir + "/log")
+  |> Stdlib.Result.andThen(fun fd ->
+    let r =
+      recordsAfter(fd, (emptyIndex()).log)
+      |> Stdlib.Result.map(fun rs ->
+        (foldRecords(emptyIndex(), rs), Stdlib.List.fold(rs, emptyDeps(), applyDeps)))
+
+    close(fd)
+    r)
 
 
 /// The one writer: takes the lock on the log, then folds what is there.
 let openWriter(dir: String, wait: Bool): Result<Writer, String> =
-  let _ = Stdlib.Cli.Posix.mkdir(dir, Stdlib.Cli.Posix.Modes.defaultDir)
+  let _ = Builtin.syscallMkdir(dir, 493)
   openRw(dir + "/log")
   |> Stdlib.Result.andThen(fun logFd ->
-    match lock(logFd, wait) with
+    match lock(logFd, wait) |> Stdlib.Result.andThen(fun _ -> openRw(dir + "/pack")) with
     | Error(e) ->
-      let _ = Stdlib.Cli.Posix.fdClose(logFd)
+      close(logFd)
       Error(e)
-    | Ok(_) ->
-      openRw(dir + "/pack")
-      |> Stdlib.Result.andThen(fun packFd ->
-        load(logFd, packFd, loadSnapshot(dir))
-        |> Stdlib.Result.map(fun index ->
-          Writer { dir = dir, logFd = logFd, packFd = packFd, index = index })))
+    | Ok(packFd) ->
+      load(logFd, loadSnapshot(dir))
+      |> Stdlib.Result.andThen(fun ix ->
+        loadDeps(dir, logFd)
+        |> Stdlib.Result.map(fun d ->
+          Writer { dir = dir, logFd = logFd, packFd = packFd, index = ix, deps = d })))
 
 
-let close(w: Writer): Unit =
-  let _ = Stdlib.Cli.Posix.fdClose(w.packFd)
-  let _ = Stdlib.Cli.Posix.fdClose(w.logFd)
-  ()
+let closeWriter(w: Writer): Unit =
+  close(w.packFd)
+  close(w.logFd)
 
 
 // -- append -------------------------------------------------------
 
-/// Pack records for the items in <param ops> the pack does not hold yet.
-let packItems(index: Index, ops: List<Op>): (List<Bytes> * Index) =
-  Stdlib.List.fold(ops, ([], index), fun((acc, ix), o) ->
-    match itemOf(o.op) with
-    | None -> (acc, ix)
-    | Some((_, hash)) ->
-      if Stdlib.Dict.containsKey(ix.items, hash) then
-        (acc, ix)
-      else
-        let header =
-          Stdlib.Utf8.encode(Stdlib.Json.serialize<ItemHeader>(ItemHeader { hash = hash }))
-
-        let body =
-          Stdlib.Utf8.encode(Stdlib.Json.serialize<LanguageTools.ProgramTypes.PackageOp>(o.op))
-
-        let (framed, check) = frame(ix.pack.check, header, body)
-        let at = ix.pack.offset
-        (
-          [ framed, ...acc ],
-          { ix with
-              items = Stdlib.Dict.set(ix.items, hash, at)
-              pack =
-                Tail { offset = at + Stdlib.Bytes.length(framed), start = at, check = check } }))
-
-
-/// The bytes an append of <param ops> writes to the pack and to the log, and the index after it.
-let prepare(index: Index, ops: List<Op>): (Bytes * Bytes * Index) =
-  let (packRecords, packed) = packItems(index, ops)
-  let count = Stdlib.List.length(ops)
-  let (logRecords, _, logTail, folded) = Stdlib.List.fold(
+/// What an append of <param ops> and <param events> (header lines of their own) writes: the
+/// pack's new bytes, the framed log record, and the record as a reader will read it.
+let prepare(ix: Index, ops: List<Op>, events: List<String>): (Bytes * Bytes * Record) =
+  let (pack, packEnd, data, dataEnd, lines) = Stdlib.List.fold(
     ops,
-    ([], 1, packed.log, packed),
-    fun((acc, n, tail, ix), o) ->
-      let e = entryOf(o, n == count)
-      let rest =
-        match itemOf(o.op) with
-        | Some(_) -> Stdlib.Bytes.fromList([])
-        | None ->
-          Stdlib.Utf8.encode(Stdlib.Json.serialize<LanguageTools.ProgramTypes.PackageOp>(o.op))
+    ([], ix.pack, [], 0, []),
+    fun((pack, packEnd, data, dataEnd, lines), o) ->
+      let blob =
+        match o.blob with
+        | Some(b) -> b
+        | None -> LanguageTools.BinarySerialization.opToBlob(o.op)
 
-      let (framed, check) =
-        frame(tail.check, Stdlib.Utf8.encode(Stdlib.Json.serialize<Entry>(e)), rest)
+      let n = Stdlib.Bytes.length(blob)
+      match itemOf(o.op) with
+      | Some(_) ->
+        let where = $"pack:{Stdlib.display(packEnd)}:{Stdlib.display(n)}"
+        ([ blob, ...pack ], packEnd + n, data, dataEnd, [ lineOf(o, where), ...lines ])
+      | None ->
+        let where = $"rec:{Stdlib.display(dataEnd)}:{Stdlib.display(n)}"
+        (pack, packEnd, [ blob, ...data ], dataEnd + n, [ lineOf(o, where), ...lines ]))
 
-      (
-        [ framed, ...acc ],
-        n + 1,
-        Tail
-          { offset = tail.offset + Stdlib.Bytes.length(framed)
-            start = tail.offset
-            check = check },
-        applyEntry(ix, e)))
+  let header =
+    Stdlib.Utf8.encode(
+      Stdlib.String.join(Stdlib.List.concat(Stdlib.List.reverse(lines), events), "\n"))
 
-  (
-    Stdlib.Bytes.concatAll(Stdlib.List.reverse(packRecords)),
-    Stdlib.Bytes.concatAll(Stdlib.List.reverse(logRecords)),
-    { folded with log = logTail })
+  let body =
+    Stdlib.Binary.Write.toBytes(
+      Stdlib.List.concat(
+        data,
+        [ header, ...Stdlib.Binary.Write.u32([], Stdlib.Bytes.length(header)) ]))
+
+  let (framed, check) = frame(ix.log.check, body)
+  let record =
+    Record
+      { start = ix.log.offset
+        next = ix.log.offset + Stdlib.Bytes.length(framed)
+        check = check
+        header = Stdlib.Utf8.decode(header) |> Stdlib.Result.withDefault("")
+        data = ix.log.offset + 16 + Stdlib.Bytes.length(header) }
+
+  (Stdlib.Binary.Write.toBytes(pack), framed, record)
 
 
-/// Append <param ops> as one unit: items to the pack first, then the log records, the last one
-/// marked. A crash before the marked record is in leaves the store as it was.
-let append(w: Writer, ops: List<Op>): Result<Writer, String> =
-  if Stdlib.List.isEmpty(ops) then
+/// Append <param ops> and <param events> as one unit: the pack first, synced, then the log
+/// record, synced. Until the record is whole the store is as it was; once this returns, the
+/// append survives a crash or a power loss.
+let appendWith(w: Writer, ops: List<Op>, events: List<String>): Result<Writer, String> =
+  if Stdlib.List.isEmpty(ops) && Stdlib.List.isEmpty(events) then
     Ok(w)
   else
-    let (packBytes, logBytes, index) = prepare(w.index, ops)
-    writeAt(w.packFd, w.index.pack.offset, packBytes)
-    |> Stdlib.Result.andThen(fun _ -> writeAt(w.logFd, w.index.log.offset, logBytes))
-    |> Stdlib.Result.map(fun _ -> { w with index = index })
+    let (packBytes, framed, record) = prepare(w.index, ops, events)
+    (if Stdlib.Bytes.length(packBytes) == 0 then
+       Ok()
+     else
+       writeAt(w.packFd, w.index.pack, packBytes) |> Stdlib.Result.andThen(fun _ -> sync(w.packFd)))
+    |> Stdlib.Result.andThen(fun _ -> writeAt(w.logFd, w.index.log.offset, framed))
+    |> Stdlib.Result.andThen(fun _ -> sync(w.logFd))
+    |> Stdlib.Result.map(fun _ ->
+      { w with index = applyRecord(w.index, record), deps = applyDeps(w.deps, record) })
 
 
+let append(w: Writer, ops: List<Op>): Result<Writer, String> =
+  appendWith(w, ops, [])
+
+
+/// Move <param ids>' work on <param branch> from its draft to its committed layer.
+let commit(w: Writer, branch: String, hash: String, ids: List<String>): Result<Writer, String> =
+  appendWith(
+    w,
+    [],
+    [ Stdlib.String.join([ "commit", branch, hash, Stdlib.String.join(ids, ",") ], "\t") ])
+
+
+/// Discard what <param ids> did on <param branch>.
+let drop(w: Writer, branch: String, ids: List<String>): Result<Writer, String> =
+  appendWith(w, [], [ Stdlib.String.join([ "drop", branch, Stdlib.String.join(ids, ",") ], "\t") ])
+
+
+let createBranch(w: Writer, id: String, parent: String): Result<Writer, String> =
+  appendWith(w, [], [ Stdlib.String.join([ "branch", id, parent ], "\t") ])
+
+
+/// Save the index and the dependencies, so the next open folds only what comes after.
 let saveIndex(w: Writer): Result<Unit, String> =
-  saveSnapshot(w.dir, w.index)
+  saveSnapshot(w.dir, w.index) |> Stdlib.Result.andThen(fun _ -> saveDeps(w.dir, w.deps))
 
 
 // -- read ---------------------------------------------------------
 
-/// The item <param hash> names, read from the pack.
-let item(
-  dir: String,
-  index: Index,
-  hash: String)
-  : Result<Option<LanguageTools.ProgramTypes.PackageOp>, String> =
-  match Stdlib.Dict.get(index.items, hash) with
+val mainBranch = Stdlib.display(SCM.Branch.mainBranchId)
+
+
+let parentOf(ix: Index, branch: String): String =
+  Stdlib.Dict.get(ix.branches, branch) |> Stdlib.Option.withDefault(mainBranch)
+
+
+/// <param branch> and its ancestors, nearest first, ending at main.
+let chain(ix: Index, branch: String): List<String> =
+  chainFrom(ix, branch, [], 64)
+
+
+let chainFrom(ix: Index, branch: String, acc: List<String>, depth: Int64): List<String> =
+  if branch == mainBranch || depth == 0 then
+    Stdlib.List.reverse([ mainBranch, ...acc ])
+  else
+    chainFrom(ix, parentOf(ix, branch), [ branch, ...acc ], depth - 1)
+
+
+/// Is row <param a> newer than <param b>: the later stamp, then (names only) a binding over a
+/// removal and the higher hash, then the later op.
+let newer(a: List<String>, b: List<String>, byValue: Bool): Bool =
+  match a, b with
+  | [_, ts1, v1, s1, _, _], [_, ts2, v2, s2, _, _] ->
+    if ts1 != ts2 then
+      ts1 > ts2
+    else if byValue && v1 != "" != (v2 != "") then
+      v1 != ""
+    else if byValue && v1 != v2 then
+      v1 > v2
+    else
+      int(s1) > int(s2)
+  | _ -> false
+
+
+/// The newest of <param rows> in the layer <param draft> says.
+let best(rows: String, draft: String, byValue: Bool): Option<List<String>> =
+  Stdlib.String.split(rows, "|")
+  |> Stdlib.List.fold(None, fun(found, row) ->
+    let fs = Stdlib.String.split(row, " ")
+    match fs, found with
+    | [d, ...], _ when d != draft -> found
+    | _, Some(other) when Stdlib.Bool.not(newer(fs, other, byValue)) -> found
+    | _ -> Some(fs))
+
+
+/// The row <param branch>'s view answers with at <param key> in <param table>: its own draft,
+/// its own commits, then each ancestor's commits.
+let visible(
+  ix: Index,
+  table: Dict<String, String>,
+  branch: String,
+  key: String,
+  byValue: Bool)
+  : Option<List<String>> =
+  visibleFrom(ix, table, branch, key, byValue, true, 64)
+
+
+let visibleFrom(
+  ix: Index,
+  table: Dict<String, String>,
+  branch: String,
+  key: String,
+  byValue: Bool,
+  own: Bool,
+  depth: Int64)
+  : Option<List<String>> =
+  let here =
+    match Stdlib.Dict.get(table, branch + "\t" + key) with
+    | None -> None
+    | Some(rows) ->
+      match if own then best(rows, "1", byValue) else None with
+      | Some(row) -> Some(row)
+      | None -> best(rows, "0", byValue)
+
+  match here with
+  | Some(_) -> here
+  | None ->
+    if branch == mainBranch || depth == 0 then
+      None
+    else
+      visibleFrom(ix, table, parentOf(ix, branch), key, byValue, false, depth - 1)
+
+
+/// What <param location> (`owner.module.name`) is bound to in <param branch>'s view:
+/// `kind:hash`.
+let lookup(ix: Index, branch: String, location: String): Option<String> =
+  match visible(ix, ix.names, branch, location, true) with
+  | Some([_, _, value, _, _, _]) when value != "" -> Some(value)
+  | _ -> None
+
+
+/// Every name <param branch> sees, and what each is bound to.
+let names(ix: Index, branch: String): Dict<String, String> =
+  let seen = chain(ix, branch)
+  Stdlib.Dict.keys(ix.names)
+  |> Stdlib.List.filterMap(fun k ->
+    match Stdlib.String.split(k, "\t") with
+    | [b, loc] when Stdlib.List.contains(seen, b) ->
+      lookup(ix, branch, loc) |> Stdlib.Option.map(fun v -> (loc, v))
+    | _ -> None)
+  |> Stdlib.Dict.fromList
+
+
+/// Whether <param branch> sees <param target> (`kind:hash`) at <param location> deprecated,
+/// and if so where the op that said so is.
+let deprecation(ix: Index, branch: String, location: String, target: String): Option<String> =
+  match visible(ix, ix.deprecations, branch, location + "\t" + target, false) with
+  | Some([_, _, "deprecated", _, _, where]) -> Some(where)
+  | _ -> None
+
+
+/// Where the `UpdateDoc` op is that <param branch> sees for <param part> of <param location>.
+let doc(ix: Index, branch: String, location: String, part: String): Option<String> =
+  match visible(ix, ix.docs, branch, location + "\t" + part, false) with
+  | Some([_, _, _, _, _, where]) -> Some(where)
+  | _ -> None
+
+
+/// Item <param hash>'s dependencies: (hash, kind, location) each.
+let dependencies(d: Deps, hash: String): List<(String * String * String)> =
+  match Stdlib.Dict.get(d.table, hash) with
+  | None -> []
+  | Some(text) ->
+    Stdlib.String.split(text, "|")
+    |> Stdlib.List.filterMap(fun e ->
+      match Stdlib.String.split(e, " ") with
+      | [h, kind, location] -> Some((h, kind, location))
+      | _ -> None)
+
+
+/// The blob at <param where> (`log:offset:length` or `pack:offset:length`).
+let blobAt(r: Reader, where: String): Result<Bytes, String> =
+  match Stdlib.String.split(where, ":"), r.pack with
+  | ["pack", offset, length], Some(pack) ->
+    match Stdlib.Binary.Read.bytes(pack, int(offset), int(length)) with
+    | b, next when next >= 0 -> Ok(b)
+    | _ -> Error("pack: no blob at " + where)
+  | [file, offset, length], _ ->
+    readAt((if file == "pack" then r.packFd else r.logFd), int(offset), int(length))
+  | _ -> Error("bad blob address " + where)
+
+
+/// The blob of the op that added item <param hash>, as the pack holds it.
+let itemBlob(r: Reader, hash: String): Result<Option<Bytes>, String> =
+  match Stdlib.Dict.get(r.index.items, hash) with
   | None -> Ok(None)
-  | Some(offset) ->
-    openRead(dir + "/pack")
-    |> Stdlib.Result.andThen(fun fd ->
-      let result =
-        readAt(fd, offset, 4)
-        |> Stdlib.Result.andThen(fun head ->
-          let length = readU32(head, 0)
-          if length < 0 then
-            Error("pack: short record at " + Stdlib.display(offset))
-          else
-            readAt(fd, offset, 12 + length))
-
-      let _ = Stdlib.Cli.Posix.fdClose(fd)
-      result)
-    |> Stdlib.Result.andThen(fun bytes ->
-      let headerLength = readU32(bytes, 12)
-      let body = slice(bytes, 12 + 4 + headerLength, Stdlib.Bytes.length(bytes))
-      Stdlib.Utf8.decode(body)
-      |> Stdlib.Result.andThen(fun t ->
-        Stdlib.Json.parse<LanguageTools.ProgramTypes.PackageOp>(t)
-        |> Stdlib.Result.mapError(fun _ -> "pack: cannot decode " + hash))
-      |> Stdlib.Result.map(fun op -> Some(op)))
+  | Some(entry) ->
+    match Stdlib.String.split(entry, " ") with
+    | [_, where] -> blobAt(r, where) |> Stdlib.Result.map(fun b -> Some(b))
+    | _ -> Error("bad item entry for " + hash)
 
 
-/// What <param location> (`owner.module.name`) on <param branch> points at: `kind:hash`.
-let lookup(index: Index, branch: String, location: String): Option<String> =
-  Stdlib.Dict.get(index.names, branch + "/" + location)
+let item(r: Reader, hash: String): Result<Option<LanguageTools.ProgramTypes.PackageOp>, String> =
+  itemBlob(r, hash)
+  |> Stdlib.Result.andThen(fun found ->
+    match found with
+    | None -> Ok(None)
+    | Some(b) ->
+      match LanguageTools.BinarySerialization.opOfBlob(b) with
+      | Some(op) -> Ok(Some(op))
+      | None -> Error("pack: cannot decode " + hash))

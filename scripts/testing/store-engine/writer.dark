@@ -1,23 +1,26 @@
 // writer.dark <dir> <tag> <ackFile> <batches> <wait|nowait> <snapshotEvery> [<tornBatch> <log|pack> <permille>]
-// With a torn batch: at that batch, write only the first <permille>/1000 of its bytes to the log
-// (after the whole pack part) or to the pack (and nothing to the log), then stop as a crash would.
+// Appends crash batches, acking each after its append returns. With a torn batch: at that batch,
+// write only the first <permille>/1000 of its bytes to the log (after the whole pack part) or to
+// the pack (and nothing to the log), then stop as a crash would.
 let tornWrite(w: Darklang.Store.Engine.Writer, ops: List<Darklang.Store.Engine.Op>, target: String, permille: Int64): Result<Unit, String> =
-  let (packBytes, logBytes, _) = Darklang.Store.Engine.prepare(w.index, ops)
+  let (packBytes, logBytes, _) = Darklang.Store.Engine.prepare(w.index, ops, [])
   let cut = fun b -> Stdlib.Bytes.take(b, (Stdlib.Bytes.length(b) * permille) / 1000)
   if target == "pack" then
-    Darklang.Store.Engine.writeAt(w.packFd, w.index.pack.offset, cut(packBytes))
+    Darklang.Store.Engine.writeAt(w.packFd, w.index.pack, cut(packBytes))
   else
-    Darklang.Store.Engine.writeAt(w.packFd, w.index.pack.offset, packBytes)
+    Darklang.Store.Engine.writeAt(w.packFd, w.index.pack, packBytes)
     |> Stdlib.Result.andThen(fun _ -> Darklang.Store.Engine.writeAt(w.logFd, w.index.log.offset, cut(logBytes)))
+
+let number(s: String, default: Int64): Int64 =
+  Stdlib.Int64.parse(s) |> Stdlib.Result.withDefault(default)
 
 match args with
 | [ dir, tag, ackFile, batches, waitArg, every, ...torn ] ->
   let (tornAt, target, permille) =
     match torn with
-    | [ b, t, p ] -> (Stdlib.Int64.parse(b) |> Stdlib.Result.withDefault(0), t, Stdlib.Int64.parse(p) |> Stdlib.Result.withDefault(500))
+    | [ b, t, p ] -> (number(b, 0), t, number(p, 500))
     | _ -> (0, "", 0)
-  let n = Stdlib.Int64.parse(batches) |> Stdlib.Result.withDefault(10)
-  let snapEvery = Stdlib.Int64.parse(every) |> Stdlib.Result.withDefault(5)
+  let snapEvery = number(every, 5)
   match Darklang.Store.Engine.openWriter(dir, waitArg == "wait") with
   | Error(e) ->
     Stdlib.printLine("writer " + tag + ": " + e)
@@ -25,7 +28,7 @@ match args with
   | Ok(w) ->
     Stdlib.printLine("writer " + tag + ": open, ops " + Stdlib.display(w.index.ops))
     let result =
-      Stdlib.List.fold(Stdlib.List.range(1, n), Ok(w), fun(acc, b) ->
+      Stdlib.List.fold(Stdlib.List.range(1, number(batches, 10)), Ok(w), fun(acc, b) ->
         acc
         |> Stdlib.Result.andThen(fun w1 ->
           if b == tornAt then
@@ -39,9 +42,9 @@ match args with
           |> Stdlib.Result.mapError(fun e -> "ack: " + Stdlib.display(e))
           |> Stdlib.Result.andThen(fun _ ->
             if b % snapEvery == 0 then Darklang.Store.Engine.saveIndex(w2) |> Stdlib.Result.map(fun _ -> w2) else Ok(w2))))
+    Darklang.Store.Engine.closeWriter(w)
     match result with
-    | Ok(w3) ->
-      Darklang.Store.Engine.close(w3)
+    | Ok(_) ->
       Stdlib.printLine("writer " + tag + ": done")
       0
     | Error("torn") ->

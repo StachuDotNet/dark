@@ -1,34 +1,57 @@
-// bench.dark <dir> <lookups file>: fold time (no snapshot), open time (snapshot), lookups
+// bench.dark <dir> <lookups file>: full fold, open (snapshot + tail), and name lookups, each
+// timed. A lookups line is `<branch>\t<owner.module.name>`.
 let time(f: Unit -> 'a): (Int64 * 'a) =
   let t0 = Stdlib.DateTime.__monotonicMilliseconds()
   let r = f()
   (Stdlib.DateTime.__monotonicMilliseconds() - t0, r)
 
+let hashOf(kindHash: String): String =
+  match Stdlib.String.split(kindHash, ":") with
+  | [ _, h ] -> h
+  | _ -> ""
+
 match args with
 | [ dir, names ] ->
-  let (foldMs, full) =
-    time(fun () ->
-      Darklang.Store.Engine.openRead(dir + "/log") |> Stdlib.Result.andThen(fun l ->
-        Darklang.Store.Engine.openRead(dir + "/pack") |> Stdlib.Result.andThen(fun p -> Darklang.Store.Engine.load(l, p, Darklang.Store.Engine.emptyIndex))))
-  let (openMs, snap) = time(fun () -> Darklang.Store.Engine.openReader(dir))
-  match (full, snap) with
-  | (Ok(a), Ok(b)) ->
+  let (foldMs, full) = time(fun () -> Darklang.Store.Engine.fullFold(dir))
+  let (openMs, opened) = time(fun () -> Darklang.Store.Engine.openReader(dir))
+  match (full, opened) with
+  | (Ok((a, _)), Ok(r)) ->
+    let ix = r.index
     Stdlib.printLine($"fold ms {foldMs} ops {a.ops} names {Stdlib.Dict.size(a.names)} items {Stdlib.Dict.size(a.items)}")
-    Stdlib.printLine($"open ms {openMs} (snapshot + tail) same {a == b}")
-    let locs = Stdlib.Cli.File.readLines(names) |> Stdlib.Result.withDefault([]) |> Stdlib.List.filter(fun l -> l != "")
-    let (dictMs, found) =
+    Stdlib.printLine($"open ms {openMs} (snapshot + tail) same {a == ix}")
+    let locs =
+      Stdlib.Cli.File.readLines(names)
+      |> Stdlib.Result.withDefault([])
+      |> Stdlib.List.filterMap(fun l ->
+        match Stdlib.String.split(l, "\t") with
+        | [ branch, loc ] -> Some((branch, loc))
+        | _ -> None)
+    let (hashMs, found) =
+      time(fun () -> Stdlib.List.filterMap(locs, fun ((b, l)) -> Darklang.Store.Engine.lookup(ix, b, l)))
+    let (rawMs, raw) =
       time(fun () ->
-        Stdlib.List.filterMap(locs, fun l ->
-          match Stdlib.String.split(l, "\t") with
-          | [ branch, loc ] -> Darklang.Store.Engine.lookup(b, branch, loc)
-          | _ -> None))
+        Stdlib.List.filterMap(locs, fun ((b, l)) ->
+          Darklang.Store.Engine.lookup(ix, b, l)
+          |> Stdlib.Option.andThen(fun kh ->
+            Darklang.Store.Engine.itemBlob(r, hashOf(kh)) |> Stdlib.Result.toOption |> Stdlib.Option.andThen(fun x -> x))))
+    let (packMs, r) = time(fun () -> Darklang.Store.Engine.withPack(r) |> Stdlib.Result.withDefault(r))
+    let (memMs, mem) =
+      time(fun () ->
+        Stdlib.List.filterMap(locs, fun ((b, l)) ->
+          Darklang.Store.Engine.lookup(ix, b, l)
+          |> Stdlib.Option.andThen(fun kh ->
+            Darklang.Store.Engine.itemBlob(r, hashOf(kh)) |> Stdlib.Result.toOption |> Stdlib.Option.andThen(fun x -> x))))
+    let (depsMs, deps) = time(fun () -> Darklang.Store.Engine.deps(r))
+    Stdlib.printLine($"read pack ms {packMs}; name->blob from memory ms {memMs} ({Stdlib.List.length(mem)}); load deps ms {depsMs}")
     let (itemMs, items) =
       time(fun () ->
-        Stdlib.List.filterMap(found, fun kh ->
-          match Stdlib.String.split(kh, ":") with
-          | [ _, h ] -> Darklang.Store.Engine.item(dir, b, h) |> Stdlib.Result.toOption |> Stdlib.Option.andThen(fun x -> x)
-          | _ -> None))
+        Stdlib.List.filterMap(locs, fun ((b, l)) ->
+          Darklang.Store.Engine.lookup(ix, b, l)
+          |> Stdlib.Option.andThen(fun kh ->
+            Darklang.Store.Engine.item(r, hashOf(kh)) |> Stdlib.Result.toOption |> Stdlib.Option.andThen(fun x -> x))))
+    Darklang.Store.Engine.closeReader(r)
     let n = Stdlib.List.length(locs)
-    Stdlib.printLine($"lookups {n}: name->hash ms {dictMs}, found {Stdlib.List.length(found)}; name->item ms {dictMs + itemMs}, items {Stdlib.List.length(items)}")
-  | _ -> Stdlib.printLine("open failed: " + Stdlib.inspect(full) + " / " + Stdlib.inspect(snap))
-| _ -> Stdlib.printLine("usage: bench.dark <dir> <names>")
+    Stdlib.printLine($"lookups {n}: name->hash ms {hashMs} ({Stdlib.List.length(found)}); name->blob ms {rawMs} ({Stdlib.List.length(raw)}); name->decoded item ms {itemMs} ({Stdlib.List.length(items)})")
+  | (a, b) ->
+    Stdlib.printLine("open failed: " + Stdlib.inspect(a |> Stdlib.Result.map(fun _ -> ())) + " / " + Stdlib.inspect(b |> Stdlib.Result.map(fun _ -> ())))
+| _ -> Stdlib.printLine("usage: bench.dark <dir> <lookups file>")

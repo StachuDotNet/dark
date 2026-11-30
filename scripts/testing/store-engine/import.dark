@@ -1,37 +1,67 @@
-// import.dark <dir> <manifest>: Darklang.Store.Engine.append every op in the manifest, 500 to an Darklang.Store.Engine.append
-let chunks(xs: List<String>, n: Int64, acc: List<List<String>>): List<List<String>> =
+// import.dark <dir> <ops.bin>: the branches of a dump (dump.py), then every op, 500 to an
+// append; an op the SQLite store has committed goes straight to its branch's committed layer
+let fields(b: Bytes, at: Int64, n: Int64, acc: List<Bytes>): (List<Bytes> * Int64) =
+  if n == 0 || at < 0 then
+    (Stdlib.List.reverse(acc), at)
+  else
+    let (length, a1) = Stdlib.Binary.Read.u32(b, at)
+    let (x, a2) = Stdlib.Binary.Read.bytes(b, a1, length)
+    fields(b, a2, n - 1, [ x, ...acc ])
+
+let text(b: Bytes): String =
+  Stdlib.Utf8.decode(b) |> Stdlib.Result.withDefault("")
+
+/// The ops of the dump, in order
+let rows(b: Bytes, at: Int64, acc: List<Darklang.Store.Engine.Op>): List<Darklang.Store.Engine.Op> =
+  match fields(b, at, 6, []) with
+  | ([ id, branch, ts, commit, _, blob ], next) when next > 0 ->
+    match Darklang.LanguageTools.BinarySerialization.opOfBlob(blob) with
+    | Some(op) ->
+      let o =
+        Darklang.Store.Engine.Op
+          { id = text(id), branch = text(branch), ts = text(ts), committed = text(commit) != "", op = op, blob = Some(blob) }
+      rows(b, next, [ o, ...acc ])
+    | None ->
+      Stdlib.printLine("cannot decode op " + text(id))
+      rows(b, next, acc)
+  | _ -> Stdlib.List.reverse(acc)
+
+let chunks(xs: List<'a>, n: Int64, acc: List<List<'a>>): List<List<'a>> =
   if Stdlib.List.isEmpty(xs) then Stdlib.List.reverse(acc)
   else chunks(Stdlib.List.drop(xs, n), n, [ Stdlib.List.take(xs, n), ...acc ])
 
-let importChunk(w: Darklang.Store.Engine.Writer, lines: List<String>): Result<Darklang.Store.Engine.Writer, String> =
-  let pairs =
-    Stdlib.List.filterMap(lines, fun l ->
-      match Stdlib.String.split(l, "\t") with
-      | [ id, branch ] -> Some((id, branch))
-      | _ -> None)
-  let branches = Stdlib.Dict.fromList(pairs)
-  let rows = Darklang.SCM.PackageOps.rowsOf(Darklang.SCM.PackageOps.OpFilter.Ids(Stdlib.List.map(pairs, fun p -> Stdlib.Tuple2.first(p))))
-  let ops =
-    Stdlib.List.filterMap(rows, fun r ->
-      r.op |> Stdlib.Option.map(fun op ->
-        Darklang.Store.Engine.Op { id = r.id, branch = Stdlib.Dict.get(branches, r.id) |> Stdlib.Option.withDefault("main"), op = op }))
-  Darklang.Store.Engine.append(w, ops)
+let now(): Int64 = Stdlib.DateTime.__monotonicMilliseconds()
 
 match args with
-| [ dir, manifest ] ->
-  let lines = Stdlib.Cli.File.readLines(manifest) |> Stdlib.Result.withDefault([]) |> Stdlib.List.filter(fun l -> l != "")
-  let t0 = Stdlib.DateTime.__monotonicMilliseconds()
+| [ dir, dump ] ->
+  let t0 = now()
+  let b = Stdlib.Cli.File.readBytes(dump) |> Stdlib.Result.withDefault(Stdlib.Bytes.fromList([]))
+  let all = rows(b, 0, [])
+  let t1 = now()
   match Darklang.Store.Engine.openWriter(dir, false) with
   | Error(e) -> Stdlib.printLine("open: " + e)
   | Ok(w) ->
-    let result = Stdlib.List.fold(chunks(lines, 500, []), Ok(w), fun(acc, c) -> acc |> Stdlib.Result.andThen(fun w -> importChunk(w, c)))
+    let branches =
+      Stdlib.Cli.File.readLines(dump + ".branches")
+      |> Stdlib.Result.withDefault([])
+      |> Stdlib.List.filterMap(fun l ->
+        match Stdlib.String.split(l, "\t") with
+        | [ id, parent ] -> Some((id, parent))
+        | _ -> None)
+    let withBranches =
+      Stdlib.List.fold(branches, Ok(w), fun(acc, (id, parent)) ->
+        acc |> Stdlib.Result.andThen(fun w1 -> Darklang.Store.Engine.createBranch(w1, id, parent)))
+    let result =
+      Stdlib.List.fold(chunks(all, 500, []), withBranches, fun(acc, chunk) ->
+        acc |> Stdlib.Result.andThen(fun w1 ->
+          Darklang.Store.Engine.append(w1, chunk)))
+    Darklang.Store.Engine.closeWriter(w)
     match result with
     | Error(e) -> Stdlib.printLine("import: " + e)
     | Ok(w2) ->
-      let t1 = Stdlib.DateTime.__monotonicMilliseconds()
+      let t2 = now()
       let saved = Darklang.Store.Engine.saveIndex(w2)
-      let t2 = Stdlib.DateTime.__monotonicMilliseconds()
-      Stdlib.printLine($"imported {Stdlib.List.length(lines)} ops -> index ops {w2.index.ops}, names {Stdlib.Dict.size(w2.index.names)}, items {Stdlib.Dict.size(w2.index.items)}")
-      Stdlib.printLine($"import ms {t1 - t0}; snapshot save ms {t2 - t1}; saved {Stdlib.inspect(saved)}")
-      Darklang.Store.Engine.close(w2)
-| _ -> Stdlib.printLine("usage: import.dark <dir> <manifest>")
+      let t3 = now()
+      Stdlib.printLine($"imported {Stdlib.List.length(all)} ops: ops {w2.index.ops} items {Stdlib.Dict.size(w2.index.items)} deps {Stdlib.Dict.size(w2.deps.table)}")
+      Stdlib.printLine($"decode ms {t1 - t0}; append ms {t2 - t1}; snapshot save ms {t3 - t2} {Stdlib.inspect(saved)}")
+| _ -> Stdlib.printLine("usage: import.dark <dir> <ops.bin>")
