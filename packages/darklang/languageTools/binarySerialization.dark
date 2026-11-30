@@ -1,0 +1,1744 @@
+/// Program types in the binary format the package store keeps them in: the op blobs of
+/// `package_ops`, byte for byte (LibSerialization's format, version 11), so a blob written here
+/// reads there and back.
+///
+/// Built on `Stdlib.Binary`: a writer adds to the chunks written so far, a reader returns what
+/// it read and where the next value starts, or -1 when the bytes don't hold one.
+module Darklang.LanguageTools.BinarySerialization
+
+val version = 11
+
+
+// -- shared -------------------------------------------------------
+
+/// A list the program types say is never empty: the first item, then the rest as a list.
+let writeNonEmpty(
+  out: List<Bytes>,
+  items: List<'a>,
+  write: (List<Bytes>, 'a) -> List<Bytes>)
+  : List<Bytes> =
+  match items with
+  | [] -> out
+  | [first, ...rest] -> Stdlib.Binary.Write.list(write(out, first), rest, write)
+
+
+let readNonEmpty(b: Bytes, at: Int64, read: (Bytes, Int64) -> ('a * Int64)): (List<'a> * Int64) =
+  let (first, a1) = read(b, at)
+  let (rest, a2) = Stdlib.Binary.Read.list(b, a1, read)
+  ([ first, ...rest ], a2)
+
+
+let int128Text(b: Bytes, at: Int64): (BigInt * Int64) =
+  let (s, next) = Stdlib.Binary.Read.string(b, at)
+  match Stdlib.BigInt.parse(s) with
+  | Ok(n) -> (n, next)
+  | Error(_) -> (0z, -1)
+
+
+/// .NET's `Decimal.GetBits`: the magnitude's three 32-bit words, low first, then the scale in
+/// bits 16-23 and the sign in bit 31.
+let writeDecimal(out: List<Bytes>, d: Decimal): List<Bytes> =
+  let (unscaled, scale) = Stdlib.Decimal.toParts(d)
+  let negative = unscaled < 0z
+  let magnitude = if negative then 0z - unscaled else unscaled
+  let word = 4294967296z
+  let lo = Stdlib.BigInt.checkedMod(magnitude, word) |> Stdlib.Result.withDefault(0z)
+  let rest = Stdlib.BigInt.checkedDivide(magnitude, word) |> Stdlib.Result.withDefault(0z)
+  let mid = Stdlib.BigInt.checkedMod(rest, word) |> Stdlib.Result.withDefault(0z)
+  let hi = Stdlib.BigInt.checkedDivide(rest, word) |> Stdlib.Result.withDefault(0z)
+  let toInt = fun n -> Stdlib.BigInt.toInt64(n) |> Stdlib.Option.withDefault(0)
+  let flags = scale << 16 | (if negative then 2147483648 else 0)
+  out
+  |> Stdlib.Binary.Write.u32(toInt(lo))
+  |> Stdlib.Binary.Write.u32(toInt(mid))
+  |> Stdlib.Binary.Write.u32(toInt(hi))
+  |> Stdlib.Binary.Write.u32(flags)
+
+
+let readDecimal(b: Bytes, at: Int64): (Decimal * Int64) =
+  let (lo, a1) = Stdlib.Binary.Read.u32(b, at)
+  let (mid, a2) = Stdlib.Binary.Read.u32(b, a1)
+  let (hi, a3) = Stdlib.Binary.Read.u32(b, a2)
+  let (flags, a4) = Stdlib.Binary.Read.u32(b, a3)
+  let word = 4294967296z
+  let magnitude =
+    (Stdlib.BigInt.fromInt64(hi) * word + Stdlib.BigInt.fromInt64(mid)) * word
+    + Stdlib.BigInt.fromInt64(lo)
+
+  let unscaled = if flags >= 2147483648 then 0z - magnitude else magnitude
+  match Stdlib.Decimal.fromParts(unscaled, flags >> 16 & 255) with
+  | Some(d) -> (d, a4)
+  | None -> (0.0dec, -1)
+
+
+/// A UInt64 by its bits, as an Int64.
+let uint64Bits(n: UInt64): Int64 =
+  match Stdlib.UInt64.toInt64(n) with
+  | Some(i) -> i
+  | None ->
+    Stdlib.BigInt.toInt64(Stdlib.UInt64.toBigInt(n) - 18446744073709551616z)
+    |> Stdlib.Option.withDefault(0)
+
+
+let uint64OfBits(i: Int64): UInt64 =
+  let big =
+    if i >= 0 then
+      Stdlib.BigInt.fromInt64(i)
+    else
+      Stdlib.BigInt.fromInt64(i) + 18446744073709551616z
+
+  Stdlib.BigInt.toUInt64(big) |> Stdlib.Option.withDefault(0u64)
+
+
+/// .NET's Guid byte order: the first three groups little-endian, the last two as written.
+let writeUuid(out: List<Bytes>, u: Uuid): List<Bytes> =
+  let hex = Stdlib.String.replaceAll(Stdlib.display(u), "-", "")
+  let raw = Stdlib.Base16.decode(hex) |> Stdlib.Result.withDefault(Builtin.bytesFromList([]))
+  let at = fun i -> Builtin.bytesGetAt(raw, i) |> Stdlib.Option.withDefault(0u8)
+  let order = [ 3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15 ]
+  Stdlib.Binary.Write.bytes(out, Builtin.bytesFromList(Stdlib.List.map(order, at)))
+
+
+let readUuid(b: Bytes, at: Int64): (Option<Uuid> * Int64) =
+  let (raw, next) = Stdlib.Binary.Read.bytes(b, at, 16)
+  let byteAt = fun i -> Builtin.bytesGetAt(raw, i) |> Stdlib.Option.withDefault(0u8)
+  let hex = fun indexes ->
+    Stdlib.String.toLowercase(
+      Stdlib.Base16.encode(Builtin.bytesFromList(Stdlib.List.map(indexes, byteAt))))
+
+  let text =
+    Stdlib.String.join(
+      [ hex([ 3, 2, 1, 0 ])
+        hex([ 5, 4 ])
+        hex([ 7, 6 ])
+        hex([ 8, 9 ])
+        hex([ 10, 11, 12, 13, 14, 15 ]) ],
+      "-")
+
+  match Stdlib.Uuid.parse(text) with
+  | Ok(u) -> (Some(u), next)
+  | Error(_) -> (None, -1)
+
+
+/// <param value> through <param make>, or <param fallback> and -1 when there is none.
+let narrow(value: Option<'a>, next: Int64, make: 'a -> 'b, fallback: 'b): ('b * Int64) =
+  match value with
+  | Some(v) -> (make(v), next)
+  | None -> (fallback, -1)
+
+
+// -- names --------------------------------------------------------
+
+module Hash =
+  /// 32 raw bytes when it is 64 hex characters, as nearly every hash is; otherwise the text.
+  let write(out: List<Bytes>, h: ProgramTypes.Hash): List<Bytes> =
+    let text = ProgramTypes.hashToString(h)
+    let raw =
+      if Stdlib.String.length(text) == 64 then
+        Stdlib.Base16.decode(text) |> Stdlib.Result.toOption
+      else
+        None
+
+    match raw with
+    | Some(bytes) -> Stdlib.Binary.Write.bytes(Stdlib.Binary.Write.u8(out, 1), bytes)
+    | None -> Stdlib.Binary.Write.string(Stdlib.Binary.Write.u8(out, 0), text)
+
+
+  let read(b: Bytes, at: Int64): (ProgramTypes.Hash * Int64) =
+    match Builtin.bytesGetAt(b, at) with
+    | Some(1u8) ->
+      let (raw, next) = Stdlib.Binary.Read.bytes(b, at + 1, 32)
+      (ProgramTypes.Hash.Hash(Stdlib.String.toLowercase(Stdlib.Base16.encode(raw))), next)
+    | Some(_) ->
+      let (text, next) = Stdlib.Binary.Read.string(b, at + 1)
+      (ProgramTypes.Hash.Hash(text), next)
+    | None -> (ProgramTypes.Hash.Hash(""), -1)
+
+
+module PackageLocation =
+  let write(out: List<Bytes>, l: ProgramTypes.PackageLocation): List<Bytes> =
+    let o1 = Stdlib.Binary.Write.string(out, l.owner)
+    let o2 = Stdlib.Binary.Write.list(o1, l.modules, Stdlib.Binary.Write.string)
+    Stdlib.Binary.Write.string(o2, l.name)
+
+
+  let read(b: Bytes, at: Int64): (ProgramTypes.PackageLocation * Int64) =
+    let (owner, a1) = Stdlib.Binary.Read.string(b, at)
+    let (modules, a2) = Stdlib.Binary.Read.list(b, a1, Stdlib.Binary.Read.string)
+    let (name, a3) = Stdlib.Binary.Read.string(b, a2)
+    (ProgramTypes.PackageLocation { owner = owner, modules = modules, name = name }, a3)
+
+
+module NameResolution =
+  let write(
+    out: List<Bytes>,
+    nr: ProgramTypes.NameResolution<'a>,
+    writeName: (List<Bytes>, 'a) -> List<Bytes>)
+    : List<Bytes> =
+    let o1 = Stdlib.Binary.Write.list(out, nr.originalName, Stdlib.Binary.Write.string)
+    match nr.resolved with
+    | Ok(r) ->
+      Stdlib.Binary.Write.option(
+        writeName(Stdlib.Binary.Write.u8(o1, 0), r.name),
+        r.location,
+        PackageLocation.write)
+    | Error(NotFound) -> Stdlib.Binary.Write.u8(Stdlib.Binary.Write.u8(o1, 1), 0)
+    | Error(InvalidName) -> Stdlib.Binary.Write.u8(Stdlib.Binary.Write.u8(o1, 1), 1)
+
+
+  let read(
+    b: Bytes,
+    at: Int64,
+    readName: (Bytes, Int64) -> ('a * Int64))
+    : (ProgramTypes.NameResolution<'a> * Int64) =
+    let (original, a1) = Stdlib.Binary.Read.list(b, at, Stdlib.Binary.Read.string)
+    let failed =
+      ProgramTypes.NameResolution
+        { originalName = original, resolved = Error(ProgramTypes.NameResolutionError.NotFound) }
+
+    match Stdlib.Binary.Read.u8(b, a1) with
+    | 0, a2 ->
+      let (name, a3) = readName(b, a2)
+      let (location, a4) = Stdlib.Binary.Read.option(b, a3, PackageLocation.read)
+      (
+        ProgramTypes.NameResolution
+          { originalName = original
+            resolved = Ok(ProgramTypes.ResolvedName { name = name, location = location }) },
+        a4)
+    | 1, a2 ->
+      match Stdlib.Binary.Read.u8(b, a2) with
+      | 0, a3 -> (failed, a3)
+      | 1, a3 ->
+        ({ failed with resolved = Error(ProgramTypes.NameResolutionError.InvalidName) }, a3)
+      | _ -> (failed, -1)
+    | _ -> (failed, -1)
+
+
+module FQTypeName =
+  let write(out: List<Bytes>, n: ProgramTypes.FQTypeName.FQTypeName): List<Bytes> =
+    match n with
+    | Package(h) -> Hash.write(Stdlib.Binary.Write.u8(out, 0), h)
+
+
+  let read(b: Bytes, at: Int64): (ProgramTypes.FQTypeName.FQTypeName * Int64) =
+    match Stdlib.Binary.Read.u8(b, at) with
+    | 0, a1 ->
+      let (h, a2) = Hash.read(b, a1)
+      (ProgramTypes.FQTypeName.FQTypeName.Package(h), a2)
+    | _ -> (ProgramTypes.FQTypeName.FQTypeName.Package(ProgramTypes.Hash.Hash("")), -1)
+
+
+  let writeResolution(
+    out: List<Bytes>,
+    nr: ProgramTypes.NameResolution<ProgramTypes.FQTypeName.FQTypeName>)
+    : List<Bytes> =
+    NameResolution.write(out, nr, write)
+
+
+  let readResolution(
+    b: Bytes,
+    at: Int64)
+    : (ProgramTypes.NameResolution<ProgramTypes.FQTypeName.FQTypeName> * Int64) =
+    NameResolution.read(b, at, read)
+
+
+module FQTraitName =
+  let write(out: List<Bytes>, n: ProgramTypes.FQTraitName.FQTraitName): List<Bytes> =
+    match n with
+    | Package(h) -> Hash.write(Stdlib.Binary.Write.u8(out, 0), h)
+
+
+  let read(b: Bytes, at: Int64): (ProgramTypes.FQTraitName.FQTraitName * Int64) =
+    match Stdlib.Binary.Read.u8(b, at) with
+    | 0, a1 ->
+      let (h, a2) = Hash.read(b, a1)
+      (ProgramTypes.FQTraitName.FQTraitName.Package(h), a2)
+    | _ -> (ProgramTypes.FQTraitName.FQTraitName.Package(ProgramTypes.Hash.Hash("")), -1)
+
+
+  let writeResolution(
+    out: List<Bytes>,
+    nr: ProgramTypes.NameResolution<ProgramTypes.FQTraitName.FQTraitName>)
+    : List<Bytes> =
+    NameResolution.write(out, nr, write)
+
+
+  let readResolution(
+    b: Bytes,
+    at: Int64)
+    : (ProgramTypes.NameResolution<ProgramTypes.FQTraitName.FQTraitName> * Int64) =
+    NameResolution.read(b, at, read)
+
+
+/// A builtin's name and version: the version an Int32.
+let writeBuiltin(out: List<Bytes>, name: String, version: Int32): List<Bytes> =
+  Stdlib.Binary.Write.u32(Stdlib.Binary.Write.string(out, name), Stdlib.Int32.toInt64(version))
+
+
+let readBuiltin(b: Bytes, at: Int64): ((String * Int32) * Int64) =
+  let (name, a1) = Stdlib.Binary.Read.string(b, at)
+  let (version, a2) = Stdlib.Binary.Read.i32(b, a1)
+  ((name, Stdlib.Int32.fromInt64(version) |> Stdlib.Option.withDefault(0s32)), a2)
+
+
+module FQValueName =
+  let write(out: List<Bytes>, n: ProgramTypes.FQValueName.FQValueName): List<Bytes> =
+    match n with
+    | Builtin(bi) -> writeBuiltin(Stdlib.Binary.Write.u8(out, 0), bi.name, bi.version)
+    | Package(h) -> Hash.write(Stdlib.Binary.Write.u8(out, 1), h)
+
+
+  let read(b: Bytes, at: Int64): (ProgramTypes.FQValueName.FQValueName * Int64) =
+    match Stdlib.Binary.Read.u8(b, at) with
+    | 0, a1 ->
+      let ((name, version), a2) = readBuiltin(b, a1)
+      (
+        ProgramTypes.FQValueName.FQValueName.Builtin(
+          ProgramTypes.FQValueName.Builtin { name = name, version = version }),
+        a2)
+    | 1, a1 ->
+      let (h, a2) = Hash.read(b, a1)
+      (ProgramTypes.FQValueName.FQValueName.Package(h), a2)
+    | _ -> (ProgramTypes.FQValueName.FQValueName.Package(ProgramTypes.Hash.Hash("")), -1)
+
+
+  let readResolution(
+    b: Bytes,
+    at: Int64)
+    : (ProgramTypes.NameResolution<ProgramTypes.FQValueName.FQValueName> * Int64) =
+    NameResolution.read(b, at, read)
+
+
+module FQFnName =
+  let writeImplChoice(out: List<Bytes>, c: ProgramTypes.FQFnName.ImplChoice): List<Bytes> =
+    match c with
+    | Unknown -> Stdlib.Binary.Write.u8(out, 0)
+    | Chosen(r) ->
+      Stdlib.Binary.Write.option(
+        Hash.write(Stdlib.Binary.Write.u8(out, 1), r.name),
+        r.location,
+        PackageLocation.write)
+    | FromTypeParam(p) -> Stdlib.Binary.Write.string(Stdlib.Binary.Write.u8(out, 2), p)
+
+
+  let readImplChoice(b: Bytes, at: Int64): (ProgramTypes.FQFnName.ImplChoice * Int64) =
+    match Stdlib.Binary.Read.u8(b, at) with
+    | 0, a1 -> (ProgramTypes.FQFnName.ImplChoice.Unknown, a1)
+    | 1, a1 ->
+      let (name, a2) = Hash.read(b, a1)
+      let (location, a3) = Stdlib.Binary.Read.option(b, a2, PackageLocation.read)
+      (
+        ProgramTypes.FQFnName.ImplChoice.Chosen(
+          ProgramTypes.ResolvedName { name = name, location = location }),
+        a3)
+    | 2, a1 ->
+      let (p, a2) = Stdlib.Binary.Read.string(b, a1)
+      (ProgramTypes.FQFnName.ImplChoice.FromTypeParam(p), a2)
+    | _ -> (ProgramTypes.FQFnName.ImplChoice.Unknown, -1)
+
+
+  let write(out: List<Bytes>, n: ProgramTypes.FQFnName.FQFnName): List<Bytes> =
+    match n with
+    | Builtin(bi) -> writeBuiltin(Stdlib.Binary.Write.u8(out, 0), bi.name, bi.version)
+    | Package(h) -> Hash.write(Stdlib.Binary.Write.u8(out, 1), h)
+    | TraitMethod(m) ->
+      let o1 = Hash.write(Stdlib.Binary.Write.u8(out, 2), m.trait_)
+      writeImplChoice(Stdlib.Binary.Write.string(o1, m.method_), m.implFn)
+
+
+  let read(b: Bytes, at: Int64): (ProgramTypes.FQFnName.FQFnName * Int64) =
+    match Stdlib.Binary.Read.u8(b, at) with
+    | 0, a1 ->
+      let ((name, version), a2) = readBuiltin(b, a1)
+      (
+        ProgramTypes.FQFnName.FQFnName.Builtin(
+          ProgramTypes.FQFnName.Builtin { name = name, version = version }),
+        a2)
+    | 1, a1 ->
+      let (h, a2) = Hash.read(b, a1)
+      (ProgramTypes.FQFnName.FQFnName.Package(h), a2)
+    | 2, a1 ->
+      let (t, a2) = Hash.read(b, a1)
+      let (m, a3) = Stdlib.Binary.Read.string(b, a2)
+      let (implFn, a4) = readImplChoice(b, a3)
+      (
+        ProgramTypes.FQFnName.FQFnName.TraitMethod(
+          ProgramTypes.FQFnName.TraitMethod { trait_ = t, method_ = m, implFn = implFn }),
+        a4)
+    | _ -> (ProgramTypes.FQFnName.FQFnName.Package(ProgramTypes.Hash.Hash("")), -1)
+
+
+  let writeResolution(
+    out: List<Bytes>,
+    nr: ProgramTypes.NameResolution<ProgramTypes.FQFnName.FQFnName>)
+    : List<Bytes> =
+    NameResolution.write(out, nr, write)
+
+
+  let readResolution(
+    b: Bytes,
+    at: Int64)
+    : (ProgramTypes.NameResolution<ProgramTypes.FQFnName.FQFnName> * Int64) =
+    NameResolution.read(b, at, read)
+
+
+  let writeBoundImpl(out: List<Bytes>, bi: ProgramTypes.FQFnName.BoundImpl): List<Bytes> =
+    let o1 = Stdlib.Binary.Write.string(out, bi.param)
+    let o2 = Hash.write(o1, bi.trait_)
+    writeImplChoice(Stdlib.Binary.Write.string(o2, bi.method_), bi.choice)
+
+
+  let readBoundImpl(b: Bytes, at: Int64): (ProgramTypes.FQFnName.BoundImpl * Int64) =
+    let (param, a1) = Stdlib.Binary.Read.string(b, at)
+    let (t, a2) = Hash.read(b, a1)
+    let (m, a3) = Stdlib.Binary.Read.string(b, a2)
+    let (choice, a4) = readImplChoice(b, a3)
+    (
+      ProgramTypes.FQFnName.BoundImpl { param = param, trait_ = t, method_ = m, choice = choice },
+      a4)
+
+
+// -- types --------------------------------------------------------
+
+module TypeReference =
+  let write(out: List<Bytes>, t: ProgramTypes.TypeReference): List<Bytes> =
+    let tag = fun n -> Stdlib.Binary.Write.u8(out, n)
+    match t with
+    | TInt64 -> tag(0)
+    | TUInt64 -> tag(1)
+    | TInt8 -> tag(2)
+    | TUInt8 -> tag(3)
+    | TInt16 -> tag(4)
+    | TUInt16 -> tag(5)
+    | TInt32 -> tag(6)
+    | TUInt32 -> tag(7)
+    | TInt128 -> tag(8)
+    | TUInt128 -> tag(9)
+    | TFloat64 -> tag(10)
+    | TFloat32 -> tag(27)
+    | TDecimal -> tag(28)
+    | TBool -> tag(11)
+    | TUnit -> tag(12)
+    | TString -> tag(13)
+    | TList(inner) -> write(tag(14), inner)
+    | TDict(key, value) -> write(write(tag(15), key), value)
+    | TDateTime -> tag(17)
+    | TChar -> tag(18)
+    | TUuid -> tag(19)
+    | TCustomType(name, args) ->
+      Stdlib.Binary.Write.list(FQTypeName.writeResolution(tag(20), name), args, write)
+    | TVariable(name) -> Stdlib.Binary.Write.string(tag(21), name)
+    | TFn(params, ret) -> write(writeNonEmpty(tag(22), params, write), ret)
+    | TTuple(first, second, rest) ->
+      Stdlib.Binary.Write.list(write(write(tag(23), first), second), rest, write)
+    | TBytes -> tag(24)
+    | TStream(inner) -> write(tag(25), inner)
+    | TBigInt -> tag(26)
+
+
+  let read(b: Bytes, at: Int64): (ProgramTypes.TypeReference * Int64) =
+    let (t, a1) = Stdlib.Binary.Read.u8(b, at)
+    match t with
+    | 0 -> (ProgramTypes.TypeReference.TInt64, a1)
+    | 1 -> (ProgramTypes.TypeReference.TUInt64, a1)
+    | 2 -> (ProgramTypes.TypeReference.TInt8, a1)
+    | 3 -> (ProgramTypes.TypeReference.TUInt8, a1)
+    | 4 -> (ProgramTypes.TypeReference.TInt16, a1)
+    | 5 -> (ProgramTypes.TypeReference.TUInt16, a1)
+    | 6 -> (ProgramTypes.TypeReference.TInt32, a1)
+    | 7 -> (ProgramTypes.TypeReference.TUInt32, a1)
+    | 8 -> (ProgramTypes.TypeReference.TInt128, a1)
+    | 9 -> (ProgramTypes.TypeReference.TUInt128, a1)
+    | 10 -> (ProgramTypes.TypeReference.TFloat64, a1)
+    | 27 -> (ProgramTypes.TypeReference.TFloat32, a1)
+    | 28 -> (ProgramTypes.TypeReference.TDecimal, a1)
+    | 11 -> (ProgramTypes.TypeReference.TBool, a1)
+    | 12 -> (ProgramTypes.TypeReference.TUnit, a1)
+    | 13 -> (ProgramTypes.TypeReference.TString, a1)
+    | 14 ->
+      let (inner, a2) = read(b, a1)
+      (ProgramTypes.TypeReference.TList(inner), a2)
+    | 15 ->
+      let (key, a2) = read(b, a1)
+      let (value, a3) = read(b, a2)
+      (ProgramTypes.TypeReference.TDict(key, value), a3)
+    | 17 -> (ProgramTypes.TypeReference.TDateTime, a1)
+    | 18 -> (ProgramTypes.TypeReference.TChar, a1)
+    | 19 -> (ProgramTypes.TypeReference.TUuid, a1)
+    | 20 ->
+      let (name, a2) = FQTypeName.readResolution(b, a1)
+      let (args, a3) = Stdlib.Binary.Read.list(b, a2, read)
+      (ProgramTypes.TypeReference.TCustomType(name, args), a3)
+    | 21 ->
+      let (name, a2) = Stdlib.Binary.Read.string(b, a1)
+      (ProgramTypes.TypeReference.TVariable(name), a2)
+    | 22 ->
+      let (params, a2) = readNonEmpty(b, a1, read)
+      let (ret, a3) = read(b, a2)
+      (ProgramTypes.TypeReference.TFn(params, ret), a3)
+    | 23 ->
+      let (first, a2) = read(b, a1)
+      let (second, a3) = read(b, a2)
+      let (rest, a4) = Stdlib.Binary.Read.list(b, a3, read)
+      (ProgramTypes.TypeReference.TTuple(first, second, rest), a4)
+    | 24 -> (ProgramTypes.TypeReference.TBytes, a1)
+    | 25 ->
+      let (inner, a2) = read(b, a1)
+      (ProgramTypes.TypeReference.TStream(inner), a2)
+    | 26 -> (ProgramTypes.TypeReference.TBigInt, a1)
+    | _ -> (ProgramTypes.TypeReference.TUnit, -1)
+
+
+  let writeBound(out: List<Bytes>, bound: ProgramTypes.Bound): List<Bytes> =
+    let o1 = Stdlib.Binary.Write.string(out, bound.param)
+    let o2 = FQTraitName.writeResolution(o1, bound.trait_.trait_)
+    Stdlib.Binary.Write.list(o2, bound.trait_.typeArgs, write)
+
+
+  let readBound(b: Bytes, at: Int64): (ProgramTypes.Bound * Int64) =
+    let (param, a1) = Stdlib.Binary.Read.string(b, at)
+    let (t, a2) = FQTraitName.readResolution(b, a1)
+    let (args, a3) = Stdlib.Binary.Read.list(b, a2, read)
+    (
+      ProgramTypes.Bound
+        { param = param, trait_ = ProgramTypes.TraitRef { trait_ = t, typeArgs = args } },
+      a3)
+
+
+// -- expressions --------------------------------------------------
+
+let sign(out: List<Bytes>, s: Sign): List<Bytes> =
+  match s with
+  | Positive -> Stdlib.Binary.Write.u8(out, 0)
+  | Negative -> Stdlib.Binary.Write.u8(out, 1)
+
+
+let readSign(b: Bytes, at: Int64): (Sign * Int64) =
+  match Stdlib.Binary.Read.u8(b, at) with
+  | 0, a1 -> (Sign.Positive, a1)
+  | 1, a1 -> (Sign.Negative, a1)
+  | _ -> (Sign.Positive, -1)
+
+
+/// A float literal: its sign, whole part and fraction as written.
+let writeFloat(out: List<Bytes>, id: Int64, s: Sign, whole: String, fraction: String): List<Bytes> =
+  Stdlib.Binary.Write.string(
+    Stdlib.Binary.Write.string(sign(Stdlib.Binary.Write.i64(out, id), s), whole),
+    fraction)
+
+
+let readFloat(b: Bytes, at: Int64): ((Int64 * Sign * String * String) * Int64) =
+  let (id, a1) = Stdlib.Binary.Read.i64(b, at)
+  let (s, a2) = readSign(b, a1)
+  let (whole, a3) = Stdlib.Binary.Read.string(b, a2)
+  let (fraction, a4) = Stdlib.Binary.Read.string(b, a3)
+  ((id, s, whole, fraction), a4)
+
+
+module InfixFnName =
+  let tag(name: ProgramTypes.InfixFnName): Int64 =
+    match name with
+    | ArithmeticPlus -> 0
+    | ArithmeticMinus -> 1
+    | ArithmeticMultiply -> 2
+    | ArithmeticDivide -> 3
+    | ArithmeticModulo -> 4
+    | ArithmeticPower -> 5
+    | ComparisonGreaterThan -> 6
+    | ComparisonGreaterThanOrEqual -> 7
+    | ComparisonLessThan -> 8
+    | ComparisonLessThanOrEqual -> 9
+    | ComparisonEquals -> 10
+    | ComparisonNotEquals -> 11
+    | StringConcat -> 12
+    | BitwiseAnd -> 13
+    | BitwiseOr -> 14
+    | BitwiseXor -> 15
+    | ShiftLeft -> 16
+    | ShiftRight -> 17
+
+
+  let ofTag(t: Int64): Option<ProgramTypes.InfixFnName> =
+    match t with
+    | 0 -> Some(ProgramTypes.InfixFnName.ArithmeticPlus)
+    | 1 -> Some(ProgramTypes.InfixFnName.ArithmeticMinus)
+    | 2 -> Some(ProgramTypes.InfixFnName.ArithmeticMultiply)
+    | 3 -> Some(ProgramTypes.InfixFnName.ArithmeticDivide)
+    | 4 -> Some(ProgramTypes.InfixFnName.ArithmeticModulo)
+    | 5 -> Some(ProgramTypes.InfixFnName.ArithmeticPower)
+    | 6 -> Some(ProgramTypes.InfixFnName.ComparisonGreaterThan)
+    | 7 -> Some(ProgramTypes.InfixFnName.ComparisonGreaterThanOrEqual)
+    | 8 -> Some(ProgramTypes.InfixFnName.ComparisonLessThan)
+    | 9 -> Some(ProgramTypes.InfixFnName.ComparisonLessThanOrEqual)
+    | 10 -> Some(ProgramTypes.InfixFnName.ComparisonEquals)
+    | 11 -> Some(ProgramTypes.InfixFnName.ComparisonNotEquals)
+    | 12 -> Some(ProgramTypes.InfixFnName.StringConcat)
+    | 13 -> Some(ProgramTypes.InfixFnName.BitwiseAnd)
+    | 14 -> Some(ProgramTypes.InfixFnName.BitwiseOr)
+    | 15 -> Some(ProgramTypes.InfixFnName.BitwiseXor)
+    | 16 -> Some(ProgramTypes.InfixFnName.ShiftLeft)
+    | 17 -> Some(ProgramTypes.InfixFnName.ShiftRight)
+    | _ -> None
+
+
+module Infix =
+  let write(out: List<Bytes>, infix: ProgramTypes.Infix): List<Bytes> =
+    match infix with
+    | InfixFnCall(name) ->
+      Stdlib.Binary.Write.u8(Stdlib.Binary.Write.u8(out, 0), InfixFnName.tag(name))
+    | BinOp(BinOpAnd) -> Stdlib.Binary.Write.u8(Stdlib.Binary.Write.u8(out, 1), 0)
+    | BinOp(BinOpOr) -> Stdlib.Binary.Write.u8(Stdlib.Binary.Write.u8(out, 1), 1)
+
+
+  let read(b: Bytes, at: Int64): (ProgramTypes.Infix * Int64) =
+    let (t, a1) = Stdlib.Binary.Read.u8(b, at)
+    let (n, a2) = Stdlib.Binary.Read.u8(b, a1)
+    let failed = ProgramTypes.Infix.BinOp(ProgramTypes.BinaryOperation.BinOpAnd)
+    match t, n with
+    | 0, _ ->
+      match InfixFnName.ofTag(n) with
+      | Some(name) -> (ProgramTypes.Infix.InfixFnCall(name), a2)
+      | None -> (failed, -1)
+    | 1, 0 -> (ProgramTypes.Infix.BinOp(ProgramTypes.BinaryOperation.BinOpAnd), a2)
+    | 1, 1 -> (ProgramTypes.Infix.BinOp(ProgramTypes.BinaryOperation.BinOpOr), a2)
+    | _ -> (failed, -1)
+
+
+module LetPattern =
+  let write(out: List<Bytes>, p: ProgramTypes.LetPattern): List<Bytes> =
+    match p with
+    | LPVariable(id, name) ->
+      Stdlib.Binary.Write.string(Stdlib.Binary.Write.i64(Stdlib.Binary.Write.u8(out, 0), id), name)
+    | LPUnit(id) -> Stdlib.Binary.Write.i64(Stdlib.Binary.Write.u8(out, 1), id)
+    | LPTuple(id, first, second, rest) ->
+      let o1 = Stdlib.Binary.Write.i64(Stdlib.Binary.Write.u8(out, 2), id)
+      Stdlib.Binary.Write.list(write(write(o1, first), second), rest, write)
+    | LPWildcard(id) -> Stdlib.Binary.Write.i64(Stdlib.Binary.Write.u8(out, 3), id)
+
+
+  let read(b: Bytes, at: Int64): (ProgramTypes.LetPattern * Int64) =
+    let (t, a1) = Stdlib.Binary.Read.u8(b, at)
+    let (id, a2) = Stdlib.Binary.Read.i64(b, a1)
+    match t with
+    | 0 ->
+      let (name, a3) = Stdlib.Binary.Read.string(b, a2)
+      (ProgramTypes.LetPattern.LPVariable(id, name), a3)
+    | 1 -> (ProgramTypes.LetPattern.LPUnit(id), a2)
+    | 2 ->
+      let (first, a3) = read(b, a2)
+      let (second, a4) = read(b, a3)
+      let (rest, a5) = Stdlib.Binary.Read.list(b, a4, read)
+      (ProgramTypes.LetPattern.LPTuple(id, first, second, rest), a5)
+    | 3 -> (ProgramTypes.LetPattern.LPWildcard(id), a2)
+    | _ -> (ProgramTypes.LetPattern.LPWildcard(id), -1)
+
+
+module MatchPattern =
+  let write(out: List<Bytes>, p: ProgramTypes.MatchPattern): List<Bytes> =
+    let head = fun(t, id) -> Stdlib.Binary.Write.i64(Stdlib.Binary.Write.u8(out, t), id)
+    match p with
+    | MPVariable(id, name) -> Stdlib.Binary.Write.string(head(0, id), name)
+    | MPEnum(id, caseName, fields) ->
+      Stdlib.Binary.Write.list(Stdlib.Binary.Write.string(head(1, id), caseName), fields, write)
+    | MPInt64(id, v) -> Stdlib.Binary.Write.i64(head(2, id), v)
+    | MPUInt64(id, v) -> Stdlib.Binary.Write.i64(head(3, id), uint64Bits(v))
+    | MPInt8(id, v) -> Stdlib.Binary.Write.u8(head(4, id), Stdlib.Int8.toInt64(v))
+    | MPUInt8(id, v) -> Stdlib.Binary.Write.u8(head(5, id), Stdlib.UInt8.toInt64(v))
+    | MPInt16(id, v) -> Stdlib.Binary.Write.u16(head(6, id), Stdlib.Int16.toInt64(v))
+    | MPUInt16(id, v) -> Stdlib.Binary.Write.u16(head(7, id), Stdlib.UInt16.toInt64(v))
+    | MPInt32(id, v) -> Stdlib.Binary.Write.u32(head(8, id), Stdlib.Int32.toInt64(v))
+    | MPUInt32(id, v) -> Stdlib.Binary.Write.u32(head(9, id), Stdlib.UInt32.toInt64(v))
+    | MPInt128(id, v) -> Stdlib.Binary.Write.string(head(10, id), Stdlib.display(v))
+    | MPUInt128(id, v) -> Stdlib.Binary.Write.string(head(11, id), Stdlib.display(v))
+    | MPBool(id, v) -> Stdlib.Binary.Write.bool(head(12, id), v)
+    | MPChar(id, v) -> Stdlib.Binary.Write.string(head(13, id), v)
+    | MPString(id, v) -> Stdlib.Binary.Write.string(head(14, id), v)
+    | MPFloat64(id, s, whole, fraction) ->
+      writeFloat(Stdlib.Binary.Write.u8(out, 15), id, s, whole, fraction)
+    | MPFloat32(id, s, whole, fraction) ->
+      writeFloat(Stdlib.Binary.Write.u8(out, 23), id, s, whole, fraction)
+    | MPDecimal(id, v) -> writeDecimal(head(24, id), v)
+    | MPUnit(id) -> head(16, id)
+    | MPTuple(id, first, second, rest) ->
+      Stdlib.Binary.Write.list(write(write(head(17, id), first), second), rest, write)
+    | MPList(id, items) -> Stdlib.Binary.Write.list(head(18, id), items, write)
+    | MPListCons(id, first, rest) -> write(write(head(19, id), first), rest)
+    | MPOr(id, items) -> writeNonEmpty(head(20, id), items, write)
+    | MPBigInt(id, v) -> Stdlib.Binary.Write.string(head(21, id), Stdlib.display(v))
+    | MPAs(id, inner, name) -> Stdlib.Binary.Write.string(write(head(22, id), inner), name)
+    | MPRecord(id, fields) ->
+      Stdlib.Binary.Write.list(head(25, id), fields, fun(o, (name, pat)) ->
+        write(Stdlib.Binary.Write.string(o, name), pat))
+
+
+  let readField(b: Bytes, at: Int64): ((String * ProgramTypes.MatchPattern) * Int64) =
+    let (name, a1) = Stdlib.Binary.Read.string(b, at)
+    let (pat, a2) = read(b, a1)
+    ((name, pat), a2)
+
+
+  let read(b: Bytes, at: Int64): (ProgramTypes.MatchPattern * Int64) =
+    let (t, a1) = Stdlib.Binary.Read.u8(b, at)
+    let (id, a2) = Stdlib.Binary.Read.i64(b, a1)
+    let failed = (ProgramTypes.MatchPattern.MPUnit(id), -1)
+    match t with
+    | 0 ->
+      let (name, a3) = Stdlib.Binary.Read.string(b, a2)
+      (ProgramTypes.MatchPattern.MPVariable(id, name), a3)
+    | 1 ->
+      let (caseName, a3) = Stdlib.Binary.Read.string(b, a2)
+      let (fields, a4) = Stdlib.Binary.Read.list(b, a3, read)
+      (ProgramTypes.MatchPattern.MPEnum(id, caseName, fields), a4)
+    | 2 ->
+      let (v, a3) = Stdlib.Binary.Read.i64(b, a2)
+      (ProgramTypes.MatchPattern.MPInt64(id, v), a3)
+    | 3 ->
+      let (v, a3) = Stdlib.Binary.Read.i64(b, a2)
+      (ProgramTypes.MatchPattern.MPUInt64(id, uint64OfBits(v)), a3)
+    | 4 ->
+      let (v, a3) = Stdlib.Binary.Read.u8(b, a2)
+      narrow(
+        Stdlib.Int8.fromInt64(if v >= 128 then v - 256 else v),
+        a3,
+        (fun x -> ProgramTypes.MatchPattern.MPInt8(id, x)),
+        ProgramTypes.MatchPattern.MPUnit(id))
+    | 5 ->
+      let (v, a3) = Stdlib.Binary.Read.u8(b, a2)
+      narrow(
+        Stdlib.UInt8.fromInt64(v),
+        a3,
+        (fun x -> ProgramTypes.MatchPattern.MPUInt8(id, x)),
+        ProgramTypes.MatchPattern.MPUnit(id))
+    | 6 ->
+      let (v, a3) = Stdlib.Binary.Read.u16(b, a2)
+      narrow(
+        Stdlib.Int16.fromInt64(if v >= 32768 then v - 65536 else v),
+        a3,
+        (fun x -> ProgramTypes.MatchPattern.MPInt16(id, x)),
+        ProgramTypes.MatchPattern.MPUnit(id))
+    | 7 ->
+      let (v, a3) = Stdlib.Binary.Read.u16(b, a2)
+      narrow(
+        Stdlib.UInt16.fromInt64(v),
+        a3,
+        (fun x -> ProgramTypes.MatchPattern.MPUInt16(id, x)),
+        ProgramTypes.MatchPattern.MPUnit(id))
+    | 8 ->
+      let (v, a3) = Stdlib.Binary.Read.i32(b, a2)
+      narrow(
+        Stdlib.Int32.fromInt64(v),
+        a3,
+        (fun x -> ProgramTypes.MatchPattern.MPInt32(id, x)),
+        ProgramTypes.MatchPattern.MPUnit(id))
+    | 9 ->
+      let (v, a3) = Stdlib.Binary.Read.u32(b, a2)
+      narrow(
+        Stdlib.UInt32.fromInt64(v),
+        a3,
+        (fun x -> ProgramTypes.MatchPattern.MPUInt32(id, x)),
+        ProgramTypes.MatchPattern.MPUnit(id))
+    | 10 ->
+      let (v, a3) = int128Text(b, a2)
+      narrow(
+        Stdlib.BigInt.toInt128(v),
+        a3,
+        (fun x -> ProgramTypes.MatchPattern.MPInt128(id, x)),
+        ProgramTypes.MatchPattern.MPUnit(id))
+    | 11 ->
+      let (v, a3) = int128Text(b, a2)
+      narrow(
+        Stdlib.BigInt.toUInt128(v),
+        a3,
+        (fun x -> ProgramTypes.MatchPattern.MPUInt128(id, x)),
+        ProgramTypes.MatchPattern.MPUnit(id))
+    | 12 ->
+      let (v, a3) = Stdlib.Binary.Read.bool(b, a2)
+      (ProgramTypes.MatchPattern.MPBool(id, v), a3)
+    | 13 ->
+      let (v, a3) = Stdlib.Binary.Read.string(b, a2)
+      (ProgramTypes.MatchPattern.MPChar(id, v), a3)
+    | 14 ->
+      let (v, a3) = Stdlib.Binary.Read.string(b, a2)
+      (ProgramTypes.MatchPattern.MPString(id, v), a3)
+    | 15 ->
+      let ((_, s, whole, fraction), a3) = readFloat(b, a1)
+      (ProgramTypes.MatchPattern.MPFloat64(id, s, whole, fraction), a3)
+    | 23 ->
+      let ((_, s, whole, fraction), a3) = readFloat(b, a1)
+      (ProgramTypes.MatchPattern.MPFloat32(id, s, whole, fraction), a3)
+    | 24 ->
+      let (v, a3) = readDecimal(b, a2)
+      (ProgramTypes.MatchPattern.MPDecimal(id, v), a3)
+    | 16 -> (ProgramTypes.MatchPattern.MPUnit(id), a2)
+    | 17 ->
+      let (first, a3) = read(b, a2)
+      let (second, a4) = read(b, a3)
+      let (rest, a5) = Stdlib.Binary.Read.list(b, a4, read)
+      (ProgramTypes.MatchPattern.MPTuple(id, first, second, rest), a5)
+    | 18 ->
+      let (items, a3) = Stdlib.Binary.Read.list(b, a2, read)
+      (ProgramTypes.MatchPattern.MPList(id, items), a3)
+    | 19 ->
+      let (first, a3) = read(b, a2)
+      let (rest, a4) = read(b, a3)
+      (ProgramTypes.MatchPattern.MPListCons(id, first, rest), a4)
+    | 20 ->
+      let (items, a3) = readNonEmpty(b, a2, read)
+      (ProgramTypes.MatchPattern.MPOr(id, items), a3)
+    | 21 ->
+      let (v, a3) = int128Text(b, a2)
+      (ProgramTypes.MatchPattern.MPBigInt(id, v), a3)
+    | 22 ->
+      let (inner, a3) = read(b, a2)
+      let (name, a4) = Stdlib.Binary.Read.string(b, a3)
+      (ProgramTypes.MatchPattern.MPAs(id, inner, name), a4)
+    | 25 ->
+      let (fields, a3) = Stdlib.Binary.Read.list(b, a2, readField)
+      (ProgramTypes.MatchPattern.MPRecord(id, fields), a3)
+    | _ -> failed
+
+
+module Expr =
+  let writeNamed(out: List<Bytes>, field: (String * ProgramTypes.Expr)): List<Bytes> =
+    let (name, e) = field
+    write(Stdlib.Binary.Write.string(out, name), e)
+
+
+  let writePair(out: List<Bytes>, pair: (ProgramTypes.Expr * ProgramTypes.Expr)): List<Bytes> =
+    let (k, v) = pair
+    write(write(out, k), v)
+
+
+  let writeSegment(out: List<Bytes>, s: ProgramTypes.StringSegment): List<Bytes> =
+    match s with
+    | StringText(text) -> Stdlib.Binary.Write.string(Stdlib.Binary.Write.u8(out, 0), text)
+    | StringInterpolation(e) -> write(Stdlib.Binary.Write.u8(out, 1), e)
+
+
+  let writeCase(out: List<Bytes>, c: ProgramTypes.MatchCase): List<Bytes> =
+    write(Stdlib.Binary.Write.option(MatchPattern.write(out, c.pat), c.whenCondition, write), c.rhs)
+
+
+  let writePipe(out: List<Bytes>, p: ProgramTypes.PipeExpr): List<Bytes> =
+    let head = fun(t, id) -> Stdlib.Binary.Write.i64(Stdlib.Binary.Write.u8(out, t), id)
+    match p with
+    | EPipeVariable(id, name, args) ->
+      Stdlib.Binary.Write.list(Stdlib.Binary.Write.string(head(0, id), name), args, write)
+    | EPipeLambda(id, pats, body) -> write(writeNonEmpty(head(1, id), pats, LetPattern.write), body)
+    | EPipeInfix(id, infix, e, implFn) ->
+      FQFnName.writeImplChoice(write(Infix.write(head(2, id), infix), e), implFn)
+    | EPipeFnCall(id, name, typeArgs, args, boundImpls) ->
+      let o1 = FQFnName.writeResolution(head(3, id), name)
+      let o2 = Stdlib.Binary.Write.list(o1, typeArgs, TypeReference.write)
+      let o3 = Stdlib.Binary.Write.list(o2, args, write)
+      Stdlib.Binary.Write.list(o3, boundImpls, FQFnName.writeBoundImpl)
+    | EPipeEnum(id, typeName, caseName, fields) ->
+      let o1 = FQTypeName.writeResolution(head(4, id), typeName)
+      Stdlib.Binary.Write.list(Stdlib.Binary.Write.string(o1, caseName), fields, write)
+
+
+  let write(out: List<Bytes>, e: ProgramTypes.Expr): List<Bytes> =
+    let head = fun(t, id) -> Stdlib.Binary.Write.i64(Stdlib.Binary.Write.u8(out, t), id)
+    match e with
+    | EInt64(id, v) -> Stdlib.Binary.Write.i64(head(0, id), v)
+    | EUInt64(id, v) -> Stdlib.Binary.Write.i64(head(1, id), uint64Bits(v))
+    | EInt8(id, v) -> Stdlib.Binary.Write.u8(head(2, id), Stdlib.Int8.toInt64(v))
+    | EUInt8(id, v) -> Stdlib.Binary.Write.u8(head(3, id), Stdlib.UInt8.toInt64(v))
+    | EInt16(id, v) -> Stdlib.Binary.Write.u16(head(4, id), Stdlib.Int16.toInt64(v))
+    | EUInt16(id, v) -> Stdlib.Binary.Write.u16(head(5, id), Stdlib.UInt16.toInt64(v))
+    | EInt32(id, v) -> Stdlib.Binary.Write.u32(head(6, id), Stdlib.Int32.toInt64(v))
+    | EUInt32(id, v) -> Stdlib.Binary.Write.u32(head(7, id), Stdlib.UInt32.toInt64(v))
+    | EInt128(id, v) -> Stdlib.Binary.Write.string(head(8, id), Stdlib.display(v))
+    | EUInt128(id, v) -> Stdlib.Binary.Write.string(head(9, id), Stdlib.display(v))
+    | EBigInt(id, v) -> Stdlib.Binary.Write.string(head(35, id), Stdlib.display(v))
+    | EBool(id, v) -> Stdlib.Binary.Write.bool(head(10, id), v)
+    | EString(id, segments) -> Stdlib.Binary.Write.list(head(11, id), segments, writeSegment)
+    | EChar(id, v) -> Stdlib.Binary.Write.string(head(12, id), v)
+    | EFloat64(id, s, whole, fraction) ->
+      writeFloat(Stdlib.Binary.Write.u8(out, 13), id, s, whole, fraction)
+    | EFloat32(id, s, whole, fraction) ->
+      writeFloat(Stdlib.Binary.Write.u8(out, 37), id, s, whole, fraction)
+    | EDecimal(id, v) -> writeDecimal(head(38, id), v)
+    | EUnit(id) -> head(14, id)
+    | EValue(id, name) -> NameResolution.write(head(15, id), name, FQValueName.write)
+    | ELet(id, pat, rhs, body) -> write(write(LetPattern.write(head(16, id), pat), rhs), body)
+    | EIf(id, cond, thenExpr, elseExpr) ->
+      Stdlib.Binary.Write.option(write(write(head(17, id), cond), thenExpr), elseExpr, write)
+    | ELambda(id, pats, body) -> write(writeNonEmpty(head(18, id), pats, LetPattern.write), body)
+    | ERecordFieldAccess(id, record, field) ->
+      Stdlib.Binary.Write.string(write(head(19, id), record), field)
+    | EVariable(id, name) -> Stdlib.Binary.Write.string(head(20, id), name)
+    | EApply(id, fn, typeArgs, args) ->
+      let o1 = Stdlib.Binary.Write.list(write(head(21, id), fn), typeArgs, TypeReference.write)
+      writeNonEmpty(o1, args, write)
+    | EList(id, items) -> Stdlib.Binary.Write.list(head(22, id), items, write)
+    | ERecord(id, typeName, typeArgs, fields) ->
+      let o1 = FQTypeName.writeResolution(head(23, id), typeName)
+      Stdlib.Binary.Write.list(
+        Stdlib.Binary.Write.list(o1, typeArgs, TypeReference.write),
+        fields,
+        writeNamed)
+    | ERecordUpdate(id, record, updates) ->
+      writeNonEmpty(write(head(24, id), record), updates, writeNamed)
+    | EPipe(id, first, pipes) ->
+      Stdlib.Binary.Write.list(write(head(25, id), first), pipes, writePipe)
+    | EEnum(id, typeName, typeArgs, caseName, fields) ->
+      let o1 = FQTypeName.writeResolution(head(26, id), typeName)
+      let o2 = Stdlib.Binary.Write.list(o1, typeArgs, TypeReference.write)
+      Stdlib.Binary.Write.list(Stdlib.Binary.Write.string(o2, caseName), fields, write)
+    | EMatch(id, arg, cases) -> Stdlib.Binary.Write.list(write(head(27, id), arg), cases, writeCase)
+    | ETuple(id, first, second, rest) ->
+      Stdlib.Binary.Write.list(write(write(head(28, id), first), second), rest, write)
+    | EInfix(id, infix, left, right, implFn) ->
+      FQFnName.writeImplChoice(write(write(Infix.write(head(29, id), infix), left), right), implFn)
+    | EDict(id, pairs) -> Stdlib.Binary.Write.list(head(30, id), pairs, writePair)
+    | EFnName(id, name, boundImpls, typeArgs) ->
+      let o1 = FQFnName.writeResolution(head(31, id), name)
+      Stdlib.Binary.Write.list(
+        Stdlib.Binary.Write.list(o1, boundImpls, FQFnName.writeBoundImpl),
+        typeArgs,
+        TypeReference.write)
+    | EUnwrap(id, operand) -> write(head(36, id), operand)
+    | EStatement(id, first, next) -> write(write(head(32, id), first), next)
+    | ESelf(id) -> head(33, id)
+    | EArg(id, index) -> Stdlib.Binary.Write.u32(head(34, id), index)
+
+
+  let readNamed(b: Bytes, at: Int64): ((String * ProgramTypes.Expr) * Int64) =
+    let (name, a1) = Stdlib.Binary.Read.string(b, at)
+    let (e, a2) = read(b, a1)
+    ((name, e), a2)
+
+
+  let readPair(b: Bytes, at: Int64): ((ProgramTypes.Expr * ProgramTypes.Expr) * Int64) =
+    let (k, a1) = read(b, at)
+    let (v, a2) = read(b, a1)
+    ((k, v), a2)
+
+
+  let readSegment(b: Bytes, at: Int64): (ProgramTypes.StringSegment * Int64) =
+    match Stdlib.Binary.Read.u8(b, at) with
+    | 0, a1 ->
+      let (text, a2) = Stdlib.Binary.Read.string(b, a1)
+      (ProgramTypes.StringSegment.StringText(text), a2)
+    | 1, a1 ->
+      let (e, a2) = read(b, a1)
+      (ProgramTypes.StringSegment.StringInterpolation(e), a2)
+    | _ -> (ProgramTypes.StringSegment.StringText(""), -1)
+
+
+  let readCase(b: Bytes, at: Int64): (ProgramTypes.MatchCase * Int64) =
+    let (pat, a1) = MatchPattern.read(b, at)
+    let (whenCondition, a2) = Stdlib.Binary.Read.option(b, a1, read)
+    let (rhs, a3) = read(b, a2)
+    (ProgramTypes.MatchCase { pat = pat, whenCondition = whenCondition, rhs = rhs }, a3)
+
+
+  let readPipe(b: Bytes, at: Int64): (ProgramTypes.PipeExpr * Int64) =
+    let (t, a1) = Stdlib.Binary.Read.u8(b, at)
+    let (id, a2) = Stdlib.Binary.Read.i64(b, a1)
+    match t with
+    | 0 ->
+      let (name, a3) = Stdlib.Binary.Read.string(b, a2)
+      let (args, a4) = Stdlib.Binary.Read.list(b, a3, read)
+      (ProgramTypes.PipeExpr.EPipeVariable(id, name, args), a4)
+    | 1 ->
+      let (pats, a3) = readNonEmpty(b, a2, LetPattern.read)
+      let (body, a4) = read(b, a3)
+      (ProgramTypes.PipeExpr.EPipeLambda(id, pats, body), a4)
+    | 2 ->
+      let (infix, a3) = Infix.read(b, a2)
+      let (e, a4) = read(b, a3)
+      let (implFn, a5) = FQFnName.readImplChoice(b, a4)
+      (ProgramTypes.PipeExpr.EPipeInfix(id, infix, e, implFn), a5)
+    | 3 ->
+      let (name, a3) = FQFnName.readResolution(b, a2)
+      let (typeArgs, a4) = Stdlib.Binary.Read.list(b, a3, TypeReference.read)
+      let (args, a5) = Stdlib.Binary.Read.list(b, a4, read)
+      let (boundImpls, a6) = Stdlib.Binary.Read.list(b, a5, FQFnName.readBoundImpl)
+      (ProgramTypes.PipeExpr.EPipeFnCall(id, name, typeArgs, args, boundImpls), a6)
+    | 4 ->
+      let (typeName, a3) = FQTypeName.readResolution(b, a2)
+      let (caseName, a4) = Stdlib.Binary.Read.string(b, a3)
+      let (fields, a5) = Stdlib.Binary.Read.list(b, a4, read)
+      (ProgramTypes.PipeExpr.EPipeEnum(id, typeName, caseName, fields), a5)
+    | _ -> (ProgramTypes.PipeExpr.EPipeVariable(id, "", []), -1)
+
+
+  let read(b: Bytes, at: Int64): (ProgramTypes.Expr * Int64) =
+    let (t, a1) = Stdlib.Binary.Read.u8(b, at)
+    let (id, a2) = Stdlib.Binary.Read.i64(b, a1)
+    let failed = (ProgramTypes.Expr.EUnit(id), -1)
+    match t with
+    | 0 ->
+      let (v, a3) = Stdlib.Binary.Read.i64(b, a2)
+      (ProgramTypes.Expr.EInt64(id, v), a3)
+    | 1 ->
+      let (v, a3) = Stdlib.Binary.Read.i64(b, a2)
+      (ProgramTypes.Expr.EUInt64(id, uint64OfBits(v)), a3)
+    | 2 ->
+      let (v, a3) = Stdlib.Binary.Read.u8(b, a2)
+      narrow(
+        Stdlib.Int8.fromInt64(if v >= 128 then v - 256 else v),
+        a3,
+        (fun x -> ProgramTypes.Expr.EInt8(id, x)),
+        ProgramTypes.Expr.EUnit(id))
+    | 3 ->
+      let (v, a3) = Stdlib.Binary.Read.u8(b, a2)
+      narrow(
+        Stdlib.UInt8.fromInt64(v),
+        a3,
+        (fun x -> ProgramTypes.Expr.EUInt8(id, x)),
+        ProgramTypes.Expr.EUnit(id))
+    | 4 ->
+      let (v, a3) = Stdlib.Binary.Read.u16(b, a2)
+      narrow(
+        Stdlib.Int16.fromInt64(if v >= 32768 then v - 65536 else v),
+        a3,
+        (fun x -> ProgramTypes.Expr.EInt16(id, x)),
+        ProgramTypes.Expr.EUnit(id))
+    | 5 ->
+      let (v, a3) = Stdlib.Binary.Read.u16(b, a2)
+      narrow(
+        Stdlib.UInt16.fromInt64(v),
+        a3,
+        (fun x -> ProgramTypes.Expr.EUInt16(id, x)),
+        ProgramTypes.Expr.EUnit(id))
+    | 6 ->
+      let (v, a3) = Stdlib.Binary.Read.i32(b, a2)
+      narrow(
+        Stdlib.Int32.fromInt64(v),
+        a3,
+        (fun x -> ProgramTypes.Expr.EInt32(id, x)),
+        ProgramTypes.Expr.EUnit(id))
+    | 7 ->
+      let (v, a3) = Stdlib.Binary.Read.u32(b, a2)
+      narrow(
+        Stdlib.UInt32.fromInt64(v),
+        a3,
+        (fun x -> ProgramTypes.Expr.EUInt32(id, x)),
+        ProgramTypes.Expr.EUnit(id))
+    | 8 ->
+      let (v, a3) = int128Text(b, a2)
+      narrow(
+        Stdlib.BigInt.toInt128(v),
+        a3,
+        (fun x -> ProgramTypes.Expr.EInt128(id, x)),
+        ProgramTypes.Expr.EUnit(id))
+    | 9 ->
+      let (v, a3) = int128Text(b, a2)
+      narrow(
+        Stdlib.BigInt.toUInt128(v),
+        a3,
+        (fun x -> ProgramTypes.Expr.EUInt128(id, x)),
+        ProgramTypes.Expr.EUnit(id))
+    | 35 ->
+      let (v, a3) = int128Text(b, a2)
+      (ProgramTypes.Expr.EBigInt(id, v), a3)
+    | 10 ->
+      let (v, a3) = Stdlib.Binary.Read.bool(b, a2)
+      (ProgramTypes.Expr.EBool(id, v), a3)
+    | 11 ->
+      let (segments, a3) = Stdlib.Binary.Read.list(b, a2, readSegment)
+      (ProgramTypes.Expr.EString(id, segments), a3)
+    | 12 ->
+      let (v, a3) = Stdlib.Binary.Read.string(b, a2)
+      (ProgramTypes.Expr.EChar(id, v), a3)
+    | 13 ->
+      let ((_, s, whole, fraction), a3) = readFloat(b, a1)
+      (ProgramTypes.Expr.EFloat64(id, s, whole, fraction), a3)
+    | 37 ->
+      let ((_, s, whole, fraction), a3) = readFloat(b, a1)
+      (ProgramTypes.Expr.EFloat32(id, s, whole, fraction), a3)
+    | 38 ->
+      let (v, a3) = readDecimal(b, a2)
+      (ProgramTypes.Expr.EDecimal(id, v), a3)
+    | 14 -> (ProgramTypes.Expr.EUnit(id), a2)
+    | 15 ->
+      let (name, a3) = FQValueName.readResolution(b, a2)
+      (ProgramTypes.Expr.EValue(id, name), a3)
+    | 16 ->
+      let (pat, a3) = LetPattern.read(b, a2)
+      let (rhs, a4) = read(b, a3)
+      let (body, a5) = read(b, a4)
+      (ProgramTypes.Expr.ELet(id, pat, rhs, body), a5)
+    | 17 ->
+      let (cond, a3) = read(b, a2)
+      let (thenExpr, a4) = read(b, a3)
+      let (elseExpr, a5) = Stdlib.Binary.Read.option(b, a4, read)
+      (ProgramTypes.Expr.EIf(id, cond, thenExpr, elseExpr), a5)
+    | 18 ->
+      let (pats, a3) = readNonEmpty(b, a2, LetPattern.read)
+      let (body, a4) = read(b, a3)
+      (ProgramTypes.Expr.ELambda(id, pats, body), a4)
+    | 19 ->
+      let (record, a3) = read(b, a2)
+      let (field, a4) = Stdlib.Binary.Read.string(b, a3)
+      (ProgramTypes.Expr.ERecordFieldAccess(id, record, field), a4)
+    | 20 ->
+      let (name, a3) = Stdlib.Binary.Read.string(b, a2)
+      (ProgramTypes.Expr.EVariable(id, name), a3)
+    | 21 ->
+      let (fn, a3) = read(b, a2)
+      let (typeArgs, a4) = Stdlib.Binary.Read.list(b, a3, TypeReference.read)
+      let (args, a5) = readNonEmpty(b, a4, read)
+      (ProgramTypes.Expr.EApply(id, fn, typeArgs, args), a5)
+    | 22 ->
+      let (items, a3) = Stdlib.Binary.Read.list(b, a2, read)
+      (ProgramTypes.Expr.EList(id, items), a3)
+    | 23 ->
+      let (typeName, a3) = FQTypeName.readResolution(b, a2)
+      let (typeArgs, a4) = Stdlib.Binary.Read.list(b, a3, TypeReference.read)
+      let (fields, a5) = Stdlib.Binary.Read.list(b, a4, readNamed)
+      (ProgramTypes.Expr.ERecord(id, typeName, typeArgs, fields), a5)
+    | 24 ->
+      let (record, a3) = read(b, a2)
+      let (updates, a4) = readNonEmpty(b, a3, readNamed)
+      (ProgramTypes.Expr.ERecordUpdate(id, record, updates), a4)
+    | 25 ->
+      let (first, a3) = read(b, a2)
+      let (pipes, a4) = Stdlib.Binary.Read.list(b, a3, readPipe)
+      (ProgramTypes.Expr.EPipe(id, first, pipes), a4)
+    | 26 ->
+      let (typeName, a3) = FQTypeName.readResolution(b, a2)
+      let (typeArgs, a4) = Stdlib.Binary.Read.list(b, a3, TypeReference.read)
+      let (caseName, a5) = Stdlib.Binary.Read.string(b, a4)
+      let (fields, a6) = Stdlib.Binary.Read.list(b, a5, read)
+      (ProgramTypes.Expr.EEnum(id, typeName, typeArgs, caseName, fields), a6)
+    | 27 ->
+      let (arg, a3) = read(b, a2)
+      let (cases, a4) = Stdlib.Binary.Read.list(b, a3, readCase)
+      (ProgramTypes.Expr.EMatch(id, arg, cases), a4)
+    | 28 ->
+      let (first, a3) = read(b, a2)
+      let (second, a4) = read(b, a3)
+      let (rest, a5) = Stdlib.Binary.Read.list(b, a4, read)
+      (ProgramTypes.Expr.ETuple(id, first, second, rest), a5)
+    | 29 ->
+      let (infix, a3) = Infix.read(b, a2)
+      let (left, a4) = read(b, a3)
+      let (right, a5) = read(b, a4)
+      let (implFn, a6) = FQFnName.readImplChoice(b, a5)
+      (ProgramTypes.Expr.EInfix(id, infix, left, right, implFn), a6)
+    | 30 ->
+      let (pairs, a3) = Stdlib.Binary.Read.list(b, a2, readPair)
+      (ProgramTypes.Expr.EDict(id, pairs), a3)
+    | 31 ->
+      let (name, a3) = FQFnName.readResolution(b, a2)
+      let (boundImpls, a4) = Stdlib.Binary.Read.list(b, a3, FQFnName.readBoundImpl)
+      let (typeArgs, a5) = Stdlib.Binary.Read.list(b, a4, TypeReference.read)
+      (ProgramTypes.Expr.EFnName(id, name, boundImpls, typeArgs), a5)
+    | 32 ->
+      let (first, a3) = read(b, a2)
+      let (next, a4) = read(b, a3)
+      (ProgramTypes.Expr.EStatement(id, first, next), a4)
+    | 33 -> (ProgramTypes.Expr.ESelf(id), a2)
+    | 34 ->
+      let (index, a3) = Stdlib.Binary.Read.i32(b, a2)
+      (ProgramTypes.Expr.EArg(id, index), a3)
+    | 36 ->
+      let (operand, a3) = read(b, a2)
+      (ProgramTypes.Expr.EUnwrap(id, operand), a3)
+    | _ -> failed
+
+
+// -- items --------------------------------------------------------
+
+let writeParameter(out: List<Bytes>, p: ProgramTypes.PackageFn.Parameter): List<Bytes> =
+  Stdlib.Binary.Write.string(
+    TypeReference.write(Stdlib.Binary.Write.string(out, p.name), p.typ),
+    p.description)
+
+
+let readParameter(b: Bytes, at: Int64): (ProgramTypes.PackageFn.Parameter * Int64) =
+  let (name, a1) = Stdlib.Binary.Read.string(b, at)
+  let (typ, a2) = TypeReference.read(b, a1)
+  let (description, a3) = Stdlib.Binary.Read.string(b, a2)
+  (ProgramTypes.PackageFn.Parameter { name = name, typ = typ, description = description }, a3)
+
+
+module PackageFn =
+  let write(out: List<Bytes>, f: ProgramTypes.PackageFn.PackageFn): List<Bytes> =
+    let o1 = Expr.write(Hash.write(out, f.hash), f.body)
+    let o2 = Stdlib.Binary.Write.list(o1, f.typeParams, Stdlib.Binary.Write.string)
+    let o3 = TypeReference.write(writeNonEmpty(o2, f.parameters, writeParameter), f.returnType)
+    Stdlib.Binary.Write.list(
+      Stdlib.Binary.Write.string(o3, f.description),
+      f.bounds,
+      TypeReference.writeBound)
+
+
+  let read(b: Bytes, at: Int64): (ProgramTypes.PackageFn.PackageFn * Int64) =
+    let (hash, a1) = Hash.read(b, at)
+    let (body, a2) = Expr.read(b, a1)
+    let (typeParams, a3) = Stdlib.Binary.Read.list(b, a2, Stdlib.Binary.Read.string)
+    let (parameters, a4) = readNonEmpty(b, a3, readParameter)
+    let (returnType, a5) = TypeReference.read(b, a4)
+    let (description, a6) = Stdlib.Binary.Read.string(b, a5)
+    let (bounds, a7) = Stdlib.Binary.Read.list(b, a6, TypeReference.readBound)
+    (
+      ProgramTypes.PackageFn.PackageFn
+        { hash = hash
+          body = body
+          typeParams = typeParams
+          parameters = parameters
+          returnType = returnType
+          description = description
+          bounds = bounds },
+      a7)
+
+
+module PackageType =
+  let writeField(out: List<Bytes>, f: ProgramTypes.TypeDeclaration.RecordField): List<Bytes> =
+    Stdlib.Binary.Write.string(
+      TypeReference.write(Stdlib.Binary.Write.string(out, f.name), f.typ),
+      f.description)
+
+
+  let readField(b: Bytes, at: Int64): (ProgramTypes.TypeDeclaration.RecordField * Int64) =
+    let (name, a1) = Stdlib.Binary.Read.string(b, at)
+    let (typ, a2) = TypeReference.read(b, a1)
+    let (description, a3) = Stdlib.Binary.Read.string(b, a2)
+    (
+      ProgramTypes.TypeDeclaration.RecordField
+        { name = name, typ = typ, description = description },
+      a3)
+
+
+  let writeEnumField(out: List<Bytes>, f: ProgramTypes.TypeDeclaration.EnumField): List<Bytes> =
+    Stdlib.Binary.Write.string(
+      Stdlib.Binary.Write.option(
+        TypeReference.write(out, f.typ),
+        f.label,
+        Stdlib.Binary.Write.string),
+      f.description)
+
+
+  let readEnumField(b: Bytes, at: Int64): (ProgramTypes.TypeDeclaration.EnumField * Int64) =
+    let (typ, a1) = TypeReference.read(b, at)
+    let (label, a2) = Stdlib.Binary.Read.option(b, a1, Stdlib.Binary.Read.string)
+    let (description, a3) = Stdlib.Binary.Read.string(b, a2)
+    (
+      ProgramTypes.TypeDeclaration.EnumField
+        { typ = typ, label = label, description = description },
+      a3)
+
+
+  let writeCase(out: List<Bytes>, c: ProgramTypes.TypeDeclaration.EnumCase): List<Bytes> =
+    Stdlib.Binary.Write.string(
+      Stdlib.Binary.Write.list(Stdlib.Binary.Write.string(out, c.name), c.fields, writeEnumField),
+      c.description)
+
+
+  let readCase(b: Bytes, at: Int64): (ProgramTypes.TypeDeclaration.EnumCase * Int64) =
+    let (name, a1) = Stdlib.Binary.Read.string(b, at)
+    let (fields, a2) = Stdlib.Binary.Read.list(b, a1, readEnumField)
+    let (description, a3) = Stdlib.Binary.Read.string(b, a2)
+    (
+      ProgramTypes.TypeDeclaration.EnumCase
+        { name = name, fields = fields, description = description },
+      a3)
+
+
+  let write(out: List<Bytes>, t: ProgramTypes.PackageType.PackageType): List<Bytes> =
+    let d = t.declaration
+    let o1 =
+      Stdlib.Binary.Write.list(Hash.write(out, t.hash), d.typeParams, Stdlib.Binary.Write.string)
+
+    let o2 = Stdlib.Binary.Write.list(o1, d.bounds, TypeReference.writeBound)
+    let o3 =
+      match d.definition with
+      | Alias(typ) -> TypeReference.write(Stdlib.Binary.Write.u8(o2, 0), typ)
+      | Record(fields) -> writeNonEmpty(Stdlib.Binary.Write.u8(o2, 1), fields, writeField)
+      | Enum(cases) -> writeNonEmpty(Stdlib.Binary.Write.u8(o2, 2), cases, writeCase)
+
+    Stdlib.Binary.Write.string(o3, t.description)
+
+
+  let read(b: Bytes, at: Int64): (ProgramTypes.PackageType.PackageType * Int64) =
+    let (hash, a1) = Hash.read(b, at)
+    let (typeParams, a2) = Stdlib.Binary.Read.list(b, a1, Stdlib.Binary.Read.string)
+    let (bounds, a3) = Stdlib.Binary.Read.list(b, a2, TypeReference.readBound)
+    let (definition, a4) =
+      match Stdlib.Binary.Read.u8(b, a3) with
+      | 0, n ->
+        let (typ, next) = TypeReference.read(b, n)
+        (ProgramTypes.TypeDeclaration.Definition.Alias(typ), next)
+      | 1, n ->
+        let (fields, next) = readNonEmpty(b, n, readField)
+        (ProgramTypes.TypeDeclaration.Definition.Record(fields), next)
+      | 2, n ->
+        let (cases, next) = readNonEmpty(b, n, readCase)
+        (ProgramTypes.TypeDeclaration.Definition.Enum(cases), next)
+      | _ -> (ProgramTypes.TypeDeclaration.Definition.Alias(ProgramTypes.TypeReference.TUnit), -1)
+
+    let (description, a5) = Stdlib.Binary.Read.string(b, a4)
+    (
+      ProgramTypes.PackageType.PackageType
+        { hash = hash
+          declaration =
+            ProgramTypes.TypeDeclaration.TypeDeclaration
+              { typeParams = typeParams, bounds = bounds, definition = definition }
+          description = description },
+      a5)
+
+
+module PackageValue =
+  let write(out: List<Bytes>, v: ProgramTypes.PackageValue.PackageValue): List<Bytes> =
+    let o1 = Stdlib.Binary.Write.string(Expr.write(Hash.write(out, v.hash), v.body), v.description)
+    Stdlib.Binary.Write.option(o1, v.typ, TypeReference.write)
+
+
+  let read(b: Bytes, at: Int64): (ProgramTypes.PackageValue.PackageValue * Int64) =
+    let (hash, a1) = Hash.read(b, at)
+    let (body, a2) = Expr.read(b, a1)
+    let (description, a3) = Stdlib.Binary.Read.string(b, a2)
+    let (typ, a4) = Stdlib.Binary.Read.option(b, a3, TypeReference.read)
+    (
+      ProgramTypes.PackageValue.PackageValue
+        { hash = hash, body = body, description = description, typ = typ },
+      a4)
+
+
+module PackageTest =
+  let writeError(out: List<Bytes>, e: ProgramTypes.PackageTest.ExpectedError): List<Bytes> =
+    match e with
+    | RuntimeError(message) -> Stdlib.Binary.Write.string(Stdlib.Binary.Write.u8(out, 0), message)
+
+
+  let readError(b: Bytes, at: Int64): (ProgramTypes.PackageTest.ExpectedError * Int64) =
+    match Stdlib.Binary.Read.u8(b, at) with
+    | 0, a1 ->
+      let (message, a2) = Stdlib.Binary.Read.string(b, a1)
+      (ProgramTypes.PackageTest.ExpectedError.RuntimeError(message), a2)
+    | _ -> (ProgramTypes.PackageTest.ExpectedError.RuntimeError(""), -1)
+
+
+  let write(out: List<Bytes>, t: ProgramTypes.PackageTest.PackageTest): List<Bytes> =
+    let o1 = Stdlib.Binary.Write.string(Expr.write(Hash.write(out, t.hash), t.body), t.description)
+    Stdlib.Binary.Write.option(o1, t.expectedError, writeError)
+
+
+  let read(b: Bytes, at: Int64): (ProgramTypes.PackageTest.PackageTest * Int64) =
+    let (hash, a1) = Hash.read(b, at)
+    let (body, a2) = Expr.read(b, a1)
+    let (description, a3) = Stdlib.Binary.Read.string(b, a2)
+    let (expectedError, a4) = Stdlib.Binary.Read.option(b, a3, readError)
+    (
+      ProgramTypes.PackageTest.PackageTest
+        { hash = hash, body = body, description = description, expectedError = expectedError },
+      a4)
+
+
+module Trait =
+  let writeMethod(out: List<Bytes>, m: ProgramTypes.Trait.Method): List<Bytes> =
+    let o1 =
+      Stdlib.Binary.Write.list(
+        Stdlib.Binary.Write.string(out, m.name),
+        m.typeParams,
+        Stdlib.Binary.Write.string)
+
+    let o2 = Stdlib.Binary.Write.list(o1, m.bounds, TypeReference.writeBound)
+    let o3 = TypeReference.write(writeNonEmpty(o2, m.parameters, writeParameter), m.returnType)
+    Stdlib.Binary.Write.string(o3, m.description)
+
+
+  let readMethod(b: Bytes, at: Int64): (ProgramTypes.Trait.Method * Int64) =
+    let (name, a1) = Stdlib.Binary.Read.string(b, at)
+    let (typeParams, a2) = Stdlib.Binary.Read.list(b, a1, Stdlib.Binary.Read.string)
+    let (bounds, a3) = Stdlib.Binary.Read.list(b, a2, TypeReference.readBound)
+    let (parameters, a4) = readNonEmpty(b, a3, readParameter)
+    let (returnType, a5) = TypeReference.read(b, a4)
+    let (description, a6) = Stdlib.Binary.Read.string(b, a5)
+    (
+      ProgramTypes.Trait.Method
+        { name = name
+          typeParams = typeParams
+          bounds = bounds
+          parameters = parameters
+          returnType = returnType
+          description = description },
+      a6)
+
+
+  let write(out: List<Bytes>, t: ProgramTypes.Trait.Trait): List<Bytes> =
+    let o1 = writeNonEmpty(Hash.write(out, t.hash), t.typeParams, Stdlib.Binary.Write.string)
+    let o2 = Stdlib.Binary.Write.list(o1, t.bounds, TypeReference.writeBound)
+    Stdlib.Binary.Write.string(writeNonEmpty(o2, t.methods, writeMethod), t.description)
+
+
+  let read(b: Bytes, at: Int64): (ProgramTypes.Trait.Trait * Int64) =
+    let (hash, a1) = Hash.read(b, at)
+    let (typeParams, a2) = readNonEmpty(b, a1, Stdlib.Binary.Read.string)
+    let (bounds, a3) = Stdlib.Binary.Read.list(b, a2, TypeReference.readBound)
+    let (methods, a4) = readNonEmpty(b, a3, readMethod)
+    let (description, a5) = Stdlib.Binary.Read.string(b, a4)
+    (
+      ProgramTypes.Trait.Trait
+        { hash = hash
+          typeParams = typeParams
+          bounds = bounds
+          methods = methods
+          description = description },
+      a5)
+
+
+module TraitImpl =
+  let writeMethod(
+    out: List<Bytes>,
+    m: (String * ProgramTypes.NameResolution<ProgramTypes.FQFnName.FQFnName>))
+    : List<Bytes> =
+    let (name, fn) = m
+    FQFnName.writeResolution(Stdlib.Binary.Write.string(out, name), fn)
+
+
+  let readMethod(
+    b: Bytes,
+    at: Int64)
+    : ((String * ProgramTypes.NameResolution<ProgramTypes.FQFnName.FQFnName>) * Int64) =
+    let (name, a1) = Stdlib.Binary.Read.string(b, at)
+    let (fn, a2) = FQFnName.readResolution(b, a1)
+    ((name, fn), a2)
+
+
+  let write(out: List<Bytes>, i: ProgramTypes.TraitImpl.TraitImpl): List<Bytes> =
+    let o1 = FQTraitName.writeResolution(Hash.write(out, i.hash), i.trait_)
+    let o2 =
+      TypeReference.write(
+        Stdlib.Binary.Write.list(o1, i.traitTypeArgs, TypeReference.write),
+        i.self)
+
+    let o3 = Stdlib.Binary.Write.list(o2, i.typeParams, Stdlib.Binary.Write.string)
+    let o4 = Stdlib.Binary.Write.list(o3, i.bounds, TypeReference.writeBound)
+    Stdlib.Binary.Write.string(Stdlib.Binary.Write.list(o4, i.methods, writeMethod), i.description)
+
+
+  let read(b: Bytes, at: Int64): (ProgramTypes.TraitImpl.TraitImpl * Int64) =
+    let (hash, a1) = Hash.read(b, at)
+    let (t, a2) = FQTraitName.readResolution(b, a1)
+    let (traitTypeArgs, a3) = Stdlib.Binary.Read.list(b, a2, TypeReference.read)
+    let (self, a4) = TypeReference.read(b, a3)
+    let (typeParams, a5) = Stdlib.Binary.Read.list(b, a4, Stdlib.Binary.Read.string)
+    let (bounds, a6) = Stdlib.Binary.Read.list(b, a5, TypeReference.readBound)
+    let (methods, a7) = Stdlib.Binary.Read.list(b, a6, readMethod)
+    let (description, a8) = Stdlib.Binary.Read.string(b, a7)
+    (
+      ProgramTypes.TraitImpl.TraitImpl
+        { hash = hash
+          trait_ = t
+          traitTypeArgs = traitTypeArgs
+          self = self
+          typeParams = typeParams
+          bounds = bounds
+          methods = methods
+          description = description },
+      a8)
+
+
+// -- ops ----------------------------------------------------------
+
+module Reference =
+  let write(out: List<Bytes>, r: ProgramTypes.Reference): List<Bytes> =
+    match r with
+    | PackageType(h) -> Hash.write(Stdlib.Binary.Write.u8(out, 0), h)
+    | PackageValue(h) -> Hash.write(Stdlib.Binary.Write.u8(out, 1), h)
+    | PackageFn(h) -> Hash.write(Stdlib.Binary.Write.u8(out, 2), h)
+    | PackageTrait(h) -> Hash.write(Stdlib.Binary.Write.u8(out, 3), h)
+    | PackageTraitImpl(h) -> Hash.write(Stdlib.Binary.Write.u8(out, 4), h)
+    | PackageTest(h) -> Hash.write(Stdlib.Binary.Write.u8(out, 5), h)
+
+
+  let read(b: Bytes, at: Int64): (ProgramTypes.Reference * Int64) =
+    let (t, a1) = Stdlib.Binary.Read.u8(b, at)
+    let (h, a2) = Hash.read(b, a1)
+    match t with
+    | 0 -> (ProgramTypes.Reference.PackageType(h), a2)
+    | 1 -> (ProgramTypes.Reference.PackageValue(h), a2)
+    | 2 -> (ProgramTypes.Reference.PackageFn(h), a2)
+    | 3 -> (ProgramTypes.Reference.PackageTrait(h), a2)
+    | 4 -> (ProgramTypes.Reference.PackageTraitImpl(h), a2)
+    | 5 -> (ProgramTypes.Reference.PackageTest(h), a2)
+    | _ -> (ProgramTypes.Reference.PackageFn(h), -1)
+
+
+  /// A reference and the location it was named by, if any.
+  let writeNamed(
+    out: List<Bytes>,
+    named: (ProgramTypes.Reference * Option<ProgramTypes.PackageLocation>))
+    : List<Bytes> =
+    let (r, location) = named
+    Stdlib.Binary.Write.option(write(out, r), location, PackageLocation.write)
+
+
+  let readNamed(
+    b: Bytes,
+    at: Int64)
+    : ((ProgramTypes.Reference * Option<ProgramTypes.PackageLocation>) * Int64) =
+    let (r, a1) = read(b, at)
+    let (location, a2) = Stdlib.Binary.Read.option(b, a1, PackageLocation.read)
+    ((r, location), a2)
+
+
+module PackageOp =
+  let writePrevious(out: List<Bytes>, previous: Option<ProgramTypes.Hash>): List<Bytes> =
+    Stdlib.Binary.Write.option(out, previous, fun(o, h) ->
+      Stdlib.Binary.Write.string(o, ProgramTypes.hashToString(h)))
+
+
+  let readPrevious(b: Bytes, at: Int64): (Option<ProgramTypes.Hash> * Int64) =
+    Stdlib.Binary.Read.option(b, at, fun(b2, a) ->
+      let (s, next) = Stdlib.Binary.Read.string(b2, a)
+      (ProgramTypes.Hash.Hash(s), next))
+
+
+  /// A reference-names snapshot; its count is an Int32, not a varint.
+  let writeSnapshot(out: List<Bytes>, s: ProgramTypes.ReferenceNamesSnapshot): List<Bytes> =
+    let o1 = Reference.write(PackageLocation.write(out, s.location), s.target)
+    let o2 =
+      Stdlib.List.fold(
+        s.names,
+        Stdlib.Binary.Write.u32(o1, Stdlib.List.length(s.names)),
+        Reference.writeNamed)
+
+    Stdlib.Binary.Write.option(o2, s.restating, Stdlib.Binary.Write.string)
+
+
+  let readCounted(b: Bytes, at: Int64, read: (Bytes, Int64) -> ('a * Int64)): (List<'a> * Int64) =
+    let (count, start) = Stdlib.Binary.Read.i32(b, at)
+    if count < 0 then ([], -1) else Stdlib.Binary.Read.items(b, start, count, read)
+
+
+  let readSnapshot(b: Bytes, at: Int64): (ProgramTypes.ReferenceNamesSnapshot * Int64) =
+    let (location, a1) = PackageLocation.read(b, at)
+    let (target, a2) = Reference.read(b, a1)
+    let (names, a3) = readCounted(b, a2, Reference.readNamed)
+    let (restating, a4) = Stdlib.Binary.Read.option(b, a3, Stdlib.Binary.Read.string)
+    (
+      ProgramTypes.ReferenceNamesSnapshot
+        { location = location, target = target, names = names, restating = restating },
+      a4)
+
+
+  let writeDeprecationKind(out: List<Bytes>, k: ProgramTypes.DeprecationKind): List<Bytes> =
+    match k with
+    | WithReplacement(r) -> Reference.write(Stdlib.Binary.Write.u8(out, 0), r)
+    | Harmful -> Stdlib.Binary.Write.u8(out, 1)
+    | Deprecated -> Stdlib.Binary.Write.u8(out, 2)
+
+
+  let readDeprecationKind(b: Bytes, at: Int64): (ProgramTypes.DeprecationKind * Int64) =
+    match Stdlib.Binary.Read.u8(b, at) with
+    | 0, a1 ->
+      let (r, a2) = Reference.read(b, a1)
+      (ProgramTypes.DeprecationKind.WithReplacement(r), a2)
+    | 1, a1 -> (ProgramTypes.DeprecationKind.Harmful, a1)
+    | 2, a1 -> (ProgramTypes.DeprecationKind.Deprecated, a1)
+    | _ -> (ProgramTypes.DeprecationKind.Deprecated, -1)
+
+
+  let writeDocPart(out: List<Bytes>, p: ProgramTypes.DocPart): List<Bytes> =
+    match p with
+    | WholeItem -> Stdlib.Binary.Write.u8(out, 0)
+    | RecordField(name) -> Stdlib.Binary.Write.string(Stdlib.Binary.Write.u8(out, 1), name)
+    | EnumCase(name) -> Stdlib.Binary.Write.string(Stdlib.Binary.Write.u8(out, 2), name)
+    | Parameter(index) -> Stdlib.Binary.Write.u32(Stdlib.Binary.Write.u8(out, 3), index)
+    | ParameterName(index) -> Stdlib.Binary.Write.u32(Stdlib.Binary.Write.u8(out, 4), index)
+
+
+  let readDocPart(b: Bytes, at: Int64): (ProgramTypes.DocPart * Int64) =
+    match Stdlib.Binary.Read.u8(b, at) with
+    | 0, a1 -> (ProgramTypes.DocPart.WholeItem, a1)
+    | 1, a1 ->
+      let (name, a2) = Stdlib.Binary.Read.string(b, a1)
+      (ProgramTypes.DocPart.RecordField(name), a2)
+    | 2, a1 ->
+      let (name, a2) = Stdlib.Binary.Read.string(b, a1)
+      (ProgramTypes.DocPart.EnumCase(name), a2)
+    | 3, a1 ->
+      let (index, a2) = Stdlib.Binary.Read.i32(b, a1)
+      (ProgramTypes.DocPart.Parameter(index), a2)
+    | 4, a1 ->
+      let (index, a2) = Stdlib.Binary.Read.i32(b, a1)
+      (ProgramTypes.DocPart.ParameterName(index), a2)
+    | _ -> (ProgramTypes.DocPart.WholeItem, -1)
+
+
+  let writeDecisionKind(out: List<Bytes>, k: ProgramTypes.DecisionKind): List<Bytes> =
+    match k with
+    | Override(target) -> Reference.write(Stdlib.Binary.Write.u8(out, 0), target)
+    | Restore(revision, target, names) ->
+      let o1 = Reference.write(writeUuid(Stdlib.Binary.Write.u8(out, 2), revision), target)
+      Stdlib.Binary.Write.list(o1, names, Reference.writeNamed)
+    | Ack(findingId) -> Stdlib.Binary.Write.string(Stdlib.Binary.Write.u8(out, 1), findingId)
+
+
+  let readDecisionKind(b: Bytes, at: Int64): (ProgramTypes.DecisionKind * Int64) =
+    match Stdlib.Binary.Read.u8(b, at) with
+    | 0, a1 ->
+      let (target, a2) = Reference.read(b, a1)
+      (ProgramTypes.DecisionKind.Override(target), a2)
+    | 1, a1 ->
+      let (findingId, a2) = Stdlib.Binary.Read.string(b, a1)
+      (ProgramTypes.DecisionKind.Ack(findingId), a2)
+    | 2, a1 ->
+      let (revision, a2) = readUuid(b, a1)
+      let (target, a3) = Reference.read(b, a2)
+      let (names, a4) = Stdlib.Binary.Read.list(b, a3, Reference.readNamed)
+      match revision with
+      | Some(r) -> (ProgramTypes.DecisionKind.Restore(r, target, names), a4)
+      | None -> (ProgramTypes.DecisionKind.Ack(""), -1)
+    | _ -> (ProgramTypes.DecisionKind.Ack(""), -1)
+
+
+  let write(out: List<Bytes>, op: ProgramTypes.PackageOp): List<Bytes> =
+    let tag = fun n -> Stdlib.Binary.Write.u8(out, n)
+    match op with
+    | AddType(t) -> PackageType.write(tag(0), t)
+    | AddValue(v) -> PackageValue.write(tag(1), v)
+    | AddFn(f) -> PackageFn.write(tag(2), f)
+    | AddTrait(t) -> Trait.write(tag(15), t)
+    | AddTraitImpl(i) -> TraitImpl.write(tag(16), i)
+    | AddTest(t) -> PackageTest.write(tag(17), t)
+    | SetName(location, target, previous) ->
+      writePrevious(Reference.write(PackageLocation.write(tag(3), location), target), previous)
+    | Unbind(location, previous) ->
+      writePrevious(PackageLocation.write(tag(12), location), previous)
+    | Deprecate(location, target, kind, message, restating) ->
+      let o1 = Reference.write(PackageLocation.write(tag(20), location), target)
+      let o2 = Stdlib.Binary.Write.string(writeDeprecationKind(o1, kind), message)
+      Stdlib.Binary.Write.option(o2, restating, Stdlib.Binary.Write.string)
+    | Undeprecate(location, target, restating) ->
+      let o1 = Reference.write(PackageLocation.write(tag(21), location), target)
+      Stdlib.Binary.Write.option(o1, restating, Stdlib.Binary.Write.string)
+    | Rename(oldLocation, newLocation, target, references, stamp) ->
+      let o1 = PackageLocation.write(PackageLocation.write(tag(19), oldLocation), newLocation)
+      let o2 = Stdlib.Binary.Write.u32(Reference.write(o1, target), Stdlib.List.length(references))
+      let o3 =
+        Stdlib.List.fold(references, o2, fun(o, s) ->
+          writeSnapshot(Stdlib.Binary.Write.u8(o, 18), s))
+
+      Stdlib.Binary.Write.string(o3, stamp)
+    | SetReferenceNames(location, target, names, restating) ->
+      writeSnapshot(
+        tag(18),
+        ProgramTypes.ReferenceNamesSnapshot
+          { location = location, target = target, names = names, restating = restating })
+    | UpdateDoc(location, part, text, previous, restating) ->
+      let o1 = writeDocPart(PackageLocation.write(tag(14), location), part)
+      let o2 = writePrevious(Stdlib.Binary.Write.string(o1, text), previous)
+      Stdlib.Binary.Write.option(o2, restating, Stdlib.Binary.Write.string)
+    | Decision(id, location, reason, kind) ->
+      let o1 = PackageLocation.write(Stdlib.Binary.Write.string(tag(11), id), location)
+      writeDecisionKind(Stdlib.Binary.Write.string(o1, reason), kind)
+
+
+  let read(b: Bytes, at: Int64): (ProgramTypes.PackageOp * Int64) =
+    let (t, a1) = Stdlib.Binary.Read.u8(b, at)
+    let failed =
+      (
+        ProgramTypes.PackageOp.Unbind(
+          ProgramTypes.PackageLocation { owner = "", modules = [], name = "" },
+          None),
+        -1)
+
+    match t with
+    | 0 ->
+      let (x, a2) = PackageType.read(b, a1)
+      (ProgramTypes.PackageOp.AddType(x), a2)
+    | 1 ->
+      let (x, a2) = PackageValue.read(b, a1)
+      (ProgramTypes.PackageOp.AddValue(x), a2)
+    | 2 ->
+      let (x, a2) = PackageFn.read(b, a1)
+      (ProgramTypes.PackageOp.AddFn(x), a2)
+    | 15 ->
+      let (x, a2) = Trait.read(b, a1)
+      (ProgramTypes.PackageOp.AddTrait(x), a2)
+    | 16 ->
+      let (x, a2) = TraitImpl.read(b, a1)
+      (ProgramTypes.PackageOp.AddTraitImpl(x), a2)
+    | 17 ->
+      let (x, a2) = PackageTest.read(b, a1)
+      (ProgramTypes.PackageOp.AddTest(x), a2)
+    | 3 ->
+      let (location, a2) = PackageLocation.read(b, a1)
+      let (target, a3) = Reference.read(b, a2)
+      let (previous, a4) = readPrevious(b, a3)
+      (ProgramTypes.PackageOp.SetName(location, target, previous), a4)
+    | 12 ->
+      let (location, a2) = PackageLocation.read(b, a1)
+      let (previous, a3) = readPrevious(b, a2)
+      (ProgramTypes.PackageOp.Unbind(location, previous), a3)
+    | 20 ->
+      let (location, a2) = PackageLocation.read(b, a1)
+      let (target, a3) = Reference.read(b, a2)
+      let (kind, a4) = readDeprecationKind(b, a3)
+      let (message, a5) = Stdlib.Binary.Read.string(b, a4)
+      let (restating, a6) = Stdlib.Binary.Read.option(b, a5, Stdlib.Binary.Read.string)
+      (ProgramTypes.PackageOp.Deprecate(location, target, kind, message, restating), a6)
+    | 21 ->
+      let (location, a2) = PackageLocation.read(b, a1)
+      let (target, a3) = Reference.read(b, a2)
+      let (restating, a4) = Stdlib.Binary.Read.option(b, a3, Stdlib.Binary.Read.string)
+      (ProgramTypes.PackageOp.Undeprecate(location, target, restating), a4)
+    | 19 ->
+      let (oldLocation, a2) = PackageLocation.read(b, a1)
+      let (newLocation, a3) = PackageLocation.read(b, a2)
+      let (target, a4) = Reference.read(b, a3)
+      let (references, a5) = readCounted(b, a4, fun(b2, a) ->
+        match Stdlib.Binary.Read.u8(b2, a) with
+        | 18, next -> readSnapshot(b2, next)
+        | _ ->
+          let (s, _) = readSnapshot(b2, a)
+          (s, -1))
+
+      let (stamp, a6) = Stdlib.Binary.Read.string(b, a5)
+      (ProgramTypes.PackageOp.Rename(oldLocation, newLocation, target, references, stamp), a6)
+    | 18 ->
+      let (s, a2) = readSnapshot(b, a1)
+      (ProgramTypes.PackageOp.SetReferenceNames(s.location, s.target, s.names, s.restating), a2)
+    | 14 ->
+      let (location, a2) = PackageLocation.read(b, a1)
+      let (part, a3) = readDocPart(b, a2)
+      let (text, a4) = Stdlib.Binary.Read.string(b, a3)
+      let (previous, a5) = readPrevious(b, a4)
+      let (restating, a6) = Stdlib.Binary.Read.option(b, a5, Stdlib.Binary.Read.string)
+      (ProgramTypes.PackageOp.UpdateDoc(location, part, text, previous, restating), a6)
+    | 11 ->
+      let (id, a2) = Stdlib.Binary.Read.string(b, a1)
+      let (location, a3) = PackageLocation.read(b, a2)
+      let (reason, a4) = Stdlib.Binary.Read.string(b, a3)
+      let (kind, a5) = readDecisionKind(b, a4)
+      (ProgramTypes.PackageOp.Decision(id, location, reason, kind), a5)
+    | _ -> failed
+
+
+// -- blobs --------------------------------------------------------
+
+/// A whole blob: the format version and the payload's length (4 bytes each), then the payload.
+let blob(payload: List<Bytes>): Bytes =
+  let body = Stdlib.Binary.Write.toBytes(payload)
+  Stdlib.Binary.Write.toBytes(
+    Stdlib.Binary.Write.u32(Stdlib.Binary.Write.u32([], version), Stdlib.Bytes.length(body))
+    |> Stdlib.Binary.Write.bytes(body))
+
+
+/// The payload of a whole blob read by <param read>, if the blob is one this format reads and
+/// <param read> takes all of it.
+let ofBlob(b: Bytes, read: (Bytes, Int64) -> ('a * Int64)): Option<'a> =
+  let (v, a1) = Stdlib.Binary.Read.u32(b, 0)
+  let (length, a2) = Stdlib.Binary.Read.u32(b, a1)
+  if v != version || length != Stdlib.Bytes.length(b) - 8 then
+    None
+  else
+    match read(b, a2) with
+    | x, next when next == Stdlib.Bytes.length(b) -> Some(x)
+    | _ -> None
+
+
+let opToBlob(op: ProgramTypes.PackageOp): Bytes =
+  blob(PackageOp.write([], op))
+
+
+let opOfBlob(b: Bytes): Option<ProgramTypes.PackageOp> =
+  ofBlob(b, PackageOp.read)

@@ -1,0 +1,43 @@
+// bench-compiled.dark: bench.dark as a compiled main (compiled.py), on /tmp/se-imp with the
+// lookups in /tmp/se-names.txt
+let time(f: Unit -> 'a): (Int64 * 'a) =
+  let t0 = Stdlib.DateTime.toMilliseconds(Stdlib.DateTime.now())
+  let r = f()
+  (Stdlib.DateTime.toMilliseconds(Stdlib.DateTime.now()) - t0, r)
+
+let hashOf(kindHash: String): String =
+  match Stdlib.String.split(kindHash, ":") with
+  | [ _, h ] -> h
+  | _ -> ""
+
+let main(): Int64 =
+  let dir = "/tmp/se-imp"
+  let (foldMs, full) = time(fun () -> Darklang.Store.Engine.fullFold(dir))
+  let (openMs, opened) = time(fun () -> Darklang.Store.Engine.openReader(dir))
+  match (full, opened) with
+  | (Ok((a, _)), Ok(r)) ->
+    let ix = r.index
+    Stdlib.printLine($"fold ms {Stdlib.display(foldMs)} ops {Stdlib.display(a.ops)} names {Stdlib.display(Stdlib.Dict.size(a.names))} same {Stdlib.display(a == ix)}")
+    Stdlib.printLine($"open ms {Stdlib.display(openMs)}")
+    let text = Stdlib.Utf8.decode(Builtin.syscallOpen("/tmp/se-names.txt", 0, 0) |> Stdlib.Result.andThen(fun fd -> Darklang.Store.Engine.readFrom(fd, 0) |> Stdlib.Result.mapError(fun _ -> 0)) |> Stdlib.Result.withDefault(Stdlib.Utf8.encode(""))) |> Stdlib.Result.withDefault("")
+    let locs =
+      Stdlib.String.split(text, "\n")
+      |> Stdlib.List.filterMap(fun l ->
+        match Stdlib.String.split(l, "\t") with
+        | [ branch, loc ] -> Some((branch, loc))
+        | _ -> None)
+    let (hashMs, found) = time(fun () -> Stdlib.List.filterMap(locs, fun ((b, l)) -> Darklang.Store.Engine.lookup(ix, b, l)))
+    let blobs = fun rr ->
+      Stdlib.List.filterMap(locs, fun ((b, l)) ->
+        Darklang.Store.Engine.lookup(ix, b, l)
+        |> Stdlib.Option.andThen(fun kh -> Darklang.Store.Engine.itemBlob(rr, hashOf(kh)) |> Stdlib.Result.toOption |> Stdlib.Option.andThen(fun x -> x)))
+    let (rawMs, raw) = time(fun () -> blobs(r))
+    let (itemMs, items) =
+      time(fun () ->
+        Stdlib.List.filterMap(raw, fun b -> Darklang.LanguageTools.BinarySerialization.opOfBlob(b)))
+    let (depsMs, deps) = time(fun () -> Darklang.Store.Engine.deps(r))
+    Stdlib.printLine($"lookups {Stdlib.display(Stdlib.List.length(locs))}: name->hash ms {Stdlib.display(hashMs)} ({Stdlib.display(Stdlib.List.length(found))}); name->blob ms {Stdlib.display(rawMs)}; decode ms {Stdlib.display(itemMs)} ({Stdlib.display(Stdlib.List.length(items))}); deps ms {Stdlib.display(depsMs)}")
+    0
+  | _ ->
+    Stdlib.printLine("open failed")
+    1

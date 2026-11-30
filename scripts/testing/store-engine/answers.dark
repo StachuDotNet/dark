@@ -1,0 +1,55 @@
+// answers.dark <dir> <branch> <out>: what the engine answers for <branch>, one fact a line, for
+// compare.py to check against the SQLite store:
+//   name <location> <kind:hash> | item <hash> <kind> | dep <item> <hash> <kind> <location>
+//   deprecated <location> <kind:hash> | doc <location> <part>
+let fields(table: Dict<String, String>, branches: List<String>): List<List<String>> =
+  Stdlib.Dict.keys(table)
+  |> Stdlib.List.filterMap(fun k ->
+    match Stdlib.String.split(k, "\t") with
+    | [ b, ...rest ] when Stdlib.List.contains(branches, b) -> Some(rest)
+    | _ -> None)
+
+match args with
+| [ dir, branch, out ] ->
+  match Darklang.Store.Engine.openReader(dir) with
+  | Error(e) -> Stdlib.printLine("open: " + e)
+  | Ok(r) ->
+    let ix = r.index
+    let seen = Darklang.Store.Engine.chain(ix, branch)
+    let names =
+      Darklang.Store.Engine.names(ix, branch)
+      |> Stdlib.Dict.toList
+      |> Stdlib.List.map(fun ((loc, kh)) -> "name\t" + loc + "\t" + kh)
+    let items =
+      Stdlib.Dict.toList(ix.items)
+      |> Stdlib.List.map(fun ((h, entry)) ->
+        "item\t" + h + "\t" + (Stdlib.String.split(entry, " ") |> Stdlib.List.head |> Stdlib.Option.withDefault("")))
+    let d = Darklang.Store.Engine.deps(r) |> Stdlib.Result.withDefault(Darklang.Store.Engine.emptyDeps())
+    let deps =
+      Stdlib.Dict.keys(d.table)
+      |> Stdlib.List.map(fun h ->
+        Darklang.Store.Engine.dependencies(d, h)
+        |> Stdlib.List.map(fun ((dh, kind, loc)) -> Stdlib.String.join([ "dep", h, dh, kind, loc ], "\t")))
+      |> Stdlib.List.flatten
+    let deprecated =
+      fields(ix.deprecations, seen)
+      |> Stdlib.List.filterMap(fun fs ->
+        match fs with
+        | [ loc, target ] ->
+          Darklang.Store.Engine.deprecation(ix, branch, loc, target)
+          |> Stdlib.Option.map(fun _ -> "deprecated\t" + loc + "\t" + target)
+        | _ -> None)
+    let docs =
+      fields(ix.docs, seen)
+      |> Stdlib.List.filterMap(fun fs ->
+        match fs with
+        | [ loc, part ] ->
+          Darklang.Store.Engine.doc(ix, branch, loc, part)
+          |> Stdlib.Option.map(fun _ -> "doc\t" + loc + "\t" + part)
+        | _ -> None)
+    let lines = Stdlib.List.flatten([ names, items, deps, Stdlib.List.unique(deprecated), Stdlib.List.unique(docs) ])
+    Darklang.Store.Engine.closeReader(r)
+    match Stdlib.Cli.File.writeText(out, Stdlib.String.join(lines, "\n") + "\n") with
+    | Ok(_) -> Stdlib.printLine($"{Stdlib.List.length(lines)} facts")
+    | Error(e) -> Stdlib.printLine("write: " + Stdlib.display(e))
+| _ -> Stdlib.printLine("usage: answers.dark <dir> <branch> <out>")

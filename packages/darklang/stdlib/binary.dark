@@ -1,0 +1,204 @@
+/// A compact binary format's parts: bytes, little-endian fixed-width integers, LEB128 varints,
+/// length-prefixed UTF-8 strings, options and lists.
+///
+/// A writer takes the chunks written so far, newest first, and returns them with its own on
+/// top; `Write.toBytes` joins them once at the end. A reader takes the bytes and where to start,
+/// and returns what it read and where the next value starts. That position is -1 when the bytes
+/// end early or do not hold what was asked for, and every reader given -1 returns -1, so a
+/// decoder checks once, at the end.
+module Darklang.Stdlib.Binary
+
+module Write =
+  let toBytes(out: List<Bytes>): Bytes =
+    Bytes.concatAll(List.reverse(out))
+
+
+  let byte(n: Int64): UInt8 =
+    UInt8.fromInt64(n & 255) |> Option.withDefault(0u8)
+
+
+  let u8(out: List<Bytes>, n: Int64): List<Bytes> =
+    [ Builtin.bytesFromList([ byte(n) ]), ...out ]
+
+
+  let bool(out: List<Bytes>, b: Bool): List<Bytes> =
+    u8(out, if b then 1 else 0)
+
+
+  /// The low 2 bytes of <param n>, little-endian.
+  let u16(out: List<Bytes>, n: Int64): List<Bytes> =
+    [ Builtin.bytesFromList([ byte(n), byte(n >> 8) ]), ...out ]
+
+
+  /// The low 4 bytes of <param n>, little-endian.
+  let u32(out: List<Bytes>, n: Int64): List<Bytes> =
+    [ Builtin.bytesFromList([ byte(n), byte(n >> 8), byte(n >> 16), byte(n >> 24) ]), ...out ]
+
+
+  let i64(out: List<Bytes>, n: Int64): List<Bytes> =
+    u32(u32(out, n), n >> 32)
+
+
+  /// LEB128: 7 bits a byte, low first, the high bit set on all but the last.
+  let varint(out: List<Bytes>, n: Int64): List<Bytes> =
+    [ Builtin.bytesFromList(List.reverse(varintBytes(n, []))), ...out ]
+
+
+  let varintBytes(n: Int64, acc: List<UInt8>): List<UInt8> =
+    if n >= 128 then
+      varintBytes(n >> 7, [ byte(n | 128), ...acc ])
+    else
+      [ byte(n), ...acc ]
+
+
+  let bytes(out: List<Bytes>, b: Bytes): List<Bytes> =
+    [ b, ...out ]
+
+
+  /// Its UTF-8 length as a varint, then the UTF-8.
+  let string(out: List<Bytes>, s: String): List<Bytes> =
+    let b = Utf8.encode(s)
+    [ b, ...varint(out, Bytes.length(b)) ]
+
+
+  /// A 0 byte, or a 1 byte and the value.
+  let option(
+    out: List<Bytes>,
+    value: Option<'a>,
+    write: (List<Bytes>, 'a) -> List<Bytes>)
+    : List<Bytes> =
+    match value with
+    | None -> u8(out, 0)
+    | Some(v) -> write(u8(out, 1), v)
+
+
+  /// The count as a varint, then each item.
+  let list(
+    out: List<Bytes>,
+    items: List<'a>,
+    write: (List<Bytes>, 'a) -> List<Bytes>)
+    : List<Bytes> =
+    List.fold(items, varint(out, List.length(items)), write)
+
+
+module Read =
+  let byteAt(b: Bytes, at: Int64): Int64 =
+    match Builtin.bytesGetAt(b, at) with
+    | Some(x) -> UInt8.toInt64(x)
+    | None -> 0
+
+
+  let u8(b: Bytes, at: Int64): (Int64 * Int64) =
+    match Builtin.bytesGetAt(b, at) with
+    | Some(x) -> (UInt8.toInt64(x), at + 1)
+    | None -> (0, -1)
+
+
+  /// Any byte but 0 is true.
+  let bool(b: Bytes, at: Int64): (Bool * Int64) =
+    match Builtin.bytesGetAt(b, at) with
+    | Some(x) -> (x != 0u8, at + 1)
+    | None -> (false, -1)
+
+
+  let u16(b: Bytes, at: Int64): (Int64 * Int64) =
+    if at < 0 || at + 2 > Builtin.bytesLength(b) then
+      (0, -1)
+    else
+      (byteAt(b, at) | byteAt(b, at + 1) << 8, at + 2)
+
+
+  let u32(b: Bytes, at: Int64): (Int64 * Int64) =
+    if at < 0 || at + 4 > Builtin.bytesLength(b) then
+      (0, -1)
+    else
+      (
+        byteAt(b, at) | byteAt(b, at + 1) << 8 | byteAt(b, at + 2) << 16 | byteAt(b, at + 3) << 24,
+        at + 4)
+
+
+  /// 4 bytes, little-endian, two's complement.
+  let i32(b: Bytes, at: Int64): (Int64 * Int64) =
+    let (n, next) = u32(b, at)
+    (if n >= 2147483648 then n - 4294967296 else n, next)
+
+
+  let i64(b: Bytes, at: Int64): (Int64 * Int64) =
+    let (low, n1) = u32(b, at)
+    let (high, n2) = u32(b, n1)
+    (low | high << 32, n2)
+
+
+  let varint(b: Bytes, at: Int64): (Int64 * Int64) =
+    varintFrom(b, at, 0, 0)
+
+
+  let varintFrom(b: Bytes, at: Int64, result: Int64, shift: Int64): (Int64 * Int64) =
+    if shift >= 32 then
+      (0, -1)
+    else
+      match Builtin.bytesGetAt(b, at) with
+      | None -> (0, -1)
+      | Some(x) ->
+        (let v = UInt8.toInt64(x)
+         let r = result | (v & 127) << shift
+         if v >= 128 then varintFrom(b, at + 1, r, shift + 7) else (r, at + 1))
+
+
+  let bytes(b: Bytes, at: Int64, count: Int64): (Bytes * Int64) =
+    if at < 0 || count < 0 || at + count > Builtin.bytesLength(b) then
+      (Builtin.bytesFromList([]), -1)
+    else
+      (Builtin.bytesSlice(b, at, count), at + count)
+
+
+  let string(b: Bytes, at: Int64): (String * Int64) =
+    let (length, start) = varint(b, at)
+    if length == 0 then
+      ("", start)
+    else
+      let (raw, next) = bytes(b, start, length)
+      if next < 0 then
+        ("", -1)
+      else
+        match Utf8.decode(raw) with
+        | Ok(s) -> (s, next)
+        | Error(_) -> ("", -1)
+
+
+  let option(b: Bytes, at: Int64, read: (Bytes, Int64) -> ('a * Int64)): (Option<'a> * Int64) =
+    match Builtin.bytesGetAt(b, at) with
+    | Some(0u8) -> (None, at + 1)
+    | Some(1u8) ->
+      let (v, next) = read(b, at + 1)
+      (Some(v), next)
+    | _ -> (None, -1)
+
+
+  let list(b: Bytes, at: Int64, read: (Bytes, Int64) -> ('a * Int64)): (List<'a> * Int64) =
+    let (count, start) = varint(b, at)
+    items(b, start, count, read)
+
+
+  /// <param count> values, one after another.
+  let items(
+    b: Bytes,
+    at: Int64,
+    count: Int64,
+    read: (Bytes, Int64) -> ('a * Int64))
+    : (List<'a> * Int64) =
+    listFrom(b, at, read, count, [])
+
+
+  let listFrom(
+    b: Bytes,
+    at: Int64,
+    read: (Bytes, Int64) -> ('a * Int64),
+    remaining: Int64,
+    acc: List<'a>)
+    : (List<'a> * Int64) =
+    if remaining <= 0 || at < 0 then
+      (List.reverse(acc), at)
+    else
+      let (v, next) = read(b, at)
+      listFrom(b, next, read, remaining - 1, [ v, ...acc ])
