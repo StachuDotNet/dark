@@ -136,6 +136,31 @@ match args with
       fun b -> Builtin.pmGetDeprecationSets(b),
       fun b -> Darklang.SCM.View.deprecationSets(r, deps, b))
 
+    // the branch registry; name bases compared sorted (SQL gives them in no stated order)
+    let ids =
+      Stdlib.List.concat(
+        Stdlib.Dict.keys(ix.registry),
+        [ Darklang.Store.Engine.mainBranch, "00000000-0000-0000-0000-0000000000ee" ])
+      |> Stdlib.List.filterMap(fun t -> Stdlib.Uuid.parse(t) |> Stdlib.Result.toOption)
+    let names =
+      Stdlib.Dict.values(ix.registry)
+      |> Stdlib.List.filterMap(fun r -> Stdlib.String.split(r, "\t") |> Stdlib.List.head)
+    let filters =
+      Stdlib.List.flatten(
+        [ [ Darklang.SCM.Branches.BranchFilter.All ]
+          ids |> Stdlib.List.map(fun i -> Darklang.SCM.Branches.BranchFilter.ById(i))
+          ids |> Stdlib.List.map(fun i -> Darklang.SCM.Branches.BranchFilter.ChildrenOf(i))
+          ids |> Stdlib.List.map(fun i -> Darklang.SCM.Branches.BranchFilter.NameBasesOf(i))
+          Stdlib.List.concat(names, [ "main", "nosuch" ])
+          |> Stdlib.List.map(fun n -> Darklang.SCM.Branches.BranchFilter.ByName(n)) ])
+    let sortBases = fun rows ->
+      rows
+      |> Stdlib.List.map(fun i ->
+        { i with nameBases = Stdlib.List.sortBy(i.nameBases, fun nb -> (nb.owner, nb.modules, nb.name)) })
+    check("branches", filters,
+      fun f -> sortBases(Darklang.SCM.Branches.query(f)),
+      fun f -> sortBases(Darklang.SCM.View.branches(ix, f)))
+
     let q = fun (m, text, all, kinds, exact) ->
       Darklang.LanguageTools.ProgramTypes.Search.SearchQuery
         { currentModule = m

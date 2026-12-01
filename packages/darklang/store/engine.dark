@@ -60,6 +60,17 @@ type Index =
     /// branch id: its parent's
     branches: Dict<String, String>
 
+    /// branch id: `name\tcreated\tmerged\tarchived` (stamps, "" when not), for the branches
+    /// registered with a name; main has none
+    registry: Dict<String, String>
+
+    /// `branch\towner.module.name`: the parent's hash for that name when the branch first touched
+    /// it ("" when the name was new)
+    bases: Dict<String, String>
+
+    /// branch id: how many ops it holds
+    opCounts: Dict<String, String>
+
     ops: Int64
 
     log: Tail
@@ -130,6 +141,9 @@ let emptyIndex(): Index =
       descriptions = Dict {}
       opRows = Dict {}
       branches = Dict {}
+      registry = Dict {}
+      bases = Dict {}
+      opCounts = Dict {}
       ops = 0
       log = Tail { offset = 0, start = 0, check = zeroCheck() }
       pack = 0 }
@@ -397,12 +411,21 @@ let addOnce(table: Dict<String, String>, key: String, entry: String): Dict<Strin
   | None -> Stdlib.Dict.set(table, key, entry)
 
 
+let bump(counts: Dict<String, String>, key: String, by: Int64): Dict<String, String> =
+  let n =
+    Stdlib.Dict.get(counts, key)
+    |> Stdlib.Option.map(int)
+    |> Stdlib.Option.withDefault(0)
+
+  Stdlib.Dict.set(counts, key, Stdlib.display(n + by))
+
+
 /// Index after one op line. <param data> is where its record's data starts in the log.
 let applyOp(ix: Index, fields: List<String>, data: Int64): Index =
   match fields with
   | [id, branch, draft, ts, kind, location, location2, target, extra, where, _] ->
     let seq = ix.ops + 1
-    let counted = { ix with ops = seq }
+    let counted = { ix with ops = seq, opCounts = bump(ix.opCounts, branch, 1) }
     let row = fun(value, blob) ->
       Stdlib.String.join([ draft, ts, value, Stdlib.display(seq), id, blob ], " ")
 
@@ -509,8 +532,10 @@ let applyOps(ix: Index, branch: String, ids: String, commit: Bool): Index =
           { y with docs = reshape(y.docs, Stdlib.String.join(rest, "\t"), id, commit) }
         | _ -> y)
 
-      // committed or dropped, an op's rows never move again
-      { moved with opRows = Stdlib.Dict.remove(moved.opRows, opKey) })
+      // committed or dropped, an op's rows never move again; a dropped op is gone
+      { moved with
+          opRows = Stdlib.Dict.remove(moved.opRows, opKey)
+          opCounts = if commit then moved.opCounts else bump(moved.opCounts, branch, -1) })
 
 
 let applyLine(ix: Index, line: String, data: Int64): Index =
@@ -519,6 +544,24 @@ let applyLine(ix: Index, line: String, data: Int64): Index =
   | ["commit", branch, _, ids] -> applyOps(ix, branch, ids, true)
   | ["drop", branch, ids] -> applyOps(ix, branch, ids, false)
   | ["branch", id, parent] -> { ix with branches = Stdlib.Dict.set(ix.branches, id, parent) }
+  | ["branch", id, parent, name, created] ->
+    { ix with
+        branches = Stdlib.Dict.set(ix.branches, id, parent)
+        registry =
+          Stdlib.Dict.set(ix.registry, id, Stdlib.String.join([ name, created, "", "" ], "\t")) }
+  | ["branch-state", id, merged, archived] ->
+    match Stdlib.Dict.get(ix.registry, id)
+          |> Stdlib.Option.map(fun r -> Stdlib.String.split(r, "\t")) with
+    | Some([name, created, _, _]) ->
+      { ix with
+          registry =
+            Stdlib.Dict.set(
+              ix.registry,
+              id,
+              Stdlib.String.join([ name, created, merged, archived ], "\t")) }
+    | _ -> ix
+  | ["base", branch, location, hash] ->
+    { ix with bases = Stdlib.Dict.set(ix.bases, branch + "\t" + location, hash) }
   | _ -> ix
 
 
@@ -635,7 +678,10 @@ let saveSnapshot(dir: String, ix: Index): Result<Unit, String> =
       ix.targets
       ix.descriptions
       ix.opRows
-      ix.branches ]
+      ix.branches
+      ix.registry
+      ix.bases
+      ix.opCounts ]
 
   saveSections(
     dir,
@@ -646,7 +692,7 @@ let saveSnapshot(dir: String, ix: Index): Result<Unit, String> =
 /// The saved index, if there is one and it is whole.
 let loadSnapshot(dir: String): Option<Index> =
   match loadSections(dir + "/index.snap") with
-  | [meta, nk, nv, dk, dv, ck, cv, ik, iv, tk, tv, ek, ev, ok, ov, bk, bv] ->
+  | [meta, nk, nv, dk, dv, ck, cv, ik, iv, tk, tv, ek, ev, ok, ov, bk, bv, rk, rv, sk, sv, xk, xv] ->
     match Stdlib.String.split(meta, "\t") with
     | [ops, pack, offset, start, check] ->
       Some(
@@ -659,6 +705,9 @@ let loadSnapshot(dir: String): Option<Index> =
             descriptions = tableOf(ek, ev)
             opRows = tableOf(ok, ov)
             branches = tableOf(bk, bv)
+            registry = tableOf(rk, rv)
+            bases = tableOf(sk, sv)
+            opCounts = tableOf(xk, xv)
             ops = int(ops)
             log = tailOf(offset, start, check)
             pack = int(pack) })
@@ -870,6 +919,27 @@ let drop(w: Writer, branch: String, ids: List<String>): Result<Writer, String> =
 
 let createBranch(w: Writer, id: String, parent: String): Result<Writer, String> =
   appendWith(w, [], [ Stdlib.String.join([ "branch", id, parent ], "\t") ])
+
+
+/// A branch with its name and when it was made.
+let registerBranch(
+  w: Writer,
+  id: String,
+  parent: String,
+  name: String,
+  created: String)
+  : Result<Writer, String> =
+  appendWith(w, [], [ Stdlib.String.join([ "branch", id, parent, name, created ], "\t") ])
+
+
+/// When branch <param id> was merged and archived ("" for not).
+let branchState(w: Writer, id: String, merged: String, archived: String): Result<Writer, String> =
+  appendWith(w, [], [ Stdlib.String.join([ "branch-state", id, merged, archived ], "\t") ])
+
+
+/// The parent's hash for <param location> when branch <param branch> first touched it.
+let recordBase(w: Writer, branch: String, location: String, hash: String): Result<Writer, String> =
+  appendWith(w, [], [ Stdlib.String.join([ "base", branch, location, hash ], "\t") ])
 
 
 /// Save the index and the dependencies, so the next open folds only what comes after.

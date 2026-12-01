@@ -31,6 +31,20 @@ d fn Scen.M.g '(x: Int64): Int64 = Scen.M.f(x) + 1'
 d deprecate fn Scen.M.f --replacement Scen.M.g --yes
 d fn Scen.M.h '(x: Int64): Int64 = x * 3'
 d deprecate fn Scen.M.h --block-execution --reason bad --yes
+d branch create side
+d val Scen.N.x 1
+d commit "side c1" -y
+d branch create sub
+d val Scen.M.a 12
+d switch main
+d branch create tmp
+d val Scen.T.t 1
+d switch main
+d branch archive tmp -y
+d branch create finished
+d val Scen.D.d 1
+d commit "finished c1" -y
+d merge finished -y
 python3 $T/dump.py $H/.darklang/data.db /tmp/cv-ops.bin
 HOME=$H $CLI run --allow "file read /tmp; file write /tmp" $T/import.dark /tmp/cv-eng /tmp/cv-ops.bin < /dev/null 2>&1 | tail -2
 FEAT=$(cut -f1 /tmp/cv-ops.bin.branches | head -1)

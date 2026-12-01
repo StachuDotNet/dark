@@ -41,16 +41,28 @@ match args with
   match Darklang.Store.Engine.openWriter(dir, false) with
   | Error(e) -> Stdlib.printLine("open: " + e)
   | Ok(w) ->
-    let branches =
-      Stdlib.Cli.File.readLines(dump + ".branches")
+    let lines = fun suffix ->
+      Stdlib.Cli.File.readLines(dump + suffix)
       |> Stdlib.Result.withDefault([])
-      |> Stdlib.List.filterMap(fun l ->
-        match Stdlib.String.split(l, "\t") with
-        | [ id, parent ] -> Some((id, parent))
-        | _ -> None)
+      |> Stdlib.List.map(fun l -> Stdlib.String.split(l, "\t"))
+    let registered =
+      Stdlib.List.fold(lines(".branches"), Ok(w), fun(acc, fields) ->
+        acc |> Stdlib.Result.andThen(fun w1 ->
+          match fields with
+          | [ id, parent ] -> Darklang.Store.Engine.createBranch(w1, id, parent)
+          | [ id, parent, name, created, merged, archived ] ->
+            Darklang.Store.Engine.registerBranch(w1, id, parent, name, created)
+            |> Stdlib.Result.andThen(fun w2 ->
+              if merged == "" && archived == "" then Ok(w2)
+              else Darklang.Store.Engine.branchState(w2, id, merged, archived))
+          | _ -> Ok(w1)))
     let withBranches =
-      Stdlib.List.fold(branches, Ok(w), fun(acc, (id, parent)) ->
-        acc |> Stdlib.Result.andThen(fun w1 -> Darklang.Store.Engine.createBranch(w1, id, parent)))
+      Stdlib.List.fold(lines(".bases"), registered, fun(acc, fields) ->
+        acc |> Stdlib.Result.andThen(fun w1 ->
+          match fields with
+          | [ b, loc, hash ] -> Darklang.Store.Engine.recordBase(w1, b, loc, hash)
+          | [ b, loc ] -> Darklang.Store.Engine.recordBase(w1, b, loc, "")
+          | _ -> Ok(w1)))
     let result =
       Stdlib.List.fold(chunks(all, 500, []), withBranches, fun(acc, chunk) ->
         acc |> Stdlib.Result.andThen(fun w1 ->

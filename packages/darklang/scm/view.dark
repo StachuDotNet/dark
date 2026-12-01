@@ -431,3 +431,68 @@ let deps(d: Store.Engine.Deps, q: Deps.DepQuery): List<Deps.DepEdge> =
       Store.Engine.dependencies(d, item) |> Stdlib.List.any(fun((on, _, _)) -> on == hash))
     |> Stdlib.Option.map(fun item -> [ edge(item, hash, "") ])
     |> Stdlib.Option.withDefault([])
+
+
+/// The branches <param f> asks for, from the engine's registry: `scmBranches`. Main has no row.
+let branches(ix: Index, f: Branches.BranchFilter): List<Branches.BranchInfo> =
+  // (id, name, parent, created, merged, archived, registration order)
+  let rows =
+    Stdlib.Dict.toList(ix.registry)
+    |> Stdlib.List.filterMap(fun((id, r)) ->
+      match Stdlib.String.split(r, "\t") with
+      | [name, created, merged, archived] ->
+        Some((id, name, Store.Engine.parentOf(ix, id), created, merged, archived))
+      | _ -> None)
+
+  let info = fun((id, name, parent, _, merged, _)) ->
+    Branches.BranchInfo
+      { id = id, name = name, parentId = parent, merged = merged != "", ops = 0, nameBases = [] }
+
+  let live = rows |> Stdlib.List.filter(fun((_, _, _, _, _, archived)) -> archived == "")
+  match f with
+  | All ->
+    live
+    |> Stdlib.List.sortBy(fun((_, _, _, created, _, _)) -> created)
+    |> Stdlib.List.reverse
+    |> Stdlib.List.map(fun row ->
+      let (id, _, _, _, _, _) = row
+      { info(row) with
+          ops =
+            Stdlib.Dict.get(ix.opCounts, id)
+            |> Stdlib.Option.map(Store.Engine.int)
+            |> Stdlib.Option.withDefault(0) })
+  | ById(id) ->
+    rows
+    |> Stdlib.List.filter(fun((i, _, _, _, _, _)) -> i == branchKey(id))
+    |> Stdlib.List.map(info)
+  | ByName(name) ->
+    live
+    |> Stdlib.List.filter(fun((_, n, _, _, _, _)) -> n == name)
+    |> Stdlib.List.sortBy(fun((_, _, _, created, _, _)) -> created)
+    |> Stdlib.List.reverse
+    |> Stdlib.List.take(1)
+    |> Stdlib.List.map(info)
+  | ChildrenOf(id) ->
+    live
+    |> Stdlib.List.filter(fun((_, _, parent, _, merged, _)) ->
+      parent == branchKey(id) && merged == "")
+    |> Stdlib.List.sortBy(fun((i, n, _, _, _, _)) -> if n == "" then i else n)
+    |> Stdlib.List.map(info)
+  | NameBasesOf(id) ->
+    let b = branchKey(id)
+    let bases =
+      Stdlib.Dict.toList(ix.bases)
+      |> Stdlib.List.filterMap(fun((k, hash)) ->
+        match Stdlib.String.split(k, "\t") with
+        | [owner, loc] when owner == b ->
+          locationOf(loc)
+          |> Stdlib.Option.map(fun l ->
+            Conflicts.NameBase
+              { owner = l.owner
+                modules = Stdlib.String.join(l.modules, ".")
+                name = l.name
+                baseHash = hash })
+        | _ -> None)
+
+    [ Branches.BranchInfo
+        { id = b, name = "", parentId = "", merged = false, ops = 0, nameBases = bases } ]
