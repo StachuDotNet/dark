@@ -210,6 +210,20 @@ match args with
       check("get fn signature", Stdlib.List.take(ofKind("fn"), 1000),
         fun h -> Darklang.LanguageTools.PackageManager.Function.getSignature(h),
         fun h -> Darklang.SCM.View.getFnSignature(r, h))
+      // edges are by hash; SQL's DISTINCT gives no order, so compare them sorted, and
+      // `Referenced` (LIMIT 1, any row) as whether there is one
+      let hashes = items |> Stdlib.List.map(fun((_, h)) -> Darklang.LanguageTools.ProgramTypes.hashToString(h))
+      let sorted = fun edges ->
+        edges |> Stdlib.List.map(fun e -> (e.itemHash, e.dependsOnHash, e.dependsOnType)) |> Stdlib.List.sort
+      check("deps of", hashes,
+        fun h -> sorted(Darklang.SCM.Deps.query(Darklang.SCM.Deps.DepQuery.Of(h))),
+        fun h -> sorted(Darklang.SCM.View.deps(deps, Darklang.SCM.Deps.DepQuery.Of(h))))
+      check("deps closure", [ Stdlib.List.take(hashes, 50), Stdlib.List.take(Stdlib.List.drop(hashes, 5000), 300) ],
+        fun hs -> sorted(Darklang.SCM.Deps.query(Darklang.SCM.Deps.DepQuery.Closure(hs))),
+        fun hs -> sorted(Darklang.SCM.View.deps(deps, Darklang.SCM.Deps.DepQuery.Closure(hs))))
+      check("deps referenced", Stdlib.List.take(hashes, 100),
+        fun h -> Stdlib.List.isEmpty(Darklang.SCM.Deps.query(Darklang.SCM.Deps.DepQuery.Referenced(h))),
+        fun h -> Stdlib.List.isEmpty(Darklang.SCM.View.deps(deps, Darklang.SCM.Deps.DepQuery.Referenced(h))))
       // a fn's hash asked for as a value
       check("get wrong kind", Stdlib.List.take(ofKind("fn"), 200),
         fun h -> Darklang.LanguageTools.PackageManager.Value.get(h),

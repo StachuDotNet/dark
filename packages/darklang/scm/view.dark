@@ -404,3 +404,30 @@ let deprecationSets(
     |> Stdlib.List.filter(fun h -> Stdlib.Bool.not(Stdlib.Dict.containsKey(called, h)))
     |> Stdlib.List.map(fun h -> LanguageTools.ProgramTypes.Hash.Hash(h)),
     names)
+
+
+/// The recorded dependency edges <param q> asks for, from the engine's `Deps`: `scmDeps`. Edges
+/// are by hash, so no branch is asked.
+let deps(d: Store.Engine.Deps, q: Deps.DepQuery): List<Deps.DepEdge> =
+  let edge = fun(item, on, kind) ->
+    Deps.DepEdge { itemHash = item, dependsOnHash = on, dependsOnType = kind }
+
+  match q with
+  | Of(hash) ->
+    Store.Engine.dependencies(d, hash)
+    |> Stdlib.List.map(fun((on, kind, _)) -> (on, kind))
+    |> Stdlib.List.unique
+    |> Stdlib.List.map(fun((on, kind)) -> edge(hash, on, kind))
+  | Closure(hashes) ->
+    hashes
+    |> Stdlib.List.map(fun h -> Store.Engine.dependencies(d, h))
+    |> Stdlib.List.flatten
+    |> Stdlib.List.filterMap(fun((on, _, _)) -> if on == "" then None else Some(on))
+    |> Stdlib.List.unique
+    |> Stdlib.List.map(fun on -> edge("", on, ""))
+  | Referenced(hash) ->
+    Stdlib.Dict.keys(d.table)
+    |> Stdlib.List.findFirst(fun item ->
+      Store.Engine.dependencies(d, item) |> Stdlib.List.any(fun((on, _, _)) -> on == hash))
+    |> Stdlib.Option.map(fun item -> [ edge(item, hash, "") ])
+    |> Stdlib.Option.withDefault([])
