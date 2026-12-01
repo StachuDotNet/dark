@@ -1,0 +1,204 @@
+module Darklang.SCM.View.Tests
+
+type Hash = LanguageTools.ProgramTypes.Hash
+
+
+let main(): String =
+  Store.Engine.Tests.Crash.main()
+
+
+let mainId(): Uuid =
+  SCM.Branch.mainBranchId
+
+
+val branch = "00000000-0000-0000-0000-00000000000b"
+
+
+let branchId(): Uuid =
+  Stdlib.Uuid.parse(branch)
+  |> Stdlib.Result.withDefault(SCM.Branch.mainBranchId)
+
+
+let h(n: Int64): Hash =
+  LanguageTools.ProgramTypes.Hash.Hash(
+    Store.Engine.Tests.Crash.crashHash("v", n))
+
+
+let op(
+  id: String,
+  b: String,
+  ts: String,
+  o: LanguageTools.ProgramTypes.PackageOp)
+  : Store.Engine.Op =
+  Store.Engine.Tests.op(id, b, ts, o)
+
+
+/// main binds x and y to 1; the branch binds x to 3 and z to 1, in its draft; main then
+/// rebinds y to 2
+let layered(dir: String): Result<Store.Engine.Index, String> =
+  let m = main()
+  let value = Store.Engine.Tests.value
+  let bind = Store.Engine.Tests.bind
+  Store.Engine.Tests.run(
+    dir,
+    [ (fun w ->
+         Store.Engine.append(
+           w,
+           [ op("1", m, "t1", value(1))
+             op("2", m, "t1", bind("x", 1))
+             op("3", m, "t2", bind("y", 1)) ]))
+
+      (fun w -> Store.Engine.commit(w, m, "c1", [ "2", "3" ]))
+      (fun w -> Store.Engine.createBranch(w, branch, m))
+      (fun w ->
+         Store.Engine.append(
+           w,
+           [ op("4", branch, "t3", value(3))
+             op("5", branch, "t3", bind("x", 3))
+             op("6", branch, "t3", bind("z", 1)) ]))
+
+      (fun w ->
+         Store.Engine.append(
+           w,
+           [ op("7", m, "t4", value(2)), op("8", m, "t4", bind("y", 2)) ])) ])
+
+
+let names(
+  locations: List<LanguageTools.ProgramTypes.PackageLocation>)
+  : List<String> =
+  locations |> Stdlib.List.map(fun l -> l.name)
+
+
+test findSeesTheBranchOverMain =
+  Stdlib.Cli.Dir.withTemp(fun dir ->
+    layered(dir)
+    |> Stdlib.Result.map(fun ix ->
+      let x = Store.Engine.Tests.loc("x")
+      let value = LanguageTools.ProgramTypes.ItemKind.Value
+      [ SCM.View.find(ix, branchId(), value, x)
+        SCM.View.find(ix, mainId(), value, x)
+        SCM.View.find(ix, branchId(), value, Store.Engine.Tests.loc("z"))
+        SCM.View.find(ix, mainId(), value, Store.Engine.Tests.loc("z"))
+        SCM.View.find(
+          ix,
+          mainId(),
+          LanguageTools.ProgramTypes.ItemKind.Fn,
+          x) ]))
+  |> Stdlib.Result.andThen(fun r -> r)
+  |> Stdlib.Test.equal(Ok([ Some(h(3)), Some(h(1)), Some(h(1)), None, None ]))
+
+
+test locationsAreMainsFirstThenTheBranchs =
+  Stdlib.Cli.Dir.withTemp(fun dir ->
+    layered(dir)
+    |> Stdlib.Result.map(fun ix ->
+      let value = LanguageTools.ProgramTypes.ItemKind.Value
+      [ names(SCM.View.itemLocations(ix, mainId(), value, h(1)))
+        names(SCM.View.itemLocations(ix, branchId(), value, h(1)))
+        names(SCM.View.itemLocations(ix, branchId(), value, h(3))) ]))
+  |> Stdlib.Result.andThen(fun r -> r)
+  |> Stdlib.Test.equal(Ok([ [ "x" ], [ "x", "z", "y" ], [ "x" ] ]))
+
+
+// y moved on to 2 on main, so 1's only live name there is x; a hash no name holds any more
+// shows the names it used to have
+test locationsFallBackToFormerNames =
+  Stdlib.Cli.Dir.withTemp(fun dir ->
+    let m = main()
+    Store.Engine.Tests.run(
+      dir,
+      [ (fun w ->
+           Store.Engine.append(
+             w,
+             [ op("1", m, "t1", Store.Engine.Tests.value(1))
+               op("2", m, "t1", Store.Engine.Tests.bind("x", 1))
+               op("3", m, "t2", Store.Engine.Tests.value(2))
+               op("4", m, "t2", Store.Engine.Tests.bind("x", 2)) ])) ])
+    |> Stdlib.Result.map(fun ix ->
+      let value = LanguageTools.ProgramTypes.ItemKind.Value
+      (
+        names(SCM.View.itemLocations(ix, mainId(), value, h(1))),
+        names(SCM.View.itemLocations(ix, mainId(), value, h(9))))))
+  |> Stdlib.Result.andThen(fun r -> r)
+  |> Stdlib.Test.equal(Ok(([ "x" ], [])))
+
+
+test bindingsNamedAreTheViewsOnly =
+  Stdlib.Cli.Dir.withTemp(fun dir ->
+    layered(dir)
+    |> Stdlib.Result.map(fun ix ->
+      (
+        names(
+          Stdlib.List.map(
+            SCM.View.bindingsNamed(ix, mainId(), [ "x", "z" ]),
+            fun((l, _)) -> l)),
+        names(
+          Stdlib.List.map(
+            SCM.View.bindingsNamed(ix, branchId(), [ "x", "z" ]),
+            fun((l, _)) -> l)))))
+  |> Stdlib.Result.andThen(fun r -> r)
+  |> Stdlib.Test.equal(Ok(([ "x" ], [ "x", "z" ])))
+
+
+test deprecationAndDocsReadTheirOps =
+  Stdlib.Cli.Dir.withTemp(fun dir ->
+    let m = main()
+    let x = Store.Engine.Tests.loc("x")
+    let target = LanguageTools.ProgramTypes.Reference.PackageValue(h(1))
+    Store.Engine.Tests.run(
+      dir,
+      [ (fun w ->
+           Store.Engine.append(
+             w,
+             [ op("1", m, "t1", Store.Engine.Tests.value(1))
+
+               op("2", m, "t1", Store.Engine.Tests.bind("x", 1))
+
+               op(
+                 "3",
+                 m,
+                 "t2",
+                 LanguageTools.ProgramTypes.PackageOp.Deprecate(
+                   x,
+                   target,
+                   LanguageTools.ProgramTypes.DeprecationKind.Harmful,
+                   "no",
+                   None))
+
+               op(
+                 "4",
+                 m,
+                 "t3",
+                 LanguageTools.ProgramTypes.PackageOp.UpdateDoc(
+                   x,
+                   LanguageTools.ProgramTypes.DocPart.WholeItem,
+                   "hello",
+                   None,
+                   None)) ])) ])
+    |> Stdlib.Result.andThen(fun _ -> Store.Engine.openReader(dir))
+    |> Stdlib.Result.map(fun r ->
+      let found =
+        (
+          SCM.View.currentDeprecation(
+            r,
+            mainId(),
+            x,
+            h(1),
+            LanguageTools.ProgramTypes.ItemKind.Value),
+          SCM.View.currentDeprecation(
+            r,
+            mainId(),
+            x,
+            h(2),
+            LanguageTools.ProgramTypes.ItemKind.Value),
+          SCM.View.docsAt(r, mainId(), x))
+
+      Store.Engine.closeReader(r)
+      found))
+  |> Stdlib.Result.andThen(fun r -> r)
+  |> Stdlib.Test.equal(
+    Ok(
+      (
+        Some((LanguageTools.ProgramTypes.DeprecationKind.Harmful, "no")),
+        None,
+        [ (LanguageTools.ProgramTypes.DocPart.WholeItem, "hello") ])))

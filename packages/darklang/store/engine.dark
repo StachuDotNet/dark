@@ -45,6 +45,10 @@ type Index =
     /// item hash: `kind where`
     items: Dict<String, String>
 
+    /// `kind:hash`: every `names` key a row has bound it at, `|`-separated, for the names a hash
+    /// has without a scan
+    targets: Dict<String, String>
+
     /// `branch\topId` of a draft op: the table rows it wrote, `table\tkey` joined by `|`, for
     /// its commit or drop
     opRows: Dict<String, String>
@@ -118,6 +122,7 @@ let emptyIndex(): Index =
       deprecations = Dict {}
       docs = Dict {}
       items = Dict {}
+      targets = Dict {}
       opRows = Dict {}
       branches = Dict {}
       ops = 0
@@ -354,6 +359,16 @@ let addRow(table: Dict<String, String>, key: String, row: String): Dict<String, 
   | None -> Stdlib.Dict.set(table, key, row)
 
 
+let addOnce(table: Dict<String, String>, key: String, entry: String): Dict<String, String> =
+  match Stdlib.Dict.get(table, key) with
+  | Some(entries) ->
+    if Stdlib.List.contains(Stdlib.String.split(entries, "|"), entry) then
+      table
+    else
+      Stdlib.Dict.set(table, key, entries + "|" + entry)
+  | None -> Stdlib.Dict.set(table, key, entry)
+
+
 /// Index after one op line. <param data> is where its record's data starts in the log.
 let applyOp(ix: Index, fields: List<String>, data: Int64): Index =
   match fields with
@@ -371,6 +386,7 @@ let applyOp(ix: Index, fields: List<String>, data: Int64): Index =
       let key = branch + "\t" + loc
       { x with
           names = addRow(x.names, key, row(value, ""))
+          targets = if value == "" then x.targets else addOnce(x.targets, value, key)
           opRows = note(x.opRows, "names\t" + key) }
 
     // `rec:offset:length` is relative to the record's data
@@ -400,8 +416,14 @@ let applyOp(ix: Index, fields: List<String>, data: Int64): Index =
       match Stdlib.String.split(target, ":"), Stdlib.String.split(where, ":") with
       | [k, hash], ["pack", offset, length] ->
         let end = int(offset) + int(length)
+        // the first add of a hash is the item, as the SQLite store keeps it: a later add of the
+        // same content differs only in its words, which docs carry
         { counted with
-            items = Stdlib.Dict.set(ix.items, hash, k + " " + where)
+            items =
+              if Stdlib.Dict.containsKey(ix.items, hash) then
+                ix.items
+              else
+                Stdlib.Dict.set(ix.items, hash, k + " " + where)
             pack = if end > ix.pack then end else ix.pack }
       | _ -> counted
   | _ -> ix
@@ -572,7 +594,7 @@ let saveSnapshot(dir: String, ix: Index): Result<Unit, String> =
       [ Stdlib.display(ix.ops), Stdlib.display(ix.pack), ...tailText(ix.log) ],
       "\t")
 
-  let tables = [ ix.names, ix.deprecations, ix.docs, ix.items, ix.opRows, ix.branches ]
+  let tables = [ ix.names, ix.deprecations, ix.docs, ix.items, ix.targets, ix.opRows, ix.branches ]
   saveSections(
     dir,
     dir + "/index.snap",
@@ -582,7 +604,7 @@ let saveSnapshot(dir: String, ix: Index): Result<Unit, String> =
 /// The saved index, if there is one and it is whole.
 let loadSnapshot(dir: String): Option<Index> =
   match loadSections(dir + "/index.snap") with
-  | [meta, nk, nv, dk, dv, ck, cv, ik, iv, ok, ov, bk, bv] ->
+  | [meta, nk, nv, dk, dv, ck, cv, ik, iv, tk, tv, ok, ov, bk, bv] ->
     match Stdlib.String.split(meta, "\t") with
     | [ops, pack, offset, start, check] ->
       Some(
@@ -591,6 +613,7 @@ let loadSnapshot(dir: String): Option<Index> =
             deprecations = tableOf(dk, dv)
             docs = tableOf(ck, cv)
             items = tableOf(ik, iv)
+            targets = tableOf(tk, tv)
             opRows = tableOf(ok, ov)
             branches = tableOf(bk, bv)
             ops = int(ops)

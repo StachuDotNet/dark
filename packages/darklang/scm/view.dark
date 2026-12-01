@@ -1,0 +1,317 @@
+/// What a branch sees of package names, deprecations and docs, read from the store engine's
+/// index. The reads F#'s `LibDB.ProgramTypes`, `Deprecations` and `Docs` make over SQLite, with
+/// the same answers as `Builtin.pmFind`, `pmBindingsNamed`, `pmLocations`,
+/// `pmGetCurrentDeprecation` and `pmDocsAt`.
+///
+/// A branch's view is its own draft layer, its own committed layer, then each ancestor's
+/// committed layer up to main's, nearest first; the first layer with a row for a key answers.
+module Darklang.SCM.View
+
+type Location = LanguageTools.ProgramTypes.PackageLocation
+
+type ItemKind = LanguageTools.ProgramTypes.ItemKind
+
+type Hash = LanguageTools.ProgramTypes.Hash
+
+type Index = Store.Engine.Index
+
+
+let branchKey(branchId: Uuid): String =
+  Stdlib.display(branchId)
+
+
+/// `owner.module.name` back to a location.
+let locationOf(key: String): Option<Location> =
+  match Stdlib.String.split(key, ".") with
+  | [owner, ...rest] ->
+    match Stdlib.List.reverse(rest) with
+    | [name, ...modules] ->
+      Some(Location { owner = owner, modules = Stdlib.List.reverse(modules), name = name })
+    | [] -> None
+  | [] -> None
+
+
+/// `kind:hash`, as the index keeps a binding's target.
+let targetOf(kind: ItemKind, hash: Hash): String =
+  LanguageTools.ProgramTypes.ItemKind.toString(kind)
+  + ":"
+  + LanguageTools.ProgramTypes.hashToString(hash)
+
+
+/// The layers <param chain>'s first branch sees, nearest first: (rank, branch, draft).
+let layers(chain: List<String>): List<(Int64 * String * String)> =
+  chain
+  |> Stdlib.List.indexedMap(fun(i, b) ->
+    if i == 0 then [ (0, b, "1"), (1, b, "0") ] else [ (2 * i + 1, b, "0") ])
+  |> Stdlib.List.flatten
+
+
+/// The row <param chain>'s view answers with at <param key> of <param table>, and its layer's
+/// rank.
+let pick(
+  table: Dict<String, String>,
+  chain: List<String>,
+  key: String,
+  byValue: Bool)
+  : Option<(Int64 * List<String>)> =
+  layers(chain)
+  |> Stdlib.List.fold(None, fun(found, (rank, b, draft)) ->
+    match found with
+    | Some(_) -> found
+    | None ->
+      Stdlib.Dict.get(table, b + "\t" + key)
+      |> Stdlib.Option.andThen(fun rows -> Store.Engine.best(rows, draft, byValue))
+      |> Stdlib.Option.map(fun row -> (rank, row)))
+
+
+let value(row: List<String>): String =
+  match row with
+  | [_, _, v, _, _, _] -> v
+  | _ -> ""
+
+
+let seq(row: List<String>): Int64 =
+  match row with
+  | [_, _, _, s, _, _] -> Store.Engine.int(s)
+  | _ -> 0
+
+
+/// location -> hash for an item of <param kind> on <param branchId>: `pmFind`. A name bound to
+/// another kind holds no <param kind>, whatever an ancestor says.
+let find(ix: Index, branchId: Uuid, kind: ItemKind, location: Location): Option<Hash> =
+  let chain = Store.Engine.chain(ix, branchKey(branchId))
+  let wanted = LanguageTools.ProgramTypes.ItemKind.toString(kind)
+  match pick(ix.names, chain, Store.Engine.locationKey(location), true) with
+  | Some((_, row)) ->
+    match Stdlib.String.split(value(row), ":") with
+    | [k, h] when k == wanted -> Some(LanguageTools.ProgramTypes.Hash.Hash(h))
+    | _ -> None
+  | None -> None
+
+
+/// Every binding <param branchId> sees whose name is one of <param names>, and the kind it
+/// holds: `pmBindingsNamed`. Ordered by owner, modules, then name.
+let bindingsNamed(ix: Index, branchId: Uuid, names: List<String>): List<(Location * ItemKind)> =
+  let chain = Store.Engine.chain(ix, branchKey(branchId))
+  let wanted = Stdlib.List.fold(names, Dict {}, fun(d, n) -> Stdlib.Dict.set(d, n, true))
+  Stdlib.Dict.keys(ix.names)
+  |> Stdlib.List.filterMap(fun k ->
+    match Stdlib.String.split(k, "\t") with
+    | [b, loc] when Stdlib.List.contains(chain, b) ->
+      match Stdlib.String.split(loc, ".") |> Stdlib.List.last with
+      | Some(name) when Stdlib.Dict.containsKey(wanted, name) -> Some(loc)
+      | _ -> None
+    | _ -> None)
+  |> Stdlib.List.unique
+  |> Stdlib.List.filterMap(fun loc ->
+    match pick(ix.names, chain, loc, true) with
+    | Some((_, row)) ->
+      match Stdlib.String.split(value(row), ":") with
+      | [k, _] ->
+        match locationOf(loc), LanguageTools.ProgramTypes.ItemKind.fromString(k) with
+        | Some(l), Some(kind) -> Some((l, kind))
+        | _ -> None
+      | _ -> None
+    | None -> None)
+  |> Stdlib.List.sortBy(fun((l, _)) -> (l.owner, Stdlib.String.join(l.modules, "."), l.name))
+
+
+/// The names a row has ever bound <param target> at.
+let boundAt(ix: Index, target: String): List<String> =
+  match Stdlib.Dict.get(ix.targets, target) with
+  | None -> []
+  | Some(keys) ->
+    Stdlib.String.split(keys, "|")
+    |> Stdlib.List.filterMap(fun k ->
+      match Stdlib.String.split(k, "\t") with
+      | [_, loc] -> Some(loc)
+      | _ -> None)
+    |> Stdlib.List.unique
+
+
+/// Each list's first occurrence of a value, in order.
+let distinct(xs: List<String>): List<String> =
+  Stdlib.List.uniqueBy(xs, fun x -> x)
+
+
+/// The names <param target> holds in <param branch>'s view: the nearest layer's first, newest
+/// binding first.
+let namesHolding(ix: Index, branch: String, target: String): List<String> =
+  let chain = Store.Engine.chain(ix, branch)
+  boundAt(ix, target)
+  |> Stdlib.List.filterMap(fun loc ->
+    match pick(ix.names, chain, loc, true) with
+    | Some((rank, row)) when value(row) == target -> Some((rank, 0 - seq(row), loc))
+    | _ -> None)
+  |> Stdlib.List.sortBy(fun((rank, newest, _)) -> (rank, newest))
+  |> Stdlib.List.map(fun((_, _, loc)) -> loc)
+
+
+/// Every name <param target> has ever had in <param branch>'s view, live ones first: what an
+/// old version whose name moved on is shown as.
+let namesEverHolding(ix: Index, branch: String, target: String): List<String> =
+  let chain = Store.Engine.chain(ix, branch)
+  boundAt(ix, target)
+  |> Stdlib.List.map(fun loc ->
+    layers(chain)
+    |> Stdlib.List.map(fun((rank, b, draft)) ->
+      match Stdlib.Dict.get(ix.names, b + "\t" + loc) with
+      | None -> []
+      | Some(rows) ->
+        let live =
+          Store.Engine.best(rows, draft, true)
+          |> Stdlib.Option.map(seq)
+          |> Stdlib.Option.withDefault(-1)
+
+        Stdlib.String.split(rows, "|")
+        |> Stdlib.List.filterMap(fun r ->
+          let fs = Stdlib.String.split(r, " ")
+          match fs with
+          | [d, _, v, s, _, _] when d == draft && v == target ->
+            let n = Store.Engine.int(s)
+            Some((if n == live then 0 else 1, rank, 0 - n, loc))
+          | _ -> None))
+    |> Stdlib.List.flatten)
+  |> Stdlib.List.flatten
+  |> Stdlib.List.sortBy(fun((notLive, rank, newest, _)) -> (notLive, rank, newest))
+  |> Stdlib.List.map(fun((_, _, _, loc)) -> loc)
+  |> distinct
+
+
+/// Every name a hash of <param kind> is bound to on <param branchId>: `pmLocations`. Main's
+/// names first, then the ones the branch adds; with none, the names it used to have.
+let itemLocations(ix: Index, branchId: Uuid, kind: ItemKind, hash: Hash): List<Location> =
+  let target = targetOf(kind, hash)
+  let branch = branchKey(branchId)
+  let first = namesHolding(ix, Store.Engine.mainBranch, target)
+  let more =
+    if branch == Store.Engine.mainBranch then
+      []
+    else
+      namesHolding(ix, branch, target)
+      |> Stdlib.List.filter(fun l -> Stdlib.Bool.not(Stdlib.List.contains(first, l)))
+
+  let named = Stdlib.List.concat(first, more)
+  (if Stdlib.List.isEmpty(named) then
+     namesEverHolding(ix, branch, target)
+   else
+     named)
+  |> Stdlib.List.filterMap(locationOf)
+
+
+/// The op a blob address holds.
+let opAt(r: Store.Engine.Reader, where: String): Option<LanguageTools.ProgramTypes.PackageOp> =
+  Store.Engine.blobAt(r, where)
+  |> Stdlib.Result.toOption
+  |> Stdlib.Option.andThen(LanguageTools.BinarySerialization.opOfBlob)
+
+
+/// The deprecation standing on <param hash> of <param kind> at <param location> as
+/// <param branchId> sees it: `pmGetCurrentDeprecation`.
+let currentDeprecation(
+  r: Store.Engine.Reader,
+  branchId: Uuid,
+  location: Location,
+  hash: Hash,
+  kind: ItemKind)
+  : Option<(LanguageTools.ProgramTypes.DeprecationKind * String)> =
+  let chain = Store.Engine.chain(r.index, branchKey(branchId))
+  let key = Store.Engine.locationKey(location) + "\t" + targetOf(kind, hash)
+  match pick(r.index.deprecations, chain, key, false) with
+  | Some((_, [_, _, "deprecated", _, _, where])) ->
+    match opAt(r, where) with
+    | Some(Deprecate(_, _, deprecation, message, _)) -> Some((deprecation, message))
+    | _ -> None
+  | _ -> None
+
+
+/// Every doc <param location> has of its own on <param branchId>, by part: `pmDocsAt`.
+let docsAt(
+  r: Store.Engine.Reader,
+  branchId: Uuid,
+  location: Location)
+  : List<(LanguageTools.ProgramTypes.DocPart * String)> =
+  let chain = Store.Engine.chain(r.index, branchKey(branchId))
+  let loc = Store.Engine.locationKey(location)
+  Stdlib.Dict.keys(r.index.docs)
+  |> Stdlib.List.filterMap(fun k ->
+    match Stdlib.String.split(k, "\t") with
+    | [b, l, part] when l == loc && Stdlib.List.contains(chain, b) -> Some(part)
+    | _ -> None)
+  |> Stdlib.List.unique
+  |> Stdlib.List.filterMap(fun part ->
+    match pick(r.index.docs, chain, loc + "\t" + part, false) with
+    | Some((_, [_, _, _, _, _, where])) ->
+      match opAt(r, where) with
+      | Some(UpdateDoc(_, docPart, text, _, _)) -> Some((docPart, text))
+      | _ -> None
+    | _ -> None)
+
+
+/// The op that added item <param hash> of <param kind>, if the store holds one.
+let addedBy(
+  r: Store.Engine.Reader,
+  kind: ItemKind,
+  hash: Hash)
+  : Option<LanguageTools.ProgramTypes.PackageOp> =
+  let h = LanguageTools.ProgramTypes.hashToString(hash)
+  let prefix = LanguageTools.ProgramTypes.ItemKind.toString(kind) + " "
+  match Stdlib.Dict.get(r.index.items, h) with
+  | Some(entry) when Stdlib.String.startsWith(entry, prefix) ->
+    Store.Engine.item(r, h)
+    |> Stdlib.Result.toOption
+    |> Stdlib.Option.andThen(fun found -> found)
+  | _ -> None
+
+
+// Items by hash, as `pmGet` reads them: content is shared, so no branch is asked.
+
+let getType(
+  r: Store.Engine.Reader,
+  hash: Hash)
+  : Option<LanguageTools.ProgramTypes.PackageType.PackageType> =
+  match addedBy(r, ItemKind.Type, hash) with
+  | Some(AddType(t)) -> Some(t)
+  | _ -> None
+
+
+let getValue(
+  r: Store.Engine.Reader,
+  hash: Hash)
+  : Option<LanguageTools.ProgramTypes.PackageValue.PackageValue> =
+  match addedBy(r, ItemKind.Value, hash) with
+  | Some(AddValue(v)) -> Some(v)
+  | _ -> None
+
+
+let getFn(
+  r: Store.Engine.Reader,
+  hash: Hash)
+  : Option<LanguageTools.ProgramTypes.PackageFn.PackageFn> =
+  match addedBy(r, ItemKind.Fn, hash) with
+  | Some(AddFn(f)) -> Some(f)
+  | _ -> None
+
+
+let getTrait(r: Store.Engine.Reader, hash: Hash): Option<LanguageTools.ProgramTypes.Trait.Trait> =
+  match addedBy(r, ItemKind.Trait, hash) with
+  | Some(AddTrait(t)) -> Some(t)
+  | _ -> None
+
+
+let getTraitImpl(
+  r: Store.Engine.Reader,
+  hash: Hash)
+  : Option<LanguageTools.ProgramTypes.TraitImpl.TraitImpl> =
+  match addedBy(r, ItemKind.TraitImpl, hash) with
+  | Some(AddTraitImpl(i)) -> Some(i)
+  | _ -> None
+
+
+let getTest(
+  r: Store.Engine.Reader,
+  hash: Hash)
+  : Option<LanguageTools.ProgramTypes.PackageTest.PackageTest> =
+  match addedBy(r, ItemKind.Test, hash) with
+  | Some(AddTest(t)) -> Some(t)
+  | _ -> None

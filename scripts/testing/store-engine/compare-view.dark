@@ -1,0 +1,169 @@
+// compare.dark <engine dir> <branch id>: SCM.View's answers over the engine (imported from this
+// store with store-engine/import.dark) against the F# builtins over this store, for every name
+// and item the engine holds. Prints a line per read: how many asked, how many differ, the time
+// each side took, and the first few differences.
+type Location = Darklang.LanguageTools.ProgramTypes.PackageLocation
+type ItemKind = Darklang.LanguageTools.ProgramTypes.ItemKind
+
+let now(): Int64 = Stdlib.DateTime.__monotonicMilliseconds()
+
+/// Ask both sides every question in <param qs>; print what differs.
+let check(label: String, qs: List<'q>, fsharp: 'q -> 'a, dark: 'q -> 'a): Unit =
+  let t0 = now()
+  let expected = Stdlib.List.map(qs, fsharp)
+  let t1 = now()
+  let got = Stdlib.List.map(qs, dark)
+  let t2 = now()
+  let diffs =
+    Stdlib.List.zipShortest(qs, Stdlib.List.zipShortest(expected, got))
+    |> Stdlib.List.filter(fun ((_, (e, g))) -> e != g)
+  Stdlib.printLine(
+    $"{label}: {Stdlib.List.length(qs)} asked, {Stdlib.List.length(diffs)} differ; F# {t1 - t0} ms, Dark {t2 - t1} ms")
+  diffs
+  |> Stdlib.List.take(5)
+  |> Stdlib.List.iter(fun ((q, (e, g))) ->
+    Stdlib.printLine($"  {Stdlib.inspect(q)}\n    F#   {Stdlib.inspect(e)}\n    Dark {Stdlib.inspect(g)}"))
+
+let kinds =
+  [ ItemKind.Fn, ItemKind.Type, ItemKind.Value, ItemKind.Trait, ItemKind.TraitImpl, ItemKind.Test ]
+
+let otherKind(k: ItemKind): ItemKind =
+  match k with
+  | Fn -> ItemKind.Value
+  | _ -> ItemKind.Fn
+
+match args with
+| [ dir, branchText ] ->
+  match Stdlib.Uuid.parse(branchText), Darklang.Store.Engine.openReader(dir) with
+  | Ok(branchId), Ok(opened) ->
+    let r = opened |> Darklang.Store.Engine.withPack |> Stdlib.Result.withDefault(opened)
+    let ix = r.index
+    let chain = Darklang.Store.Engine.chain(ix, branchText)
+    // every name any layer of the view has a row at, bound now or not
+    let locs =
+      Stdlib.Dict.keys(ix.names)
+      |> Stdlib.List.filterMap(fun k ->
+        match Stdlib.String.split(k, "\t") with
+        | [ b, loc ] when Stdlib.List.contains(chain, b) -> Some(loc)
+        | _ -> None)
+      |> Stdlib.List.unique
+      |> Stdlib.List.filterMap(Darklang.SCM.View.locationOf)
+    let bound = Darklang.Store.Engine.names(ix, branchText)
+    let finds =
+      locs
+      |> Stdlib.List.map(fun l ->
+        let kind =
+          Stdlib.Dict.get(bound, Darklang.Store.Engine.locationKey(l))
+          |> Stdlib.Option.andThen(fun v ->
+            Stdlib.String.split(v, ":") |> Stdlib.List.head |> Stdlib.Option.andThen(Darklang.LanguageTools.ProgramTypes.ItemKind.fromString))
+          |> Stdlib.Option.withDefault(ItemKind.Fn)
+        [ (kind, l), (otherKind(kind), l) ])
+      |> Stdlib.List.flatten
+    check("find", finds,
+      fun ((k, l)) -> Darklang.LanguageTools.PackageManager.findItem(branchId, k, l),
+      fun ((k, l)) -> Darklang.SCM.View.find(ix, branchId, k, l))
+
+    // every item, named or not, and every target a name holds
+    let targets =
+      Stdlib.List.concat(
+        Stdlib.Dict.toList(ix.items)
+        |> Stdlib.List.map(fun ((h, entry)) ->
+          (Stdlib.String.split(entry, " ") |> Stdlib.List.head |> Stdlib.Option.withDefault("")) + ":" + h),
+        Stdlib.Dict.values(bound))
+      |> Stdlib.List.unique
+      |> Stdlib.List.filterMap(fun t ->
+        match Stdlib.String.split(t, ":") with
+        | [ k, h ] ->
+          Darklang.LanguageTools.ProgramTypes.ItemKind.fromString(k)
+          |> Stdlib.Option.map(fun kind -> (kind, Darklang.LanguageTools.ProgramTypes.Hash.Hash(h)))
+        | _ -> None)
+    check("locations", targets,
+      fun ((k, h)) -> Darklang.LanguageTools.PackageManager.itemLocations(branchId, k, h),
+      fun ((k, h)) -> Darklang.SCM.View.itemLocations(ix, branchId, k, h))
+
+    // short names in batches, as search and the parser ask
+    let shortNames = locs |> Stdlib.List.map(fun l -> l.name) |> Stdlib.List.unique
+    let batches =
+      [ [ "map", "find", "a", "b", "c", "d", "e", "nosuchname" ]
+        Stdlib.List.take(shortNames, 300)
+        Stdlib.List.take(Stdlib.List.drop(shortNames, 300), 300)
+        Stdlib.List.drop(shortNames, 600) ]
+    check("bindingsNamed", batches,
+      fun names -> Darklang.LanguageTools.PackageManager.bindingsNamed(branchId, names),
+      fun names -> Darklang.SCM.View.bindingsNamed(ix, branchId, names))
+
+    // every deprecation row in the view, and every name with what it holds
+    let deprecations =
+      Stdlib.List.concat(
+        Stdlib.Dict.keys(ix.deprecations)
+        |> Stdlib.List.filterMap(fun k ->
+          match Stdlib.String.split(k, "\t") with
+          | [ b, loc, t ] when Stdlib.List.contains(chain, b) ->
+            match Darklang.SCM.View.locationOf(loc), Stdlib.String.split(t, ":") with
+            | Some(l), [ k, h ] ->
+              Darklang.LanguageTools.ProgramTypes.ItemKind.fromString(k)
+              |> Stdlib.Option.map(fun kind -> (l, Darklang.LanguageTools.ProgramTypes.Hash.Hash(h), kind))
+            | _ -> None
+          | _ -> None),
+        Stdlib.Dict.toList(bound)
+        |> Stdlib.List.take(2000)
+        |> Stdlib.List.filterMap(fun ((loc, t)) ->
+          match Darklang.SCM.View.locationOf(loc), Stdlib.String.split(t, ":") with
+          | Some(l), [ k, h ] ->
+            Darklang.LanguageTools.ProgramTypes.ItemKind.fromString(k)
+            |> Stdlib.Option.map(fun kind -> (l, Darklang.LanguageTools.ProgramTypes.Hash.Hash(h), kind))
+          | _ -> None))
+      |> Stdlib.List.unique
+    check("currentDeprecation", deprecations,
+      fun ((l, h, k)) -> Darklang.LanguageTools.PackageManager.currentDeprecation(branchId, l, h, k),
+      fun ((l, h, k)) -> Darklang.SCM.View.currentDeprecation(r, branchId, l, h, k))
+
+    // every name with a doc row in the view, and a sample of the rest
+    let docLocs =
+      Stdlib.List.concat(
+        Stdlib.Dict.keys(ix.docs)
+        |> Stdlib.List.filterMap(fun k ->
+          match Stdlib.String.split(k, "\t") with
+          | [ b, loc, _ ] when Stdlib.List.contains(chain, b) -> Darklang.SCM.View.locationOf(loc)
+          | _ -> None),
+        Stdlib.List.take(locs, 500))
+      |> Stdlib.List.unique
+    check("docsAt", docLocs,
+      fun l -> Darklang.SCM.Docs.at(branchId, l),
+      fun l -> Darklang.SCM.View.docsAt(r, branchId, l))
+    // items are content, the same from every branch: asked once, on main
+    if branchText == Darklang.Store.Engine.mainBranch then
+      let items =
+        Stdlib.Dict.toList(ix.items)
+        |> Stdlib.List.map(fun ((h, entry)) ->
+          (Stdlib.String.split(entry, " ") |> Stdlib.List.head |> Stdlib.Option.withDefault(""),
+           Darklang.LanguageTools.ProgramTypes.Hash.Hash(h)))
+      let ofKind = fun k -> items |> Stdlib.List.filterMap(fun ((kind, h)) -> if kind == k then Some(h) else None)
+      check("get type", ofKind("type"),
+        fun h -> Darklang.LanguageTools.PackageManager.Type.get(h),
+        fun h -> Darklang.SCM.View.getType(r, h))
+      check("get value", ofKind("value"),
+        fun h -> Darklang.LanguageTools.PackageManager.Value.get(h),
+        fun h -> Darklang.SCM.View.getValue(r, h))
+      check("get fn", ofKind("fn"),
+        fun h -> Darklang.LanguageTools.PackageManager.Function.get(h),
+        fun h -> Darklang.SCM.View.getFn(r, h))
+      check("get trait", ofKind("trait"),
+        fun h -> Darklang.LanguageTools.PackageManager.Trait.get(h),
+        fun h -> Darklang.SCM.View.getTrait(r, h))
+      check("get impl", ofKind("impl"),
+        fun h -> Darklang.LanguageTools.PackageManager.TraitImpl.get(h),
+        fun h -> Darklang.SCM.View.getTraitImpl(r, h))
+      check("get test", ofKind("test"),
+        fun h -> Darklang.LanguageTools.PackageManager.Test.get(h),
+        fun h -> Darklang.SCM.View.getTest(r, h))
+      // a fn's hash asked for as a value
+      check("get wrong kind", Stdlib.List.take(ofKind("fn"), 200),
+        fun h -> Darklang.LanguageTools.PackageManager.Value.get(h),
+        fun h -> Darklang.SCM.View.getValue(r, h))
+    else
+      ()
+    Darklang.Store.Engine.closeReader(r)
+  | _, Error(e) -> Stdlib.printLine("open: " + e)
+  | Error(_), _ -> Stdlib.printLine("not a branch id: " + branchText)
+| _ -> Stdlib.printLine("usage: compare.dark <engine dir> <branch id>")
