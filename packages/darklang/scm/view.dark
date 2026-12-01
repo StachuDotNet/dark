@@ -315,3 +315,92 @@ let getTest(
   match addedBy(r, ItemKind.Test, hash) with
   | Some(AddTest(t)) -> Some(t)
   | _ -> None
+
+
+/// The fn at <param hash> with its body left out: `pmGetFnSignature`.
+let getFnSignature(
+  r: Store.Engine.Reader,
+  hash: Hash)
+  : Option<LanguageTools.ProgramTypes.PackageFn.PackageFn> =
+  getFn(r, hash)
+  |> Stdlib.Option.map(fun f -> { f with body = LanguageTools.ProgramTypes.Expr.EUnit(0) })
+
+
+/// A name <param branchId> sees deprecated: (location, `kind:hash`, where the op is).
+let deprecatedNames(ix: Index, branchId: Uuid): List<(String * String * String)> =
+  let chain = Store.Engine.chain(ix, branchKey(branchId))
+  Stdlib.Dict.keys(ix.deprecations)
+  |> Stdlib.List.filterMap(fun k ->
+    match Stdlib.String.split(k, "\t") with
+    | [b, loc, target] when Stdlib.List.contains(chain, b) -> Some((loc, target))
+    | _ -> None)
+  |> Stdlib.List.unique
+  |> Stdlib.List.filterMap(fun((loc, target)) ->
+    match pick(ix.deprecations, chain, loc + "\t" + target, false) with
+    | Some((_, [_, _, "deprecated", _, _, where])) -> Some((loc, target, where))
+    | _ -> None)
+
+
+/// (deprecated content, the part of it no live fn calls, deprecated names as
+/// `Owner.Modules.name#hash`) as <param branchId> sees them: `pmGetDeprecationSets`. A name's
+/// deprecation leaves its content deprecated only when no other name holds that content, unless
+/// it says the content is harmful.
+let deprecationSets(
+  r: Store.Engine.Reader,
+  deps: Store.Engine.Deps,
+  branchId: Uuid)
+  : (List<Hash> * List<Hash> * List<String>) =
+  let ix = r.index
+  let branch = branchKey(branchId)
+  let atNames = deprecatedNames(ix, branchId)
+  let hashOf = fun target ->
+    Stdlib.String.split(target, ":")
+    |> Stdlib.List.last
+    |> Stdlib.Option.withDefault("")
+
+  let harmful = fun where ->
+    match opAt(r, where) with
+    | Some(Deprecate(_, _, Harmful, _, _)) -> true
+    | _ -> false
+
+  let content =
+    atNames
+    |> Stdlib.List.filterMap(fun((loc, target, where)) ->
+      let heldElsewhere =
+        namesHolding(ix, branch, target)
+        |> Stdlib.List.any(fun other ->
+          Stdlib.Bool.not(Stdlib.List.any(atNames, fun((l, t, _)) -> l == other && t == target)))
+
+      if harmful(where) || Stdlib.Bool.not(heldElsewhere) then
+        Some(hashOf(target))
+      else
+        None)
+    |> Stdlib.List.unique
+
+  let deprecated = Stdlib.List.fold(content, Dict {}, fun(d, h) -> Stdlib.Dict.set(d, h, true))
+  let called =
+    Stdlib.Dict.keys(deps.table)
+    |> Stdlib.List.fold(Dict {}, fun(acc, caller) ->
+      if Stdlib.Dict.containsKey(deprecated, caller) then
+        acc
+      else
+        Store.Engine.dependencies(deps, caller)
+        |> Stdlib.List.fold(acc, fun(a, (h, _, _)) ->
+          if Stdlib.Dict.containsKey(deprecated, h) then
+            Stdlib.Dict.set(a, h, true)
+          else
+            a))
+
+  let names =
+    atNames
+    |> Stdlib.List.map(fun((loc, target, _)) -> loc + "#" + hashOf(target))
+    |> Stdlib.List.unique
+    |> Stdlib.List.sort
+
+  let all = Stdlib.List.sort(content)
+  (
+    Stdlib.List.map(all, fun h -> LanguageTools.ProgramTypes.Hash.Hash(h)),
+    all
+    |> Stdlib.List.filter(fun h -> Stdlib.Bool.not(Stdlib.Dict.containsKey(called, h)))
+    |> Stdlib.List.map(fun h -> LanguageTools.ProgramTypes.Hash.Hash(h)),
+    names)

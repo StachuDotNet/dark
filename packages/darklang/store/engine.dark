@@ -49,6 +49,10 @@ type Index =
     /// has without a scan
     targets: Dict<String, String>
 
+    /// item hash: its doc comment, as the item's first add says it, newlines and tabs as `\r`;
+    /// only the items that have one. What search matches against.
+    descriptions: Dict<String, String>
+
     /// `branch\topId` of a draft op: the table rows it wrote, `table\tkey` joined by `|`, for
     /// its commit or drop
     opRows: Dict<String, String>
@@ -123,6 +127,7 @@ let emptyIndex(): Index =
       docs = Dict {}
       items = Dict {}
       targets = Dict {}
+      descriptions = Dict {}
       opRows = Dict {}
       branches = Dict {}
       ops = 0
@@ -348,7 +353,30 @@ let itemFields(
         " "))
     |> Stdlib.String.join("|")
 
-  ("add-" + kind, "", "", kind + ":" + LanguageTools.ProgramTypes.hashToString(hash), "", deps)
+  (
+    "add-" + kind,
+    "",
+    "",
+    kind + ":" + LanguageTools.ProgramTypes.hashToString(hash),
+    descriptionOf(op),
+    deps)
+
+
+/// The doc comment of the item <param op> adds, on one line.
+let descriptionOf(op: LanguageTools.ProgramTypes.PackageOp): String =
+  let text =
+    match op with
+    | AddType(t) -> t.description
+    | AddValue(v) -> v.description
+    | AddFn(f) -> f.description
+    | AddTrait(t) -> t.description
+    | AddTraitImpl(i) -> i.description
+    | AddTest(t) -> t.description
+    | _ -> ""
+
+  text
+  |> Stdlib.String.replaceAll("\n", "\r")
+  |> Stdlib.String.replaceAll("\t", "\r")
 
 
 // -- fold ---------------------------------------------------------
@@ -424,6 +452,11 @@ let applyOp(ix: Index, fields: List<String>, data: Int64): Index =
                 ix.items
               else
                 Stdlib.Dict.set(ix.items, hash, k + " " + where)
+            descriptions =
+              if extra == "" || Stdlib.Dict.containsKey(ix.items, hash) then
+                ix.descriptions
+              else
+                Stdlib.Dict.set(ix.descriptions, hash, extra)
             pack = if end > ix.pack then end else ix.pack }
       | _ -> counted
   | _ -> ix
@@ -594,7 +627,16 @@ let saveSnapshot(dir: String, ix: Index): Result<Unit, String> =
       [ Stdlib.display(ix.ops), Stdlib.display(ix.pack), ...tailText(ix.log) ],
       "\t")
 
-  let tables = [ ix.names, ix.deprecations, ix.docs, ix.items, ix.targets, ix.opRows, ix.branches ]
+  let tables =
+    [ ix.names
+      ix.deprecations
+      ix.docs
+      ix.items
+      ix.targets
+      ix.descriptions
+      ix.opRows
+      ix.branches ]
+
   saveSections(
     dir,
     dir + "/index.snap",
@@ -604,7 +646,7 @@ let saveSnapshot(dir: String, ix: Index): Result<Unit, String> =
 /// The saved index, if there is one and it is whole.
 let loadSnapshot(dir: String): Option<Index> =
   match loadSections(dir + "/index.snap") with
-  | [meta, nk, nv, dk, dv, ck, cv, ik, iv, tk, tv, ok, ov, bk, bv] ->
+  | [meta, nk, nv, dk, dv, ck, cv, ik, iv, tk, tv, ek, ev, ok, ov, bk, bv] ->
     match Stdlib.String.split(meta, "\t") with
     | [ops, pack, offset, start, check] ->
       Some(
@@ -614,6 +656,7 @@ let loadSnapshot(dir: String): Option<Index> =
             docs = tableOf(ck, cv)
             items = tableOf(ik, iv)
             targets = tableOf(tk, tv)
+            descriptions = tableOf(ek, ev)
             opRows = tableOf(ok, ov)
             branches = tableOf(bk, bv)
             ops = int(ops)

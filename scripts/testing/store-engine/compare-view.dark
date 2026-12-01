@@ -131,6 +131,56 @@ match args with
     check("docsAt", docLocs,
       fun l -> Darklang.SCM.Docs.at(branchId, l),
       fun l -> Darklang.SCM.View.docsAt(r, branchId, l))
+    let deps = Darklang.Store.Engine.deps(r) |> Stdlib.Result.withDefault(Darklang.Store.Engine.emptyDeps())
+    check("deprecationSets", [ branchId ],
+      fun b -> Builtin.pmGetDeprecationSets(b),
+      fun b -> Darklang.SCM.View.deprecationSets(r, deps, b))
+
+    let q = fun (m, text, all, kinds, exact) ->
+      Darklang.LanguageTools.ProgramTypes.Search.SearchQuery
+        { currentModule = m
+          text = text
+          searchDepth =
+            if all then Darklang.LanguageTools.ProgramTypes.Search.SearchDepth.AllDescendants
+            else Darklang.LanguageTools.ProgramTypes.Search.SearchDepth.OnlyDirectDescendants
+          entityTypes = kinds
+          exactMatch = exact }
+    let fnKind = Darklang.LanguageTools.ProgramTypes.Search.EntityType.Fn
+    let typeKind = Darklang.LanguageTools.ProgramTypes.Search.EntityType.Type
+    let moduleKind = Darklang.LanguageTools.ProgramTypes.Search.EntityType.Module
+    let implKind = Darklang.LanguageTools.ProgramTypes.Search.EntityType.TraitImpl
+    let queries =
+      [ q([], "", false, [], false)
+        q([ "Darklang" ], "", false, [], false)
+        q([ "Darklang", "Stdlib", "List" ], "", false, [], false)
+        q([ "Darklang", "Stdlib", "Int64" ], "", false, [], false)
+        q([ "Stdlib", "List" ], "", false, [], false)
+        q([ "Scen", "M" ], "", false, [], false)
+        q([ "Scen" ], "", true, [], false)
+        q([], "map", true, [], false)
+        q([], "List.map", true, [], false)
+        q([], "split lines", true, [], false)
+        q([], "toString", true, [], false)
+        q([], "csv", true, [], false)
+        q([], "Scen.M", true, [], false)
+        q([ "Darklang", "Stdlib" ], "parse", true, [ fnKind ], false)
+        q([ "Darklang" ], "json", true, [ fnKind, typeKind ], false)
+        q([], "map", true, [], true)
+        q([], "List.map", true, [ fnKind ], true)
+        q([ "Darklang", "Stdlib" ], "List", false, [ moduleKind ], true)
+        q([ "Darklang", "Stdlib", "Option" ], "", false, [], true)
+        q([ "Darklang" ], "", false, [], true)
+        q([ "Darklang", "Stdlib" ], "", true, [ implKind ], false)
+        q([], "std", false, [ moduleKind ], false)
+        q([ "Darklang", "Stdlib" ], "str", false, [ moduleKind ], false) ]
+    check("searchNamesAndHashes", queries,
+      fun query -> Darklang.LanguageTools.PackageManager.Search.searchNamesAndHashes(branchId, query),
+      fun query -> Darklang.SCM.Search.searchNamesAndHashes(ix, branchId, query))
+    check("implPathsBelow",
+      [ [ "Darklang", "Stdlib" ], [ "Darklang", "Json" ], [ "Darklang" ], [ "Scen" ] ],
+      fun path -> Builtin.pmImplPathsBelow(branchId, path),
+      fun path -> Darklang.SCM.Search.implPathsBelow(ix, branchId, path))
+
     // items are content, the same from every branch: asked once, on main
     if branchText == Darklang.Store.Engine.mainBranch then
       let items =
@@ -157,6 +207,9 @@ match args with
       check("get test", ofKind("test"),
         fun h -> Darklang.LanguageTools.PackageManager.Test.get(h),
         fun h -> Darklang.SCM.View.getTest(r, h))
+      check("get fn signature", Stdlib.List.take(ofKind("fn"), 1000),
+        fun h -> Darklang.LanguageTools.PackageManager.Function.getSignature(h),
+        fun h -> Darklang.SCM.View.getFnSignature(r, h))
       // a fn's hash asked for as a value
       check("get wrong kind", Stdlib.List.take(ofKind("fn"), 200),
         fun h -> Darklang.LanguageTools.PackageManager.Value.get(h),

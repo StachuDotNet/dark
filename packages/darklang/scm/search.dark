@@ -1,0 +1,308 @@
+/// Package search over the store engine's index: what F#'s `LibDB.ProgramTypes` search reads from
+/// SQLite for `pmSearchNamesAndHashes` and `pmImplPathsBelow`, with the same answers.
+///
+/// SQL's `LIKE` ignores case (ASCII); here that is a lowercased `contains`.
+module Darklang.SCM.Search
+
+type Query = LanguageTools.ProgramTypes.Search.SearchQuery
+
+type EntityType = LanguageTools.ProgramTypes.Search.EntityType
+
+type Hash = LanguageTools.ProgramTypes.Hash
+
+
+/// One bound name the view sees, with its module path as the store keeps it (`modules`, `""`
+/// for an item directly under its owner).
+type Row =
+  { owner: String
+    modules: String
+    name: String
+    kind: String
+    hash: String }
+
+
+let rowOf(location: String, target: String): Option<Row> =
+  match Stdlib.String.split(location, "."), Stdlib.String.split(target, ":") with
+  | [owner, ...rest], [kind, hash] ->
+    match Stdlib.List.reverse(rest) with
+    | [name, ...modules] ->
+      Some(
+        Row
+          { owner = owner
+            modules = Stdlib.String.join(Stdlib.List.reverse(modules), ".")
+            name = name
+            kind = kind
+            hash = hash })
+    | [] -> None
+  | _ -> None
+
+
+/// Every bound name <param branchId>'s view sees.
+let visibleRows(ix: Store.Engine.Index, branchId: Uuid): List<Row> =
+  Store.Engine.names(ix, View.branchKey(branchId))
+  |> Stdlib.Dict.toList
+  |> Stdlib.List.filterMap(fun((location, target)) -> rowOf(location, target))
+
+
+let modulePath(row: Row): String =
+  if row.modules == "" then row.owner else row.owner + "." + row.modules
+
+
+let qualified(row: Row): String =
+  modulePath(row) + "." + row.name
+
+
+let lower(s: String): String =
+  Stdlib.String.toLowercase(s)
+
+
+/// `hay LIKE '%needle%'`
+let likeContains(hay: String, needle: String): Bool =
+  Stdlib.String.contains(lower(hay), lower(needle))
+
+
+/// `hay LIKE 'prefix%'`
+let likePrefix(hay: String, prefix: String): Bool =
+  Stdlib.String.startsWith(lower(hay), lower(prefix))
+
+
+/// The kinds a search returns, in the order results come back.
+val kinds =
+  [ ("type", EntityType.Type)
+    ("value", EntityType.Value)
+    ("trait", EntityType.Trait)
+    ("impl", EntityType.TraitImpl)
+    ("fn", EntityType.Fn)
+    ("test", EntityType.Test) ]
+
+
+/// The kinds <param query> asks for, each with its place in `kinds`.
+let requested(query: Query): List<(Int64 * String)> =
+  kinds
+  |> Stdlib.List.indexedMap(fun(i, (kind, entity)) -> (i, kind, entity))
+  |> Stdlib.List.filterMap(fun((i, kind, entity)) ->
+    if
+      Stdlib.List.isEmpty(query.entityTypes) || Stdlib.List.contains(query.entityTypes, entity)
+    then
+      Some((i, kind))
+    else
+      None)
+
+
+/// The lowercase words of a query: split at spaces and punctuation, and between a lowercase
+/// letter or digit and the capital after it.
+let tokens(text: String): List<String> =
+  let separators = [ " ", "\t", ".", "-", "_", "/", ",", ":" ]
+  let lowOrDigit = fun c -> c >= "a" && c <= "z" || c >= "0" && c <= "9"
+  let upper = fun c -> c >= "A" && c <= "Z"
+  let (words, current, _) =
+    Stdlib.String.toList(text)
+    |> Stdlib.List.map(Stdlib.String.fromChar)
+    |> Stdlib.List.fold(([], "", ""), fun((words, current, previous), c) ->
+      if Stdlib.List.contains(separators, c) then
+        ([ current, ...words ], "", c)
+      else if lowOrDigit(previous) && upper(c) then
+        ([ current, ...words ], c, c)
+      else
+        (words, current + c, c))
+
+  [ current, ...words ]
+  |> Stdlib.List.reverse
+  |> Stdlib.List.map(fun t -> lower(Stdlib.String.trim(t)))
+  |> Stdlib.List.filter(fun t -> t != "")
+
+
+/// A plural matches its singular too: `split lines` finds `splitOnNewline`.
+let stem(token: String): String =
+  if
+    Stdlib.String.length(token) > 3
+    && Stdlib.String.endsWith(token, "s")
+    && Stdlib.Bool.not(Stdlib.String.endsWith(token, "ss"))
+  then
+    Stdlib.String.dropLast(token, 1)
+  else
+    token
+
+
+let described(ix: Store.Engine.Index, row: Row, pattern: String): Bool =
+  match Stdlib.Dict.get(ix.descriptions, row.hash) with
+  | Some(text) -> likeContains(text, pattern)
+  | None -> false
+
+
+/// Does <param row>'s name (or doc comment) match the query's text?
+let nameMatches(ix: Store.Engine.Index, query: Query, row: Row): Bool =
+  let text = query.text
+  let words = tokens(text)
+  let kept = words |> Stdlib.List.filter(fun t -> Stdlib.String.length(t) > 2)
+  let matchWords = if Stdlib.List.isEmpty(kept) then words else kept
+  let isQualified = Stdlib.String.contains(text, ".")
+  if Stdlib.Bool.not(query.exactMatch) && Stdlib.List.length(words) > 1 then
+    matchWords
+    |> Stdlib.List.all(fun t ->
+      let s = stem(t)
+      likeContains(qualified(row), s) || described(ix, row, s))
+  else if query.exactMatch then
+    if isQualified then
+      qualified(row) == text || Stdlib.String.endsWith(lower(qualified(row)), lower("." + text))
+    else
+      row.name == text
+  else if isQualified then
+    likeContains(qualified(row), text)
+  else if Stdlib.String.length(text) > 2 then
+    likeContains(qualified(row), text) || described(ix, row, text)
+  else
+    likeContains(qualified(row), text)
+
+
+/// Is <param row> where <param query> looks: its module, or below it.
+let placeMatches(query: Query, row: Row): Bool =
+  let current = Stdlib.String.join(query.currentModule, ".")
+  match query.currentModule, query.searchDepth with
+  | [], AllDescendants -> true
+  | [], OnlyDirectDescendants -> false
+  | [owner, ...restParts], OnlyDirectDescendants ->
+    let rest = Stdlib.String.join(restParts, ".")
+    (row.modules == rest || row.modules == current)
+    && (row.owner == owner || row.modules == current)
+  | [owner, ...restParts], AllDescendants ->
+    let rest = Stdlib.String.join(restParts, ".")
+    row.owner == owner && (rest == "" || row.modules == rest || likePrefix(row.modules, rest + "."))
+    || row.modules == current
+    || likePrefix(row.modules, current + ".")
+
+
+/// The items <param query> finds: (its kind's place in `kinds`, row), by kind, then by name.
+let itemRows(ix: Store.Engine.Index, branchId: Uuid, query: Query): List<(Int64 * Row)> =
+  let wanted = requested(query)
+  visibleRows(ix, branchId)
+  |> Stdlib.List.filterMap(fun row ->
+    match wanted |> Stdlib.List.findFirst(fun((_, k)) -> k == row.kind) with
+    | Some((i, _)) ->
+      // a name bound to content the store doesn't hold isn't found
+      let stored =
+        match Stdlib.Dict.get(ix.items, row.hash) with
+        | Some(entry) -> Stdlib.String.startsWith(entry, row.kind + " ")
+        | None -> false
+
+      if stored && placeMatches(query, row) && nameMatches(ix, query, row) then
+        Some((i, row))
+      else
+        None
+    | None -> None)
+  |> Stdlib.List.sortBy(fun((i, row)) -> (i, row.owner, row.modules, row.name))
+
+
+let wantsModules(query: Query): Bool =
+  Stdlib.List.isEmpty(query.entityTypes)
+  || Stdlib.List.contains(query.entityTypes, EntityType.Module)
+
+
+/// Does the module path (<param owner>, <param modules>) match what <param query> names?
+let pathMatches(query: Query, owner: String, modules: String): Bool =
+  let current = Stdlib.String.join(query.currentModule, ".")
+  let text = query.text
+  let path = if modules == "" then owner else owner + "." + modules
+  match query.currentModule with
+  | [o, ...restParts] when text == "" && Stdlib.Bool.not(query.exactMatch) ->
+    // the paths below the module, compared as the store's index orders them
+    Stdlib.String.startsWith(modules, current + ".")
+    || owner == o
+       && (if Stdlib.List.isEmpty(restParts) then
+             modules != ""
+           else
+             Stdlib.String.startsWith(modules, Stdlib.String.join(restParts, ".") + "."))
+  | _ ->
+    if query.exactMatch then
+      if text == "" then
+        match query.currentModule with
+        | [o] -> owner == o
+        | [o, ...restParts] -> owner == o && modules == Stdlib.String.join(restParts, ".")
+        | [] -> true
+      else
+        modules == current + "." + text || path == current + "." + text
+    else if current == "" then
+      match query.searchDepth with
+      | OnlyDirectDescendants -> likeContains(owner, text)
+      | AllDescendants ->
+        likeContains(owner, text) || likeContains(modules, text) || likeContains(path, text)
+    else
+      likePrefix(modules, current + ".") && likeContains(modules, text)
+      || likePrefix(path, current + ".") && likeContains(path, text)
+
+
+/// The module paths <param query> names that hold a bound name the view sees, by owner, then
+/// modules: (owner, modules).
+let modulePaths(ix: Store.Engine.Index, branchId: Uuid, query: Query): List<(String * String)> =
+  if wantsModules(query) then
+    visibleRows(ix, branchId)
+    |> Stdlib.List.map(fun row -> (row.owner, row.modules))
+    |> Stdlib.List.unique
+    |> Stdlib.List.filter(fun((owner, modules)) -> pathMatches(query, owner, modules))
+    |> Stdlib.List.sortBy(fun p -> p)
+  else
+    []
+
+
+/// A module path as search names it: the owner, then the modules, unless they already start
+/// with it.
+let pathOf(owner: String, modules: String): List<String> =
+  let parts = if modules == "" then [] else Stdlib.String.split(modules, ".")
+  match parts with
+  | [first, ...] when first == owner -> parts
+  | _ -> [ owner, ...parts ]
+
+
+/// `pmSearchNamesAndHashes`: the items <param query> finds, as names and hashes, with only the direct
+/// children of the query's module as submodules.
+let searchNamesAndHashes(
+  ix: Store.Engine.Index,
+  branchId: Uuid,
+  query: Query)
+  : (List<String> *
+     List<(String * Hash)> *
+     List<(String * Hash)> *
+     List<(String * Hash)> *
+     List<(String * Hash)> *
+     List<(String * Hash)> *
+     List<(String * Hash)>) =
+  let rows = itemRows(ix, branchId, query)
+  let depth = Stdlib.List.length(query.currentModule)
+  let children =
+    modulePaths(ix, branchId, query)
+    |> Stdlib.List.filterMap(fun((owner, modules)) ->
+      match Stdlib.List.drop(pathOf(owner, modules), depth) with
+      | [next, ...] when next != "" -> Some(next)
+      | _ -> None)
+    |> Stdlib.List.unique
+    |> Stdlib.List.sort
+
+  let pairs = fun kind ->
+    rows
+    |> Stdlib.List.filterMap(fun((_, row)) ->
+      if row.kind == kind then
+        Some((row.name, LanguageTools.ProgramTypes.Hash.Hash(row.hash)))
+      else
+        None)
+
+  (
+    children,
+    pairs("type"),
+    pairs("value"),
+    pairs("fn"),
+    pairs("trait"),
+    pairs("impl"),
+    pairs("test"))
+
+
+/// `pmImplPathsBelow`: the full path of every impl at or below <param modulePath>.
+let implPathsBelow(ix: Store.Engine.Index, branchId: Uuid, modulePath: List<String>): List<String> =
+  let query =
+    LanguageTools.ProgramTypes.Search.SearchQuery
+      { currentModule = modulePath
+        text = ""
+        searchDepth = LanguageTools.ProgramTypes.Search.SearchDepth.AllDescendants
+        entityTypes = [ EntityType.TraitImpl ]
+        exactMatch = false }
+
+  itemRows(ix, branchId, query) |> Stdlib.List.map(fun((_, row)) -> qualified(row))

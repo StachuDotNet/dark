@@ -1,0 +1,49 @@
+module Darklang.SCM.Search.Tests
+
+test queryWords =
+  [ SCM.Search.tokens("splitOnNewline lines")
+    SCM.Search.tokens("List.map")
+    SCM.Search.tokens("toHTTPString, a_b")
+    SCM.Search.tokens("") ]
+  |> Stdlib.Test.equal(
+    [ [ "split", "on", "newline", "lines" ]
+      [ "list", "map" ]
+      [ "to", "httpstring", "a", "b" ]
+      [] ])
+
+
+test pluralsMatchTheirSingular =
+  [ SCM.Search.stem("lines"), SCM.Search.stem("class"), SCM.Search.stem("abs") ]
+  |> Stdlib.Test.equal([ "line", "class", "abs" ])
+
+
+let query(
+  modules: List<String>,
+  text: String,
+  exact: Bool)
+  : LanguageTools.ProgramTypes.Search.SearchQuery =
+  LanguageTools.ProgramTypes.Search.SearchQuery
+    { currentModule = modules
+      text = text
+      searchDepth = LanguageTools.ProgramTypes.Search.SearchDepth.AllDescendants
+      entityTypes = []
+      exactMatch = exact }
+
+
+// main binds T.M.x and T.M.y; the branch adds T.M.z in its draft
+test searchSeesTheView =
+  Stdlib.Cli.Dir.withTemp(fun dir ->
+    SCM.View.Tests.layered(dir)
+    |> Stdlib.Result.map(fun ix ->
+      let names = fun(branchId, q) ->
+        let (_, _, values, _, _, _, _) =
+          SCM.Search.searchNamesAndHashes(ix, branchId, q)
+
+        values |> Stdlib.List.map(fun((name, _)) -> name)
+
+      [ names(SCM.View.Tests.mainId(), query([ "T" ], "", false))
+        names(SCM.View.Tests.branchId(), query([ "T" ], "", false))
+        names(SCM.View.Tests.branchId(), query([], "T.M.z", true))
+        names(SCM.View.Tests.mainId(), query([], "T.M.z", true)) ]))
+  |> Stdlib.Result.andThen(fun r -> r)
+  |> Stdlib.Test.equal(Ok([ [ "x", "y" ], [ "x", "y", "z" ], [ "z" ], [] ]))
