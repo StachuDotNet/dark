@@ -306,3 +306,259 @@ let implPathsBelow(ix: Store.Engine.Index, branchId: Uuid, modulePath: List<Stri
         exactMatch = false }
 
   itemRows(ix, branchId, query) |> Stdlib.List.map(fun((_, row)) -> qualified(row))
+
+
+// -- full search: items with their definitions, as `pmSearch` answers ---------------
+
+/// A name's own doc on <param part> of a fn (F#'s `Docs.onFn`).
+let onFn(
+  part: LanguageTools.ProgramTypes.DocPart,
+  text: String,
+  f: LanguageTools.ProgramTypes.PackageFn.PackageFn)
+  : LanguageTools.ProgramTypes.PackageFn.PackageFn =
+  match part with
+  | WholeItem -> { f with description = text }
+  | Parameter(index) ->
+    { f with
+        parameters =
+          Stdlib.List.indexedMap(f.parameters, fun(i, p) ->
+            if i == index then { p with description = text } else p) }
+  | ParameterName(index) ->
+    { f with
+        parameters =
+          Stdlib.List.indexedMap(f.parameters, fun(i, p) ->
+            if i == index then { p with name = text } else p) }
+  | _ -> f
+
+
+/// <param renamed>, unless the parameter names a location gave it would read <param declared>'s
+/// body differently: two parameters with one name, or a name the body binds itself.
+let keepMeaning(
+  declared: LanguageTools.ProgramTypes.PackageFn.PackageFn,
+  renamed: LanguageTools.ProgramTypes.PackageFn.PackageFn)
+  : LanguageTools.ProgramTypes.PackageFn.PackageFn =
+  let names = fun f -> Stdlib.List.map(f.parameters, fun p -> p.name)
+  let bound = LanguageTools.ReferenceWalk.boundNames(declared.body)
+  let renamedNames = names(renamed)
+  let declaredNames = names(declared)
+  let fits =
+    Stdlib.List.unique(renamedNames) == renamedNames
+    && (Stdlib.List.zipShortest(declaredNames, renamedNames)
+        |> Stdlib.List.all(fun((d, n)) ->
+          d == n || Stdlib.Bool.not(Stdlib.List.contains(bound, n))))
+
+  if fits then
+    renamed
+  else
+    { renamed with
+        parameters =
+          Stdlib.List.indexedMap(renamed.parameters, fun(i, p) ->
+            { p with
+                name = Stdlib.List.getAt(declaredNames, i) |> Stdlib.Option.withDefault(p.name) }) }
+
+
+let onType(
+  part: LanguageTools.ProgramTypes.DocPart,
+  text: String,
+  t: LanguageTools.ProgramTypes.PackageType.PackageType)
+  : LanguageTools.ProgramTypes.PackageType.PackageType =
+  let redefine = fun d -> { t with declaration = { t.declaration with definition = d } }
+  match part, t.declaration.definition with
+  | WholeItem, _ -> { t with description = text }
+  | RecordField(name), Record(fields) ->
+    redefine(
+      LanguageTools.ProgramTypes.TypeDeclaration.Definition.Record(
+        Stdlib.List.map(fields, fun f ->
+          if f.name == name then { f with description = text } else f)))
+  | EnumCase(name), Enum(cases) ->
+    redefine(
+      LanguageTools.ProgramTypes.TypeDeclaration.Definition.Enum(
+        Stdlib.List.map(cases, fun c ->
+          if c.name == name then { c with description = text } else c)))
+  | _ -> t
+
+
+let onTrait(
+  part: LanguageTools.ProgramTypes.DocPart,
+  text: String,
+  t: LanguageTools.ProgramTypes.Trait.Trait)
+  : LanguageTools.ProgramTypes.Trait.Trait =
+  match part with
+  | WholeItem -> { t with description = text }
+  | RecordField(name) ->
+    { t with
+        methods =
+          Stdlib.List.map(t.methods, fun m ->
+            if m.name == name then { m with description = text } else m) }
+  | _ -> t
+
+
+/// The items' located results with each name's saved reference names put back and each name's
+/// own docs in place of its declaration's.
+let patched(
+  r: Store.Engine.Reader,
+  branchId: Uuid,
+  state: List<LanguageTools.ProgramTypes.ReferenceNamesSnapshot>,
+  location: LanguageTools.ProgramTypes.PackageLocation,
+  target: LanguageTools.ProgramTypes.Reference,
+  entity: 'a,
+  walk:
+    (
+      LanguageTools.ReferenceWalk.Names,
+      (
+        LanguageTools.ReferenceWalk.Names,
+        LanguageTools.ProgramTypes.Reference,
+        Option<LanguageTools.ProgramTypes.PackageLocation>) ->
+      (LanguageTools.ReferenceWalk.Names * Option<LanguageTools.ProgramTypes.PackageLocation>)) ->
+    (LanguageTools.ReferenceWalk.Names * 'a),
+  onDoc: (LanguageTools.ProgramTypes.DocPart, String, 'a) -> 'a)
+  : ('a * 'a) =
+  let withNames =
+    match state |> Stdlib.List.findFirst(fun s -> s.location == location && s.target == target) with
+    | Some(saved) ->
+      LanguageTools.ReferenceWalk.patchWith(saved.names, walk) |> Stdlib.Option.withDefault(entity)
+    | None -> entity
+
+  let withDocs =
+    View.docsAt(r, branchId, location)
+    |> Stdlib.List.fold(withNames, fun(acc, (part, text)) -> onDoc(part, text, acc))
+
+  (withNames, withDocs)
+
+
+/// `pmSearch`: the items <param query> finds with their definitions, as the branch's package
+/// manager answers (`ptForBranch`): saved reference names put back, each name's own docs on.
+let search(
+  r: Store.Engine.Reader,
+  branchId: Uuid,
+  query: Query)
+  : LanguageTools.ProgramTypes.Search.SearchResults =
+  let ix = r.index
+  let rows = itemRows(ix, branchId, query)
+  let state = View.referenceNameState(r, branchId, None)
+  let locationOf = fun row ->
+    LanguageTools.ProgramTypes.PackageLocation
+      { owner = row.owner
+        modules = if row.modules == "" then [] else Stdlib.String.split(row.modules, ".")
+        name = row.name }
+
+  let hashOf = fun row -> LanguageTools.ProgramTypes.Hash.Hash(row.hash)
+  let ofKind = fun k ->
+    rows |> Stdlib.List.filterMap(fun((_, row)) -> if row.kind == k then Some(row) else None)
+
+  let item = fun(row, entity) ->
+    LanguageTools.ProgramTypes.LocatedItem { entity = entity, location = locationOf(row) }
+
+  LanguageTools.ProgramTypes.Search.SearchResults
+    { submodules =
+        modulePaths(ix, branchId, query)
+        |> Stdlib.List.map(fun((owner, modules)) -> pathOf(owner, modules))
+        |> Stdlib.List.uniqueBy(fun p -> p)
+      types =
+        ofKind("type")
+        |> Stdlib.List.filterMap(fun row ->
+          View.getType(r, hashOf(row))
+          |> Stdlib.Option.map(fun t ->
+            let (_, out) =
+              patched(
+                r,
+                branchId,
+                state,
+                locationOf(row),
+                LanguageTools.ProgramTypes.Reference.PackageType(t.hash),
+                t,
+                (fun(s, v) -> LanguageTools.ReferenceWalk.typeDecl(s, v, t)),
+                onType)
+
+            item(row, out)))
+      values =
+        ofKind("value")
+        |> Stdlib.List.filterMap(fun row ->
+          View.getValue(r, hashOf(row))
+          |> Stdlib.Option.map(fun x ->
+            let (_, out) = patched(
+              r,
+              branchId,
+              state,
+              locationOf(row),
+              LanguageTools.ProgramTypes.Reference.PackageValue(x.hash),
+              x,
+              (fun(s, v) -> LanguageTools.ReferenceWalk.value(s, v, x)),
+              fun(part, text, e) ->
+                match part with
+                | WholeItem -> { e with description = text }
+                | _ -> e)
+
+            item(row, out)))
+      fns =
+        ofKind("fn")
+        |> Stdlib.List.filterMap(fun row ->
+          View.getFn(r, hashOf(row))
+          |> Stdlib.Option.map(fun f ->
+            let (declared, out) =
+              patched(
+                r,
+                branchId,
+                state,
+                locationOf(row),
+                LanguageTools.ProgramTypes.Reference.PackageFn(f.hash),
+                f,
+                (fun(s, v) -> LanguageTools.ReferenceWalk.fn(s, v, f)),
+                onFn)
+
+            item(row, keepMeaning(declared, out))))
+      traits =
+        ofKind("trait")
+        |> Stdlib.List.filterMap(fun row ->
+          View.getTrait(r, hashOf(row))
+          |> Stdlib.Option.map(fun t ->
+            let (_, out) =
+              patched(
+                r,
+                branchId,
+                state,
+                locationOf(row),
+                LanguageTools.ProgramTypes.Reference.PackageTrait(t.hash),
+                t,
+                (fun(s, v) -> LanguageTools.ReferenceWalk.trait_(s, v, t)),
+                onTrait)
+
+            item(row, out)))
+      impls =
+        ofKind("impl")
+        |> Stdlib.List.filterMap(fun row ->
+          View.getTraitImpl(r, hashOf(row))
+          |> Stdlib.Option.map(fun i ->
+            let (_, out) = patched(
+              r,
+              branchId,
+              state,
+              locationOf(row),
+              LanguageTools.ProgramTypes.Reference.PackageTraitImpl(i.hash),
+              i,
+              (fun(s, v) -> LanguageTools.ReferenceWalk.traitImpl(s, v, i)),
+              fun(part, text, e) ->
+                match part with
+                | WholeItem -> { e with description = text }
+                | _ -> e)
+
+            item(row, out)))
+      tests =
+        ofKind("test")
+        |> Stdlib.List.filterMap(fun row ->
+          View.getTest(r, hashOf(row))
+          |> Stdlib.Option.map(fun t ->
+            let (_, out) = patched(
+              r,
+              branchId,
+              state,
+              locationOf(row),
+              LanguageTools.ProgramTypes.Reference.PackageTest(t.hash),
+              t,
+              (fun(s, v) -> LanguageTools.ReferenceWalk.packageTest(s, v, t)),
+              fun(part, text, e) ->
+                match part with
+                | WholeItem -> { e with description = text }
+                | _ -> e)
+
+            item(row, out))) }

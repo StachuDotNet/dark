@@ -1,0 +1,571 @@
+/// Every package reference in an item, in the order F#'s `LibDB.AstTransformer` visits them, with
+/// the name each one was written as. The saved reference names of a declaration are this list
+/// (`capture`), and showing a declaration under them puts each back in the same order (`patch`).
+///
+/// A walk threads a state through every reference: `visit(state, reference, location)` answers
+/// the next state and the location to keep at that reference.
+module Darklang.LanguageTools.ReferenceWalk
+
+type Reference = ProgramTypes.Reference
+
+type Location = ProgramTypes.PackageLocation
+
+type Names = List<(ProgramTypes.Reference * Option<ProgramTypes.PackageLocation>)>
+
+
+/// <param xs> mapped in order, threading <param s>.
+let mapS(s: 's, xs: List<'a>, g: ('s, 'a) -> ('s * 'b)): ('s * List<'b>) =
+  let (last, out) = Stdlib.List.fold(xs, (s, []), fun((acc, ys), x) ->
+    let (next, y) = g(acc, x)
+    (next, [ y, ...ys ]))
+
+  (last, Stdlib.List.reverse(out))
+
+
+let optS(s: 's, x: Option<'a>, g: ('s, 'a) -> ('s * 'b)): ('s * Option<'b>) =
+  match x with
+  | Some(v) ->
+    let (next, y) = g(s, v)
+    (next, Some(y))
+  | None -> (s, None)
+
+
+let resolution(
+  s: 's,
+  visit: ('s, Reference, Option<Location>) -> ('s * Option<Location>),
+  nr: ProgramTypes.NameResolution<'a>,
+  kind: ProgramTypes.ItemKind,
+  hashOf: 'a -> Option<ProgramTypes.Hash>)
+  : ('s * ProgramTypes.NameResolution<'a>) =
+  match nr.resolved with
+  | Ok(r) ->
+    match hashOf(r.name) with
+    | Some(h) ->
+      let (next, location) = visit(s, ProgramTypes.Reference.fromHashAndKind(h, kind), r.location)
+      if location == r.location then
+        (next, nr)
+      else
+        (next, { nr with resolved = Ok({ r with location = location }) })
+    | None -> (s, nr)
+  | Error(_) -> (s, nr)
+
+
+let typeHash(n: ProgramTypes.FQTypeName.FQTypeName): Option<ProgramTypes.Hash> =
+  match n with
+  | Package(h) -> Some(h)
+
+
+let traitHash(n: ProgramTypes.FQTraitName.FQTraitName): Option<ProgramTypes.Hash> =
+  match n with
+  | Package(h) -> Some(h)
+
+
+let valueHash(n: ProgramTypes.FQValueName.FQValueName): Option<ProgramTypes.Hash> =
+  match n with
+  | Package(h) -> Some(h)
+  | Builtin(_) -> None
+
+
+let fnHash(n: ProgramTypes.FQFnName.FQFnName): Option<ProgramTypes.Hash> =
+  match n with
+  | Package(h) -> Some(h)
+  | _ -> None
+
+
+let choice(
+  s: 's,
+  visit: ('s, Reference, Option<Location>) -> ('s * Option<Location>),
+  c: ProgramTypes.FQFnName.ImplChoice)
+  : ('s * ProgramTypes.FQFnName.ImplChoice) =
+  match c with
+  | Chosen(r) ->
+    let (next, location) = visit(s, Reference.PackageFn(r.name), r.location)
+    (next, ProgramTypes.FQFnName.ImplChoice.Chosen({ r with location = location }))
+  | _ -> (s, c)
+
+
+let boundImpls(
+  s: 's,
+  visit: ('s, Reference, Option<Location>) -> ('s * Option<Location>),
+  bs: List<ProgramTypes.FQFnName.BoundImpl>)
+  : ('s * List<ProgramTypes.FQFnName.BoundImpl>) =
+  mapS(s, bs, fun(acc, b) ->
+    let (next, c) = choice(acc, visit, b.choice)
+    (next, { b with choice = c }))
+
+
+/// A fn name: a trait method names the trait (its recorded implementation first), anything
+/// else names a fn.
+let fnName(
+  s: 's,
+  visit: ('s, Reference, Option<Location>) -> ('s * Option<Location>),
+  nr: ProgramTypes.NameResolution<ProgramTypes.FQFnName.FQFnName>)
+  : ('s * ProgramTypes.NameResolution<ProgramTypes.FQFnName.FQFnName>) =
+  match nr.resolved with
+  | Ok(r) ->
+    match r.name with
+    | TraitMethod(tm) ->
+      let (s1, implFn) = choice(s, visit, tm.implFn)
+      let (s2, location) = visit(s1, Reference.PackageTrait(tm.trait_), r.location)
+      (
+        s2,
+        { nr with
+            resolved =
+              Ok(
+                { r with
+                    name = ProgramTypes.FQFnName.FQFnName.TraitMethod({ tm with implFn = implFn })
+                    location = location }) })
+    | _ -> resolution(s, visit, nr, ProgramTypes.ItemKind.Fn, fnHash)
+  | Error(_) -> (s, nr)
+
+
+let typeRef(
+  s: 's,
+  visit: ('s, Reference, Option<Location>) -> ('s * Option<Location>),
+  t: ProgramTypes.TypeReference)
+  : ('s * ProgramTypes.TypeReference) =
+  let r = fun(acc, x) -> typeRef(acc, visit, x)
+  match t with
+  | TStream(inner) ->
+    let (s1, i) = r(s, inner)
+    (s1, ProgramTypes.TypeReference.TStream(i))
+  | TList(inner) ->
+    let (s1, i) = r(s, inner)
+    (s1, ProgramTypes.TypeReference.TList(i))
+  | TDict(key, value) ->
+    let (s1, k) = r(s, key)
+    let (s2, v) = r(s1, value)
+    (s2, ProgramTypes.TypeReference.TDict(k, v))
+  | TTuple(first, second, rest) ->
+    let (s1, a) = r(s, first)
+    let (s2, b) = r(s1, second)
+    let (s3, cs) = mapS(s2, rest, r)
+    (s3, ProgramTypes.TypeReference.TTuple(a, b, cs))
+  | TCustomType(nr, args) ->
+    let (s1, n) = resolution(s, visit, nr, ProgramTypes.ItemKind.Type, typeHash)
+    let (s2, a) = mapS(s1, args, r)
+    (s2, ProgramTypes.TypeReference.TCustomType(n, a))
+  | TFn(args, ret) ->
+    let (s1, a) = mapS(s, args, r)
+    let (s2, t2) = r(s1, ret)
+    (s2, ProgramTypes.TypeReference.TFn(a, t2))
+  | _ -> (s, t)
+
+
+let segment(
+  s: 's,
+  visit: ('s, Reference, Option<Location>) -> ('s * Option<Location>),
+  seg: ProgramTypes.StringSegment)
+  : ('s * ProgramTypes.StringSegment) =
+  match seg with
+  | StringInterpolation(e) ->
+    let (s1, e2) = expr(s, visit, e)
+    (s1, ProgramTypes.StringSegment.StringInterpolation(e2))
+  | _ -> (s, seg)
+
+
+let pipePart(
+  s: 's,
+  visit: ('s, Reference, Option<Location>) -> ('s * Option<Location>),
+  p: ProgramTypes.PipeExpr)
+  : ('s * ProgramTypes.PipeExpr) =
+  let ex = fun(acc, x) -> expr(acc, visit, x)
+  let ty = fun(acc, x) -> typeRef(acc, visit, x)
+  match p with
+  | EPipeLambda(id, pats, body) ->
+    let (s1, b) = ex(s, body)
+    (s1, ProgramTypes.PipeExpr.EPipeLambda(id, pats, b))
+  | EPipeInfix(id, infix, rhs, implFn) ->
+    let (s1, r) = ex(s, rhs)
+    let (s2, c) = choice(s1, visit, implFn)
+    (s2, ProgramTypes.PipeExpr.EPipeInfix(id, infix, r, c))
+  | EPipeFnCall(id, nr, typeArgs, args, bounds) ->
+    let (s1, n) = fnName(s, visit, nr)
+    let (s2, ts) = mapS(s1, typeArgs, ty)
+    let (s3, xs) = mapS(s2, args, ex)
+    let (s4, bs) = boundImpls(s3, visit, bounds)
+    (s4, ProgramTypes.PipeExpr.EPipeFnCall(id, n, ts, xs, bs))
+  | EPipeEnum(id, nr, caseName, fields) ->
+    let (s1, n) = resolution(s, visit, nr, ProgramTypes.ItemKind.Type, typeHash)
+    let (s2, fs) = mapS(s1, fields, ex)
+    (s2, ProgramTypes.PipeExpr.EPipeEnum(id, n, caseName, fs))
+  | EPipeVariable(id, name, args) ->
+    let (s1, xs) = mapS(s, args, ex)
+    (s1, ProgramTypes.PipeExpr.EPipeVariable(id, name, xs))
+
+
+let expr(
+  s: 's,
+  visit: ('s, Reference, Option<Location>) -> ('s * Option<Location>),
+  e: ProgramTypes.Expr)
+  : ('s * ProgramTypes.Expr) =
+  let ex = fun(acc, x) -> expr(acc, visit, x)
+  let ty = fun(acc, x) -> typeRef(acc, visit, x)
+  match e with
+  | EString(id, segments) ->
+    let (s1, segs) = mapS(s, segments, fun(acc, seg) -> segment(acc, visit, seg))
+    (s1, ProgramTypes.Expr.EString(id, segs))
+  | EIf(id, cond, thenExpr, elseExpr) ->
+    let (s1, c) = ex(s, cond)
+    let (s2, t) = ex(s1, thenExpr)
+    let (s3, el) = optS(s2, elseExpr, ex)
+    (s3, ProgramTypes.Expr.EIf(id, c, t, el))
+  | EPipe(id, lhs, parts) ->
+    let (s1, l) = ex(s, lhs)
+    let (s2, ps) = mapS(s1, parts, fun(acc, p) -> pipePart(acc, visit, p))
+    (s2, ProgramTypes.Expr.EPipe(id, l, ps))
+  | EMatch(id, arg, cases) ->
+    let (s1, a) = ex(s, arg)
+    let (s2, cs) = mapS(s1, cases, fun(acc, c) ->
+      let (t1, w) = optS(acc, c.whenCondition, ex)
+      let (t2, rhs) = ex(t1, c.rhs)
+      (t2, { c with whenCondition = w, rhs = rhs }))
+
+    (s2, ProgramTypes.Expr.EMatch(id, a, cs))
+  | ELet(id, pat, value, body) ->
+    let (s1, v) = ex(s, value)
+    let (s2, b) = ex(s1, body)
+    (s2, ProgramTypes.Expr.ELet(id, pat, v, b))
+  | EList(id, items) ->
+    let (s1, xs) = mapS(s, items, ex)
+    (s1, ProgramTypes.Expr.EList(id, xs))
+  | EDict(id, pairs) ->
+    let (s1, ps) = mapS(s, pairs, fun(acc, (k, v)) ->
+      let (t1, k2) = ex(acc, k)
+      let (t2, v2) = ex(t1, v)
+      (t2, (k2, v2)))
+
+    (s1, ProgramTypes.Expr.EDict(id, ps))
+  | ETuple(id, first, second, rest) ->
+    let (s1, a) = ex(s, first)
+    let (s2, b) = ex(s1, second)
+    let (s3, cs) = mapS(s2, rest, ex)
+    (s3, ProgramTypes.Expr.ETuple(id, a, b, cs))
+  | EApply(id, fnExpr, typeArgs, args) ->
+    let (s1, f) = ex(s, fnExpr)
+    let (s2, ts) = mapS(s1, typeArgs, ty)
+    let (s3, xs) = mapS(s2, args, ex)
+    (s3, ProgramTypes.Expr.EApply(id, f, ts, xs))
+  | EFnName(id, nr, bounds, typeArgs) ->
+    let (s1, n) = fnName(s, visit, nr)
+    let (s2, bs) = boundImpls(s1, visit, bounds)
+    let (s3, ts) = mapS(s2, typeArgs, ty)
+    (s3, ProgramTypes.Expr.EFnName(id, n, bs, ts))
+  | ELambda(id, pats, body) ->
+    let (s1, b) = ex(s, body)
+    (s1, ProgramTypes.Expr.ELambda(id, pats, b))
+  | EInfix(id, infix, lhs, rhs, implFn) ->
+    let (s1, l) = ex(s, lhs)
+    let (s2, r) = ex(s1, rhs)
+    let (s3, c) = choice(s2, visit, implFn)
+    (s3, ProgramTypes.Expr.EInfix(id, infix, l, r, c))
+  | ERecord(id, nr, typeArgs, fields) ->
+    let (s1, n) = resolution(s, visit, nr, ProgramTypes.ItemKind.Type, typeHash)
+    let (s2, ts) = mapS(s1, typeArgs, ty)
+
+    let (s3, fs) = mapS(s2, fields, fun(acc, (name, x)) ->
+      let (t1, x2) = ex(acc, x)
+      (t1, (name, x2)))
+
+    (s3, ProgramTypes.Expr.ERecord(id, n, ts, fs))
+  | ERecordFieldAccess(id, record, field) ->
+    let (s1, r) = ex(s, record)
+    (s1, ProgramTypes.Expr.ERecordFieldAccess(id, r, field))
+  | ERecordUpdate(id, record, updates) ->
+    let (s1, r) = ex(s, record)
+    let (s2, us) = mapS(s1, updates, fun(acc, (name, x)) ->
+      let (t1, x2) = ex(acc, x)
+      (t1, (name, x2)))
+
+    (s2, ProgramTypes.Expr.ERecordUpdate(id, r, us))
+  | EEnum(id, nr, typeArgs, caseName, fields) ->
+    let (s1, n) = resolution(s, visit, nr, ProgramTypes.ItemKind.Type, typeHash)
+    let (s2, ts) = mapS(s1, typeArgs, ty)
+    let (s3, fs) = mapS(s2, fields, ex)
+    (s3, ProgramTypes.Expr.EEnum(id, n, ts, caseName, fs))
+  | EValue(id, nr) ->
+    let (s1, n) = resolution(s, visit, nr, ProgramTypes.ItemKind.Value, valueHash)
+    (s1, ProgramTypes.Expr.EValue(id, n))
+  | EUnwrap(id, operand) ->
+    let (s1, o) = ex(s, operand)
+    (s1, ProgramTypes.Expr.EUnwrap(id, o))
+  | EStatement(id, first, next) ->
+    let (s1, f) = ex(s, first)
+    let (s2, n) = ex(s1, next)
+    (s2, ProgramTypes.Expr.EStatement(id, f, n))
+  | _ -> (s, e)
+
+
+let traitRef(
+  s: 's,
+  visit: ('s, Reference, Option<Location>) -> ('s * Option<Location>),
+  t: ProgramTypes.TraitRef)
+  : ('s * ProgramTypes.TraitRef) =
+  let (s1, n) = resolution(s, visit, t.trait_, ProgramTypes.ItemKind.Trait, traitHash)
+  let (s2, ts) = mapS(s1, t.typeArgs, fun(acc, x) -> typeRef(acc, visit, x))
+  (s2, ProgramTypes.TraitRef { trait_ = n, typeArgs = ts })
+
+
+let bounds(
+  s: 's,
+  visit: ('s, Reference, Option<Location>) -> ('s * Option<Location>),
+  bs: List<ProgramTypes.Bound>)
+  : ('s * List<ProgramTypes.Bound>) =
+  mapS(s, bs, fun(acc, b) ->
+    let (next, t) = traitRef(acc, visit, b.trait_)
+    (next, { b with trait_ = t }))
+
+
+let parameters(
+  s: 's,
+  visit: ('s, Reference, Option<Location>) -> ('s * Option<Location>),
+  ps: List<ProgramTypes.PackageFn.Parameter>)
+  : ('s * List<ProgramTypes.PackageFn.Parameter>) =
+  mapS(s, ps, fun(acc, p) ->
+    let (next, t) = typeRef(acc, visit, p.typ)
+    (next, { p with typ = t }))
+
+
+let fn(
+  s: 's,
+  visit: ('s, Reference, Option<Location>) -> ('s * Option<Location>),
+  f: ProgramTypes.PackageFn.PackageFn)
+  : ('s * ProgramTypes.PackageFn.PackageFn) =
+  let (s1, body) = expr(s, visit, f.body)
+  let (s2, ps) = parameters(s1, visit, f.parameters)
+  let (s3, ret) = typeRef(s2, visit, f.returnType)
+  let (s4, bs) = bounds(s3, visit, f.bounds)
+  (s4, { f with body = body, parameters = ps, returnType = ret, bounds = bs })
+
+
+let value(
+  s: 's,
+  visit: ('s, Reference, Option<Location>) -> ('s * Option<Location>),
+  v: ProgramTypes.PackageValue.PackageValue)
+  : ('s * ProgramTypes.PackageValue.PackageValue) =
+  let (s1, body) = expr(s, visit, v.body)
+  let (s2, t) = optS(s1, v.typ, fun(acc, x) -> typeRef(acc, visit, x))
+  (s2, { v with body = body, typ = t })
+
+
+let packageTest(
+  s: 's,
+  visit: ('s, Reference, Option<Location>) -> ('s * Option<Location>),
+  t: ProgramTypes.PackageTest.PackageTest)
+  : ('s * ProgramTypes.PackageTest.PackageTest) =
+  let (s1, body) = expr(s, visit, t.body)
+  (s1, { t with body = body })
+
+
+let typeDecl(
+  s: 's,
+  visit: ('s, Reference, Option<Location>) -> ('s * Option<Location>),
+  t: ProgramTypes.PackageType.PackageType)
+  : ('s * ProgramTypes.PackageType.PackageType) =
+  let ty = fun(acc, x) -> typeRef(acc, visit, x)
+  let (s1, def) =
+    match t.declaration.definition with
+    | Alias(x) ->
+      let (a, x2) = ty(s, x)
+      (a, ProgramTypes.TypeDeclaration.Definition.Alias(x2))
+    | Record(fields) ->
+      let (a, fs) = mapS(s, fields, fun(acc, f) ->
+        let (next, x) = ty(acc, f.typ)
+        (next, { f with typ = x }))
+
+      (a, ProgramTypes.TypeDeclaration.Definition.Record(fs))
+    | Enum(cases) ->
+      let (a, cs) = mapS(s, cases, fun(acc, c) ->
+        let (next, fs) = mapS(acc, c.fields, fun(acc2, f) ->
+          let (n2, x) = ty(acc2, f.typ)
+          (n2, { f with typ = x }))
+
+        (next, { c with fields = fs }))
+
+      (a, ProgramTypes.TypeDeclaration.Definition.Enum(cs))
+
+  let (s2, bs) = bounds(s1, visit, t.declaration.bounds)
+  (s2, { t with declaration = { t.declaration with definition = def, bounds = bs } })
+
+
+let trait_(
+  s: 's,
+  visit: ('s, Reference, Option<Location>) -> ('s * Option<Location>),
+  t: ProgramTypes.Trait.Trait)
+  : ('s * ProgramTypes.Trait.Trait) =
+  let (s1, bs) = bounds(s, visit, t.bounds)
+  let (s2, ms) = mapS(s1, t.methods, fun(acc, m) ->
+    let (a1, ps) = parameters(acc, visit, m.parameters)
+    let (a2, ret) = typeRef(a1, visit, m.returnType)
+    let (a3, mbs) = bounds(a2, visit, m.bounds)
+    (a3, { m with parameters = ps, returnType = ret, bounds = mbs }))
+
+  (s2, { t with bounds = bs, methods = ms })
+
+
+let traitImpl(
+  s: 's,
+  visit: ('s, Reference, Option<Location>) -> ('s * Option<Location>),
+  i: ProgramTypes.TraitImpl.TraitImpl)
+  : ('s * ProgramTypes.TraitImpl.TraitImpl) =
+  let (s1, tr) =
+    traitRef(s, visit, ProgramTypes.TraitRef { trait_ = i.trait_, typeArgs = i.traitTypeArgs })
+
+  let (s2, self) = typeRef(s1, visit, i.self)
+  let (s3, bs) = bounds(s2, visit, i.bounds)
+  let (s4, ms) = mapS(s3, i.methods, fun(acc, (name, nr)) ->
+    let (next, n) = fnName(acc, visit, nr)
+    (next, (name, n)))
+
+  (
+    s4,
+    { i with
+        trait_ = tr.trait_
+        traitTypeArgs = tr.typeArgs
+        self = self
+        bounds = bs
+        methods = ms })
+
+
+/// Collects each reference with the name it was written as.
+let collect(
+  names: Names,
+  reference: Reference,
+  location: Option<Location>)
+  : (Names * Option<Location>) =
+  ([ (reference, location), ...names ], location)
+
+
+/// Names in an item, in walk order.
+let capture(
+  walk: (Names, (Names, Reference, Option<Location>) -> (Names * Option<Location>)) -> (Names * 'x))
+  : Names =
+  let (names, _) = walk([], collect)
+  Stdlib.List.reverse(names)
+
+
+/// The declaration <param op> adds and the names its references use.
+let declaration(op: ProgramTypes.PackageOp): Option<(Reference * Names)> =
+  match op with
+  | AddType(t) -> Some((Reference.PackageType(t.hash), capture(fun(s, v) -> typeDecl(s, v, t))))
+  | AddFn(f) -> Some((Reference.PackageFn(f.hash), capture(fun(s, v) -> fn(s, v, f))))
+  | AddValue(x) -> Some((Reference.PackageValue(x.hash), capture(fun(s, v) -> value(s, v, x))))
+  | AddTrait(t) -> Some((Reference.PackageTrait(t.hash), capture(fun(s, v) -> trait_(s, v, t))))
+  | AddTraitImpl(i) ->
+    Some((Reference.PackageTraitImpl(i.hash), capture(fun(s, v) -> traitImpl(s, v, i))))
+  | AddTest(t) -> Some((Reference.PackageTest(t.hash), capture(fun(s, v) -> packageTest(s, v, t))))
+  | _ -> None
+
+
+/// Puts <param names> back on the references in walk order: the location each one shows. None
+/// when the names don't fit the item: a different reference at some position, or a count that
+/// doesn't match.
+let patchWith(
+  names: Names,
+  walk: (Names, (Names, Reference, Option<Location>) -> (Names * Option<Location>)) -> (Names * 'x))
+  : Option<'x> =
+  // a mismatch leaves a marker the result is checked for
+  let marker = [ (Reference.PackageType(ProgramTypes.Hash.Hash("")), None) ]
+  let (remaining, item) = walk(names, fun(rest, reference, location) ->
+    match rest with
+    | [(expected, saved), ...more] when expected == reference -> (more, saved)
+    | _ -> (marker, location))
+
+  if Stdlib.List.isEmpty(remaining) then Some(item) else None
+
+
+// -- the names a body binds (F#'s `Hashing.boundNames`), for `keepMeaning` ----------
+
+let letPatternVars(p: ProgramTypes.LetPattern): List<String> =
+  match p with
+  | LPVariable(_, name) -> [ name ]
+  | LPTuple(_, first, second, rest) ->
+    Stdlib.List.flatten(
+      [ letPatternVars(first)
+        letPatternVars(second)
+        Stdlib.List.flatten(Stdlib.List.map(rest, letPatternVars)) ])
+  | _ -> []
+
+
+let matchPatternVars(p: ProgramTypes.MatchPattern): List<String> =
+  let all = fun ps -> Stdlib.List.flatten(Stdlib.List.map(ps, matchPatternVars))
+  match p with
+  | MPVariable(_, name) -> [ name ]
+  | MPEnum(_, _, fields) -> all(fields)
+  | MPTuple(_, first, second, rest) -> all(Stdlib.List.concat([ first, second ], rest))
+  | MPList(_, pats) -> all(pats)
+  | MPListCons(_, head, tail) -> all([ head, tail ])
+  | MPOr(_, pats) -> Stdlib.List.unique(all(pats))
+  | MPAs(_, pat, name) -> Stdlib.List.concat(matchPatternVars(pat), [ name ])
+  | MPRecord(_, fields) -> all(Stdlib.List.map(fields, fun((_, fp)) -> fp))
+  | _ -> []
+
+
+/// Every name a binder anywhere in <param e> introduces.
+let boundNames(e: ProgramTypes.Expr): List<String> =
+  let lambdaVars = fun pats -> Stdlib.List.flatten(Stdlib.List.map(pats, letPatternVars))
+  let own =
+    match e with
+    | ELet(_, pat, _, _) -> letPatternVars(pat)
+    | ELambda(_, pats, _) -> lambdaVars(pats)
+    | EMatch(_, _, cases) ->
+      Stdlib.List.flatten(Stdlib.List.map(cases, fun c -> matchPatternVars(c.pat)))
+    | EPipe(_, _, parts) ->
+      parts
+      |> Stdlib.List.map(fun p ->
+        match p with
+        | EPipeLambda(_, pats, _) -> lambdaVars(pats)
+        | _ -> [])
+      |> Stdlib.List.flatten
+    | _ -> []
+
+  Stdlib.List.concat(own, Stdlib.List.flatten(Stdlib.List.map(subExprs(e), boundNames)))
+
+
+let subExprs(e: ProgramTypes.Expr): List<ProgramTypes.Expr> =
+  match e with
+  | EString(_, segments) ->
+    segments
+    |> Stdlib.List.filterMap(fun s ->
+      match s with
+      | StringInterpolation(x) -> Some(x)
+      | _ -> None)
+  | EIf(_, c, t, el) -> Stdlib.List.concat([ c, t ], Stdlib.Option.toList(el))
+  | EPipe(_, lhs, parts) ->
+    let inParts =
+      parts
+      |> Stdlib.List.map(fun p ->
+        match p with
+        | EPipeLambda(_, _, body) -> [ body ]
+        | EPipeInfix(_, _, rhs, _) -> [ rhs ]
+        | EPipeFnCall(_, _, _, args, _) -> args
+        | EPipeEnum(_, _, _, fields) -> fields
+        | EPipeVariable(_, _, args) -> args)
+      |> Stdlib.List.flatten
+
+    [ lhs, ...inParts ]
+  | EMatch(_, arg, cases) ->
+    let inCases =
+      cases
+      |> Stdlib.List.map(fun c ->
+        Stdlib.List.concat(Stdlib.Option.toList(c.whenCondition), [ c.rhs ]))
+      |> Stdlib.List.flatten
+
+    [ arg, ...inCases ]
+  | ELet(_, _, value, body) -> [ value, body ]
+  | EList(_, items) -> items
+  | EDict(_, pairs) ->
+    pairs
+    |> Stdlib.List.map(fun((k, v)) -> [ k, v ])
+    |> Stdlib.List.flatten
+  | ETuple(_, a, b, rest) -> Stdlib.List.concat([ a, b ], rest)
+  | EApply(_, f, _, args) -> [ f, ...args ]
+  | ELambda(_, _, body) -> [ body ]
+  | EInfix(_, _, l, r, _) -> [ l, r ]
+  | ERecord(_, _, _, fields) -> Stdlib.List.map(fields, fun((_, x)) -> x)
+  | ERecordFieldAccess(_, r, _) -> [ r ]
+  | ERecordUpdate(_, r, updates) -> [ r, ...Stdlib.List.map(updates, fun((_, x)) -> x) ]
+  | EEnum(_, _, _, _, fields) -> fields
+  | EUnwrap(_, x) -> [ x ]
+  | EStatement(_, first, next) -> [ first, next ]
+  | _ -> []

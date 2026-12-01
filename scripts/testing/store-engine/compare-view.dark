@@ -356,6 +356,50 @@ match args with
       fun path -> Builtin.pmImplPathsBelow(branchId, path),
       fun path -> Darklang.SCM.Search.implPathsBelow(ix, branchId, path))
 
+    // the reference walk: stored names, full search, callers, named references
+    let scenSources =
+      Darklang.SCM.View.liveBindings(ix, branchId)
+      |> Stdlib.List.indexedMap(fun(i, x) -> (i, x))
+      |> Stdlib.List.filterMap(fun((i, (l, t))) -> if l.owner == "Scen" || i % 37 == 0 then Some((l, t)) else None)
+    check("storedReferenceSnapshots", [ scenSources, [] ],
+      fun srcs -> Darklang.SCM.PackageOps.storedReferenceSnapshots(srcs),
+      fun srcs -> Darklang.SCM.View.storedReferenceSnapshots(r, srcs))
+    let loc3 = fun(o, m, n) ->
+      Darklang.LanguageTools.ProgramTypes.PackageLocation
+        { owner = o, modules = (if m == "" then [] else Stdlib.String.split(m, ".")), name = n }
+    let depTargets =
+      [ [ (loc3("Scen", "M", "f2"), Darklang.LanguageTools.ProgramTypes.ItemKind.Fn) ]
+        [ (loc3("Scen", "M", "f"), Darklang.LanguageTools.ProgramTypes.ItemKind.Fn) ]
+        [ (loc3("Scen", "M", "a"), Darklang.LanguageTools.ProgramTypes.ItemKind.Value) ]
+        [ (loc3("Darklang", "Stdlib.List", "map"), Darklang.LanguageTools.ProgramTypes.ItemKind.Fn)
+          (loc3("Darklang", "Stdlib.String", "join"), Darklang.LanguageTools.ProgramTypes.ItemKind.Fn) ]
+        [ (loc3("Darklang", "Stdlib.Option", "Option"), Darklang.LanguageTools.ProgramTypes.ItemKind.Type) ] ]
+    let sortedDeps = fun result ->
+      result |> Stdlib.Result.map(fun xs -> Stdlib.List.sortBy(xs, fun((h, l, k)) -> (Darklang.LanguageTools.ProgramTypes.hashToString(h), l.owner, Stdlib.String.join(l.modules, "."), l.name)))
+    check("dependents", depTargets,
+      fun ts -> sortedDeps(Darklang.SCM.Deps.dependents(branchId, ts)),
+      fun ts -> sortedDeps(Darklang.SCM.View.dependents(r, deps, branchId, ts)))
+    // a caller's indexed names come in SQLite's row order, which no query states: compared sorted
+    let keyOfLoc = fun l -> Stdlib.String.join([ l.owner, ...Stdlib.List.append(l.modules, l.name) ], ".")
+    let keyOfRef = fun t -> Darklang.LanguageTools.ProgramTypes.hashToString(Darklang.LanguageTools.ProgramTypes.Reference.hash(t))
+    let sortedEdges = fun result ->
+      result
+      |> Stdlib.Result.map(fun xs ->
+        Stdlib.List.sortBy(xs, fun((l, c, t, n)) -> (keyOfLoc(l), keyOfRef(c), keyOfRef(t), keyOfLoc(n))))
+    check("namedReferences", [ scenSources, [] ],
+      fun srcs -> sortedEdges(Darklang.SCM.Deps.namedReferencesFor(branchId, srcs)),
+      fun srcs -> sortedEdges(Darklang.SCM.View.namedReferences(r, deps, branchId, srcs)))
+    let fullQueries =
+      [ q([ "Scen", "M" ], "", false, [], false)
+        q([ "Darklang", "Stdlib", "Option" ], "", false, [], false)
+        q([], "split lines", true, [], false)
+        q([], "Scen.M", true, [], false)
+        q([ "Darklang", "Stdlib" ], "str", true, [ moduleKind ], false)
+        q([ "Darklang" ], "json", true, [ typeKind ], false) ]
+    check("search", fullQueries,
+      fun query -> Darklang.LanguageTools.PackageManager.Search.search(branchId, query),
+      fun query -> Darklang.SCM.Search.search(r, branchId, query))
+
     // items are content, the same from every branch: asked once, on main
     if branchText == Darklang.Store.Engine.mainBranch then
       let items =

@@ -1207,13 +1207,12 @@ let referenceOrder(target: LanguageTools.ProgramTypes.Reference): Int64 =
   | PackageTest(_) -> 5
 
 
-/// The reference names <param branchId> has saved for each of <param targets>, as of
-/// <param before>: `pmReferenceNameOverrides`. Main's renames and saved names, then the
-/// branch's own and what its ancestors below main committed, applied in stamp order.
-let referenceNameOverrides(
+/// Every reference name <param branchId> has saved, as of <param before>: main's renames and
+/// saved names, then the branch's own and what its ancestors below main committed, applied in
+/// stamp order (F#'s `ReferenceNames.loadAt`).
+let referenceNameState(
   r: Store.Engine.Reader,
   branchId: Uuid,
-  targets: List<LanguageTools.ProgramTypes.Reference>,
   before: Option<String>)
   : List<LanguageTools.ProgramTypes.ReferenceNamesSnapshot> =
   let ix = r.index
@@ -1245,11 +1244,327 @@ let referenceNameOverrides(
   Stdlib.List.concat(mainOps, overlay)
   |> Stdlib.List.filterMap(fun e -> decodedOp(r, e))
   |> Stdlib.List.fold([], fun(state, op) -> PackageOps.applyReferenceNames(state, op))
+
+
+/// F#'s order for a `(location, reference)` key.
+let snapshotOrder(
+  s: LanguageTools.ProgramTypes.ReferenceNamesSnapshot)
+  : (String * String * String * Int64 * String) =
+  (
+    s.location.owner,
+    Stdlib.String.join(s.location.modules, "."),
+    s.location.name,
+    referenceOrder(s.target),
+    LanguageTools.ProgramTypes.hashToString(LanguageTools.ProgramTypes.Reference.hash(s.target)))
+
+
+/// The reference names <param branchId> has saved for each of <param targets>, as of
+/// <param before>: `pmReferenceNameOverrides`.
+let referenceNameOverrides(
+  r: Store.Engine.Reader,
+  branchId: Uuid,
+  targets: List<LanguageTools.ProgramTypes.Reference>,
+  before: Option<String>)
+  : List<LanguageTools.ProgramTypes.ReferenceNamesSnapshot> =
+  referenceNameState(r, branchId, before)
   |> Stdlib.List.filter(fun s -> Stdlib.List.contains(targets, s.target))
-  |> Stdlib.List.sortBy(fun s ->
+  |> Stdlib.List.sortBy(snapshotOrder)
+
+
+/// The names the stored declaration <param target> uses for its references, in walk order.
+let storedNames(
+  r: Store.Engine.Reader,
+  target: LanguageTools.ProgramTypes.Reference)
+  : Option<LanguageTools.ReferenceWalk.Names> =
+  match target with
+  | PackageType(h) ->
+    getType(r, h)
+    |> Stdlib.Option.map(fun t ->
+      LanguageTools.ReferenceWalk.capture(fun(s, v) ->
+        LanguageTools.ReferenceWalk.typeDecl(s, v, t)))
+  | PackageFn(h) ->
+    getFn(r, h)
+    |> Stdlib.Option.map(fun f ->
+      LanguageTools.ReferenceWalk.capture(fun(s, v) -> LanguageTools.ReferenceWalk.fn(s, v, f)))
+  | PackageValue(h) ->
+    getValue(r, h)
+    |> Stdlib.Option.map(fun x ->
+      LanguageTools.ReferenceWalk.capture(fun(s, v) -> LanguageTools.ReferenceWalk.value(s, v, x)))
+  | PackageTrait(h) ->
+    getTrait(r, h)
+    |> Stdlib.Option.map(fun t ->
+      LanguageTools.ReferenceWalk.capture(fun(s, v) -> LanguageTools.ReferenceWalk.trait_(s, v, t)))
+  | PackageTraitImpl(h) ->
+    getTraitImpl(r, h)
+    |> Stdlib.Option.map(fun i ->
+      LanguageTools.ReferenceWalk.capture(fun(s, v) ->
+        LanguageTools.ReferenceWalk.traitImpl(s, v, i)))
+  | PackageTest(h) ->
+    getTest(r, h)
+    |> Stdlib.Option.map(fun t ->
+      LanguageTools.ReferenceWalk.capture(fun(s, v) ->
+        LanguageTools.ReferenceWalk.packageTest(s, v, t)))
+
+
+/// The reference names the stored declarations of <param sources> use: `pmStoredReferenceSnapshots`.
+let storedReferenceSnapshots(
+  r: Store.Engine.Reader,
+  sources:
+    List<(LanguageTools.ProgramTypes.PackageLocation * LanguageTools.ProgramTypes.Reference)>)
+  : List<LanguageTools.ProgramTypes.ReferenceNamesSnapshot> =
+  let distinctSources = Stdlib.List.uniqueBy(sources, fun s -> s)
+  let originals =
+    distinctSources
+    |> Stdlib.List.map(fun((_, target)) -> target)
+    |> Stdlib.List.uniqueBy(fun t -> t)
+    |> Stdlib.List.map(fun t -> (t, storedNames(r, t)))
+
+  distinctSources
+  |> Stdlib.List.filterMap(fun((location, target)) ->
+    originals
+    |> Stdlib.List.findFirst(fun((t, _)) -> t == target)
+    |> Stdlib.Option.andThen(fun((_, names)) -> names)
+    |> Stdlib.Option.map(fun names ->
+      LanguageTools.ProgramTypes.ReferenceNamesSnapshot
+        { location = location, target = target, names = names, restating = None }))
+
+
+/// <param state>'s names for (<param location>, <param target>), or <param original> when it
+/// has none or they no longer fit (F# raises there).
+let effectiveNames(
+  state: List<LanguageTools.ProgramTypes.ReferenceNamesSnapshot>,
+  location: Location,
+  target: LanguageTools.ProgramTypes.Reference,
+  original: LanguageTools.ReferenceWalk.Names)
+  : LanguageTools.ReferenceWalk.Names =
+  match state |> Stdlib.List.findFirst(fun s -> s.location == location && s.target == target) with
+  | Some(saved) -> saved.names
+  | None -> original
+
+
+/// The named dependency edges of <param hashes>: (indexed names by caller hash, the callers that
+/// name one target twice), as F#'s `indexedNames` reads them.
+let indexedNames(
+  d: Store.Engine.Deps,
+  hashes: List<String>)
+  : (Dict<String, LanguageTools.ReferenceWalk.Names> * List<String>) =
+  hashes
+  |> Stdlib.List.unique
+  |> Stdlib.List.fold((Dict {}, []), fun((indexed, ambiguous), h) ->
+    let named =
+      Store.Engine.dependencies(d, h)
+      |> Stdlib.List.filter(fun((_, _, loc)) -> loc != "")
+      // the store's key order, then each prepended, as the F# fold leaves them
+      |> Stdlib.List.sortBy(fun((dh, kind, loc)) -> (dh, kind, loc))
+      |> Stdlib.List.filterMap(fun((dh, kind, loc)) ->
+        match LanguageTools.ProgramTypes.ItemKind.fromString(kind), locationOf(loc) with
+        | Some(k), Some(l) ->
+          Some(
+            (
+              LanguageTools.ProgramTypes.Reference.fromHashAndKind(
+                LanguageTools.ProgramTypes.Hash.Hash(dh),
+                k),
+              Some(l)))
+        | _ -> None)
+
+    let targets = Stdlib.List.map(named, fun((t, _)) -> t)
+    let twice = Stdlib.List.length(Stdlib.List.unique(targets)) < Stdlib.List.length(targets)
     (
-      s.location.owner,
-      Stdlib.String.join(s.location.modules, "."),
-      s.location.name,
-      referenceOrder(s.target),
-      LanguageTools.ProgramTypes.hashToString(LanguageTools.ProgramTypes.Reference.hash(s.target))))
+      if Stdlib.List.isEmpty(named) then
+        indexed
+      else
+        Stdlib.Dict.set(indexed, h, Stdlib.List.reverse(named)),
+      if twice then [ h, ...ambiguous ] else ambiguous))
+
+
+/// Every binding the view of <param branchId> holds, by name: (location, reference).
+let liveBindings(
+  ix: Index,
+  branchId: Uuid)
+  : List<(Location * LanguageTools.ProgramTypes.Reference)> =
+  visibleNames(ix, branchId, ViewMode.Own)
+  |> Stdlib.List.filter(fun row -> row.hash != "")
+  |> Stdlib.List.filterMap(fun row ->
+    LanguageTools.ProgramTypes.ItemKind.fromString(row.kind)
+    |> Stdlib.Option.map(fun k ->
+      (
+        Location
+          { owner = row.owner
+            modules = if row.modules == "" then [] else Stdlib.String.split(row.modules, ".")
+            name = row.name },
+        LanguageTools.ProgramTypes.Reference.fromHashAndKind(
+          LanguageTools.ProgramTypes.Hash.Hash(row.hash),
+          k))))
+  |> Stdlib.List.sortBy(fun((l, _)) -> (l.owner, Stdlib.String.join(l.modules, "."), l.name))
+
+
+/// The stored names of each target in <param targets>, or an error when any body is gone.
+let originalsOf(
+  r: Store.Engine.Reader,
+  targets: List<LanguageTools.ProgramTypes.Reference>)
+  : Result<
+  List<(LanguageTools.ProgramTypes.Reference * LanguageTools.ReferenceWalk.Names)>,
+  String> =
+  let stored =
+    targets
+    |> Stdlib.List.unique
+    |> Stdlib.List.map(fun t -> (t, storedNames(r, t)))
+
+  if Stdlib.List.any(stored, fun((_, names)) -> Stdlib.Option.isNone(names)) then
+    Error(Deps.readErrorToString(Deps.ReadError.StoredDeclarationMissing))
+  else
+    Ok(
+      stored
+      |> Stdlib.List.filterMap(fun((t, names)) -> names |> Stdlib.Option.map(fun n -> (t, n))))
+
+
+/// Each caller's references with the names it follows on <param branchId>: `pmNamedReferences`.
+/// All the view's bindings when <param sources> is empty.
+let namedReferences(
+  r: Store.Engine.Reader,
+  d: Store.Engine.Deps,
+  branchId: Uuid,
+  sources: List<(Location * LanguageTools.ProgramTypes.Reference)>)
+  : Result<
+  List<
+    (Location *
+     LanguageTools.ProgramTypes.Reference *
+     LanguageTools.ProgramTypes.Reference *
+     Location)>,
+  String> =
+  let state = referenceNameState(r, branchId, None)
+  let live =
+    if Stdlib.List.isEmpty(sources) then
+      liveBindings(r.index, branchId)
+    else
+      Stdlib.List.uniqueBy(sources, fun s -> s)
+
+  let hashes =
+    live
+    |> Stdlib.List.map(fun((_, t)) ->
+      LanguageTools.ProgramTypes.hashToString(LanguageTools.ProgramTypes.Reference.hash(t)))
+    |> Stdlib.List.unique
+
+  let (indexed, ambiguous) = indexedNames(d, hashes)
+  let affected = Stdlib.List.map(state, fun s -> s.target)
+  let hashText = fun t ->
+    LanguageTools.ProgramTypes.hashToString(LanguageTools.ProgramTypes.Reference.hash(t))
+
+  let needsBody = fun t ->
+    Stdlib.List.contains(affected, t) || Stdlib.List.contains(ambiguous, hashText(t))
+
+  let bodies =
+    live
+    |> Stdlib.List.map(fun((_, t)) -> t)
+    |> Stdlib.List.filter(needsBody)
+
+  originalsOf(r, bodies)
+  |> Stdlib.Result.map(fun originals ->
+    live
+    |> Stdlib.List.map(fun((name, caller)) ->
+      let names =
+        match originals |> Stdlib.List.findFirst(fun((t, _)) -> t == caller) with
+        | Some((_, original)) -> effectiveNames(state, name, caller, original)
+        | None -> Stdlib.Dict.get(indexed, hashText(caller)) |> Stdlib.Option.withDefault([])
+
+      names
+      |> Stdlib.List.filterMap(fun((target, referenceName)) ->
+        referenceName |> Stdlib.Option.map(fun rn -> (name, caller, target, rn))))
+    |> Stdlib.List.flatten
+    |> Stdlib.List.uniqueBy(fun e -> e))
+
+
+/// The callers of <param targets> on <param branchId>, following each caller's saved reference
+/// names: `pmDependents`.
+let dependents(
+  r: Store.Engine.Reader,
+  d: Store.Engine.Deps,
+  branchId: Uuid,
+  targets: List<(Location * LanguageTools.ProgramTypes.ItemKind)>)
+  : Result<
+  List<(LanguageTools.ProgramTypes.Hash * Location * LanguageTools.ProgramTypes.ItemKind)>,
+  String> =
+  let ix = r.index
+  let state = referenceNameState(r, branchId, None)
+  let kindText = fun k -> LanguageTools.ProgramTypes.ItemKind.toString(k)
+  let wanted = targets |> Stdlib.List.map(fun((l, k)) -> (kindText(k), Store.Engine.locationKey(l)))
+  let byIndex =
+    Stdlib.Dict.keys(d.table)
+    |> Stdlib.List.filter(fun item ->
+      Store.Engine.dependencies(d, item)
+      |> Stdlib.List.any(fun((_, kind, loc)) ->
+        loc != "" && Stdlib.List.contains(wanted, (kind, loc))))
+    |> Stdlib.List.sort
+
+  let renamedCallers =
+    state
+    |> Stdlib.List.sortBy(snapshotOrder)
+    |> Stdlib.List.filterMap(fun s ->
+      if
+        Stdlib.List.any(s.names, fun((target, current)) ->
+          Stdlib.List.any(targets, fun((l, k)) ->
+            LanguageTools.ProgramTypes.Reference.kind(target) == k && current == Some(l)))
+      then
+        Some(
+          LanguageTools.ProgramTypes.hashToString(
+            LanguageTools.ProgramTypes.Reference.hash(s.target)))
+      else
+        None)
+
+  let hashes = Stdlib.List.uniqueBy(Stdlib.List.concat(byIndex, renamedCallers), fun h -> h)
+  let visible =
+    visibleNames(ix, branchId, ViewMode.Own) |> Stdlib.List.filter(fun row -> row.hash != "")
+
+  let batch =
+    hashes
+    |> Stdlib.List.map(fun h ->
+      visible
+      |> Stdlib.List.filter(fun row -> row.hash == h)
+      |> Stdlib.List.filterMap(fun row ->
+        LanguageTools.ProgramTypes.ItemKind.fromString(row.kind)
+        |> Stdlib.Option.map(fun k ->
+          (
+            LanguageTools.ProgramTypes.Hash.Hash(h),
+            Location
+              { owner = row.owner
+                modules = if row.modules == "" then [] else Stdlib.String.split(row.modules, ".")
+                name = row.name },
+            k))))
+    |> Stdlib.List.flatten
+
+  let (_, ambiguous) = indexedNames(d, hashes)
+  if Stdlib.List.isEmpty(state) && Stdlib.List.isEmpty(ambiguous) then
+    Ok(batch)
+  else
+    let affected = Stdlib.List.map(state, fun s -> s.target)
+    let targetOf = fun((h, _, k)) -> LanguageTools.ProgramTypes.Reference.fromHashAndKind(h, k)
+    let needsBody = fun t ->
+      Stdlib.List.contains(affected, t)
+      || Stdlib.List.contains(
+        ambiguous,
+        LanguageTools.ProgramTypes.hashToString(LanguageTools.ProgramTypes.Reference.hash(t)))
+
+    let bodies =
+      batch
+      |> Stdlib.List.map(targetOf)
+      |> Stdlib.List.filter(needsBody)
+
+    originalsOf(r, bodies)
+    |> Stdlib.Result.map(fun originals ->
+      batch
+      |> Stdlib.List.filter(fun dep ->
+        let target = targetOf(dep)
+        let (_, location, _) = dep
+        if Stdlib.Bool.not(needsBody(target)) then
+          true
+        else
+          let original =
+            originals
+            |> Stdlib.List.findFirst(fun((t, _)) -> t == target)
+            |> Stdlib.Option.map(fun((_, n)) -> n)
+            |> Stdlib.Option.withDefault([])
+
+          effectiveNames(state, location, target, original)
+          |> Stdlib.List.any(fun((ref, loc)) ->
+            Stdlib.List.any(targets, fun((l, k)) ->
+              LanguageTools.ProgramTypes.Reference.kind(ref) == k && loc == Some(l)))))
