@@ -1145,3 +1145,111 @@ let bindings(r: Store.Engine.Reader, f: Bindings.BindingFilter): List<Bindings.B
           hash = hash
           originTs = ""
           previous = None })
+
+
+/// Whether a reader sees op <param e>: its own ops always, anyone else's once committed; with a
+/// cutoff, only what was stamped (and, for others', committed) by then.
+let opVisible(ix: Index, e: OpEntry, own: Bool, before: Option<String>): Bool =
+  let committed = own || e.commit != ""
+  match before with
+  | None -> committed
+  | Some(cutoff) ->
+    let commitStamp =
+      Stdlib.Dict.get(ix.commits, e.commit)
+      |> Stdlib.Option.andThen(fun v -> Stdlib.String.split(v, "\t") |> Stdlib.List.getAt(3))
+
+    let committedInTime =
+      match commitStamp with
+      | Some(stamp) -> stamp <= cutoff
+      | None -> false
+
+    committed && e.ts <= cutoff && (own || committedInTime)
+
+
+let kindOfEntry(ix: Index, e: OpEntry): String =
+  Stdlib.Dict.get(ix.opLog, e.branch + "\t" + e.id)
+  |> Stdlib.Option.andThen(fun v -> Stdlib.String.split(v, "\t") |> Stdlib.List.getAt(2))
+  |> Stdlib.Option.withDefault("")
+
+
+let decodedOp(r: Store.Engine.Reader, e: OpEntry): Option<LanguageTools.ProgramTypes.PackageOp> =
+  opAt(r, e.where)
+
+
+/// One branch's own name-changing ops, for undo: `pmRevisionOperations`. Only committed ones
+/// when <param inherited> or with a cutoff.
+let revisionOperations(
+  r: Store.Engine.Reader,
+  scope: Uuid,
+  inherited: Bool,
+  before: Option<String>)
+  : List<(String * String * LanguageTools.ProgramTypes.PackageOp)> =
+  let ix = r.index
+  let own = Stdlib.Bool.not(inherited || Stdlib.Option.isSome(before))
+  let kinds = [ "set-name", "unbind", "rename", "reference-names", "decision" ]
+  opEntries(ix)
+  |> Stdlib.List.filter(fun e ->
+    e.branch == branchKey(scope)
+    && Stdlib.List.contains(kinds, kindOfEntry(ix, e))
+    && opVisible(ix, e, own, before))
+  |> Stdlib.List.sortBy(fun e -> (e.ts, e.seq))
+  |> Stdlib.List.filterMap(fun e ->
+    decodedOp(r, e) |> Stdlib.Option.map(fun op -> (e.id, e.ts, op)))
+
+
+let referenceOrder(target: LanguageTools.ProgramTypes.Reference): Int64 =
+  match target with
+  | PackageType(_) -> 0
+  | PackageValue(_) -> 1
+  | PackageFn(_) -> 2
+  | PackageTrait(_) -> 3
+  | PackageTraitImpl(_) -> 4
+  | PackageTest(_) -> 5
+
+
+/// The reference names <param branchId> has saved for each of <param targets>, as of
+/// <param before>: `pmReferenceNameOverrides`. Main's renames and saved names, then the
+/// branch's own and what its ancestors below main committed, applied in stamp order.
+let referenceNameOverrides(
+  r: Store.Engine.Reader,
+  branchId: Uuid,
+  targets: List<LanguageTools.ProgramTypes.Reference>,
+  before: Option<String>)
+  : List<LanguageTools.ProgramTypes.ReferenceNamesSnapshot> =
+  let ix = r.index
+  let branch = branchKey(branchId)
+  let isMain = branch == Store.Engine.mainBranch
+  let kinds = [ "rename", "reference-names", "decision" ]
+  let all =
+    opEntries(ix) |> Stdlib.List.filter(fun e -> Stdlib.List.contains(kinds, kindOfEntry(ix, e)))
+
+  let ordered = fun es -> Stdlib.List.sortBy(es, fun e -> (e.ts, e.id))
+  let mainOps =
+    all
+    |> Stdlib.List.filter(fun e ->
+      e.branch == Store.Engine.mainBranch && opVisible(ix, e, isMain, before))
+    |> ordered
+
+  let below =
+    Store.Engine.chain(ix, branch) |> Stdlib.List.filter(fun b -> b != Store.Engine.mainBranch)
+
+  let overlay =
+    if isMain then
+      []
+    else
+      all
+      |> Stdlib.List.filter(fun e ->
+        Stdlib.List.contains(below, e.branch) && opVisible(ix, e, e.branch == branch, before))
+      |> ordered
+
+  Stdlib.List.concat(mainOps, overlay)
+  |> Stdlib.List.filterMap(fun e -> decodedOp(r, e))
+  |> Stdlib.List.fold([], fun(state, op) -> PackageOps.applyReferenceNames(state, op))
+  |> Stdlib.List.filter(fun s -> Stdlib.List.contains(targets, s.target))
+  |> Stdlib.List.sortBy(fun s ->
+    (
+      s.location.owner,
+      Stdlib.String.join(s.location.modules, "."),
+      s.location.name,
+      referenceOrder(s.target),
+      LanguageTools.ProgramTypes.hashToString(LanguageTools.ProgramTypes.Reference.hash(s.target))))

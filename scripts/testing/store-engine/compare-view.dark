@@ -266,6 +266,30 @@ match args with
       fun((ordered, f)) -> sortedIf(ordered, Darklang.SCM.Bindings.query(f)),
       fun((ordered, f)) -> sortedIf(ordered, Darklang.SCM.View.bindings(r, f)))
 
+    // reference names and undo history
+    let refTargets =
+      Stdlib.Dict.toList(ix.items)
+      |> Stdlib.List.filterMap(fun((h, entry)) ->
+        let hash = Darklang.LanguageTools.ProgramTypes.Hash.Hash(h)
+        match Stdlib.String.split(entry, " ") |> Stdlib.List.head with
+        | Some("fn") -> Some(Darklang.LanguageTools.ProgramTypes.Reference.PackageFn(hash))
+        | Some("value") -> Some(Darklang.LanguageTools.ProgramTypes.Reference.PackageValue(hash))
+        | Some("type") -> Some(Darklang.LanguageTools.ProgramTypes.Reference.PackageType(hash))
+        | _ -> None)
+    let cutoffs = [ None, Some(since), Some("2026-11-20T00:00:00.000Z") ]
+    check("referenceNameOverrides",
+      branchIds |> Stdlib.List.map(fun b -> cutoffs |> Stdlib.List.map(fun c -> (b, c))) |> Stdlib.List.flatten |> Stdlib.List.filter(fun _ -> onMain),
+      fun((b, c)) -> Darklang.SCM.PackageOps.referenceNameOverrides(b, refTargets, c),
+      fun((b, c)) -> Darklang.SCM.View.referenceNameOverrides(r, b, refTargets, c))
+    check("revisionOperations",
+      branchIds
+      |> Stdlib.List.map(fun b ->
+        [ (b, false, None), (b, true, None), (b, false, Some(since)), (b, true, Some("2026-11-20T00:00:00.000Z")) ])
+      |> Stdlib.List.flatten
+      |> Stdlib.List.filter(fun _ -> onMain),
+      fun((b, i, c)) -> Builtin.pmRevisionOperations(b, i, c),
+      fun((b, i, c)) -> Darklang.SCM.View.revisionOperations(r, b, i, c))
+
     // the same on every view: asked once, on main
     check("ops", Stdlib.List.filter(opQueries, fun _ -> onMain),
       fun((f, n)) -> Darklang.SCM.PackageOps.query(f, n),
