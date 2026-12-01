@@ -11,16 +11,18 @@ let fields(b: Bytes, at: Int64, n: Int64, acc: List<Bytes>): (List<Bytes> * Int6
 let text(b: Bytes): String =
   Stdlib.Utf8.decode(b) |> Stdlib.Result.withDefault("")
 
-/// The ops of the dump, in order
-let rows(b: Bytes, at: Int64, acc: List<Darklang.Store.Engine.Op>): List<Darklang.Store.Engine.Op> =
-  match fields(b, at, 6, []) with
-  | ([ id, branch, ts, commit, _, blob ], next) when next > 0 ->
+/// The ops of the dump, in order, each with its `opmeta` line
+let rows(b: Bytes, at: Int64, acc: List<(Darklang.Store.Engine.Op * String)>): List<(Darklang.Store.Engine.Op * String)> =
+  match fields(b, at, 9, []) with
+  | ([ id, branch, ts, commit, _, blob, created, authoredOn, source ], next) when next > 0 ->
     match Darklang.LanguageTools.BinarySerialization.opOfBlob(blob) with
     | Some(op) ->
       let o =
         Darklang.Store.Engine.Op
           { id = text(id), branch = text(branch), ts = text(ts), committed = text(commit) != "", op = op, blob = Some(blob) }
-      rows(b, next, [ o, ...acc ])
+      let meta =
+        Darklang.Store.Engine.opMetaLine(text(branch), text(id), text(commit), text(created), text(authoredOn), text(source))
+      rows(b, next, [ (o, meta), ...acc ])
     | None ->
       Stdlib.printLine("cannot decode op " + text(id))
       rows(b, next, acc)
@@ -56,8 +58,15 @@ match args with
               if merged == "" && archived == "" then Ok(w2)
               else Darklang.Store.Engine.branchState(w2, id, merged, archived))
           | _ -> Ok(w1)))
+    let withCommits =
+      Stdlib.List.fold(lines(".commits"), registered, fun(acc, fields) ->
+        acc |> Stdlib.Result.andThen(fun w1 ->
+          match fields with
+          | [ hash, branch, message, originTs, created, parent, housekeeping ] ->
+            Darklang.Store.Engine.commitRow(w1, hash, branch, message, originTs, created, parent, housekeeping)
+          | _ -> Ok(w1)))
     let withBranches =
-      Stdlib.List.fold(lines(".bases"), registered, fun(acc, fields) ->
+      Stdlib.List.fold(lines(".bases"), withCommits, fun(acc, fields) ->
         acc |> Stdlib.Result.andThen(fun w1 ->
           match fields with
           | [ b, loc, hash ] -> Darklang.Store.Engine.recordBase(w1, b, loc, hash)
@@ -66,7 +75,10 @@ match args with
     let result =
       Stdlib.List.fold(chunks(all, 500, []), withBranches, fun(acc, chunk) ->
         acc |> Stdlib.Result.andThen(fun w1 ->
-          Darklang.Store.Engine.append(w1, chunk)))
+          Darklang.Store.Engine.appendWith(
+            w1,
+            Stdlib.List.map(chunk, Stdlib.Tuple2.first),
+            Stdlib.List.map(chunk, Stdlib.Tuple2.second))))
     Darklang.Store.Engine.closeWriter(w)
     match result with
     | Error(e) -> Stdlib.printLine("import: " + e)

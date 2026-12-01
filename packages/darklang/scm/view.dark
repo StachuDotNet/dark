@@ -496,3 +496,248 @@ let branches(ix: Index, f: Branches.BranchFilter): List<Branches.BranchInfo> =
 
     [ Branches.BranchInfo
         { id = b, name = "", parentId = "", merged = false, ops = 0, nameBases = bases } ]
+
+
+/// The first <param limit> of <param rows> as a page: all of them when it is negative, only the
+/// count when it is 0.
+let page(rows: List<'a>, limit: Int64): (Int64 * List<'a>) =
+  if limit == 0 then
+    (Stdlib.List.length(rows), [])
+  else
+    let kept = if limit < 0 then rows else Stdlib.List.take(rows, limit)
+    (Stdlib.List.length(kept), kept)
+
+
+/// One op the log holds, with what its SQLite row says beyond the op.
+type OpEntry =
+  { branch: String
+    id: String
+    seq: Int64
+    ts: String
+    where: String
+    commit: String
+    created: String
+    authoredOn: String
+    source: String }
+
+
+let opEntries(ix: Index): List<OpEntry> =
+  Stdlib.Dict.toList(ix.opLog)
+  |> Stdlib.List.filterMap(fun((k, v)) ->
+    let meta =
+      Stdlib.Dict.get(ix.opMeta, k)
+      |> Stdlib.Option.map(fun m -> Stdlib.String.split(m, "\t"))
+      |> Stdlib.Option.withDefault([ "", "", "", "" ])
+
+    match Stdlib.String.split(k, "\t"), Stdlib.String.split(v, "\t"), meta with
+    | [branch, id], [seq, ts, _, where], [commit, created, authoredOn, source] ->
+      Some(
+        OpEntry
+          { branch = branch
+            id = id
+            seq = Store.Engine.int(seq)
+            ts = ts
+            where = where
+            commit = commit
+            created = created
+            authoredOn = authoredOn
+            source = source })
+    | _ -> None)
+
+
+/// A stamp one second after <param ts> (`yyyy-MM-ddTHH:mm:ss.fffZ`), in the same form.
+let nextSecond(ts: String): String =
+  let whole = Stdlib.String.slice(ts, 0, 19) |> Stdlib.Result.withDefault(ts)
+  let fraction = Stdlib.String.slice(ts, 19, 23) |> Stdlib.Result.withDefault(".000")
+  match Stdlib.DateTime.parse(whole + "Z") with
+  | Ok(d) ->
+    let next = Stdlib.display(Stdlib.DateTime.addSeconds(d, 1))
+    Stdlib.String.dropLast(next, 1) + (if fraction == "" then ".000" else fraction) + "Z"
+  | Error(_) -> ts
+
+
+let opWithBlob(r: Store.Engine.Reader, e: OpEntry): PackageOps.OpRow =
+  let blob = Store.Engine.blobAt(r, e.where) |> Stdlib.Result.toOption
+  PackageOps.OpRow
+    { id = e.id
+      ts = e.ts
+      sizeBytes =
+        blob
+        |> Stdlib.Option.map(Stdlib.Bytes.length)
+        |> Stdlib.Option.withDefault(0)
+      source = ""
+      op = blob |> Stdlib.Option.andThen(LanguageTools.BinarySerialization.opOfBlob) }
+
+
+let opPage(
+  entries: List<OpEntry>,
+  limit: Int64,
+  row: OpEntry -> PackageOps.OpRow)
+  : PackageOps.OpPage =
+  let (total, kept) = page(entries, limit)
+  PackageOps.OpPage { total = total, ops = if limit == 0 then [] else Stdlib.List.map(kept, row) }
+
+
+let oldestFirst(entries: List<OpEntry>): List<OpEntry> =
+  Stdlib.List.sortBy(entries, fun e -> (e.ts, e.seq))
+
+
+let newestFirst(entries: List<OpEntry>): List<OpEntry> =
+  Stdlib.List.reverse(Stdlib.List.sortBy(entries, fun e -> e.seq))
+
+
+/// The ops <param f> selects, at most <param limit> of them: `scmOps`.
+let ops(r: Store.Engine.Reader, f: PackageOps.OpFilter, limit: Int64): PackageOps.OpPage =
+  let ix = r.index
+  let all = opEntries(ix)
+  let withBlob = fun e -> opWithBlob(r, e)
+  let landed = fun e ->
+    PackageOps.OpRow { id = e.id, ts = e.created, sizeBytes = 0, source = "", op = None }
+
+  let idRow = fun e ->
+    PackageOps.OpRow { id = e.id, ts = "", sizeBytes = 0, source = "", op = None }
+
+  let ownRow = fun e -> { opWithBlob(r, e) with source = e.source }
+  let paged = fun(entries, row) -> opPage(entries, limit, row)
+  let chainOf = fun b -> Store.Engine.chain(ix, branchKey(b))
+  let here = fun(b, e) -> e.branch == branchKey(b)
+  match f with
+  | Recent -> paged(newestFirst(all), withBlob)
+  | IdPrefix(prefix) ->
+    paged(
+      newestFirst(
+        Stdlib.List.filter(all, fun e -> Stdlib.String.startsWith(lower(e.id), lower(prefix)))),
+      withBlob)
+  | InCommit(hash) ->
+    paged(oldestFirst(Stdlib.List.filter(all, fun e -> e.commit == hash)), withBlob)
+  | Visible(b) ->
+    let chain = chainOf(b)
+    paged(
+      newestFirst(Stdlib.List.filter(all, fun e -> Stdlib.List.contains(chain, e.branch))),
+      withBlob)
+  | LandedSince(b, since) ->
+    let chain = chainOf(b)
+    let found =
+      all
+      |> Stdlib.List.filter(fun e -> Stdlib.List.contains(chain, e.branch) && e.created >= since)
+      |> Stdlib.List.sortBy(fun e -> (e.created, e.seq))
+
+    paged(found, landed)
+  | LandedLast ->
+    let last =
+      all
+      |> Stdlib.List.map(fun e -> e.created)
+      |> Stdlib.List.sort
+      |> Stdlib.List.last
+      |> Stdlib.Option.withDefault("")
+
+    let found =
+      all
+      |> Stdlib.List.filter(fun e -> e.created == last)
+      |> Stdlib.List.sortBy(fun e -> e.seq)
+
+    paged(found, landed)
+  | Ids(ids) ->
+    let found =
+      all
+      |> Stdlib.List.filter(fun e -> Stdlib.List.contains(ids, e.id))
+      |> Stdlib.List.sortBy(fun e -> e.seq)
+      |> Stdlib.List.uniqueBy(fun e -> e.id)
+
+    paged(oldestFirst(found), withBlob)
+  | Draft(b) ->
+    paged(oldestFirst(Stdlib.List.filter(all, fun e -> here(b, e) && e.commit == "")), withBlob)
+  | DraftIds(b) ->
+    let found =
+      all
+      |> Stdlib.List.filter(fun e -> here(b, e) && e.commit == "")
+      |> Stdlib.List.sortBy(fun e -> e.id)
+
+    paged(found, idRow)
+  | Own(b) ->
+    let found = Stdlib.List.filter(all, fun e -> here(b, e) && e.branch != Store.Engine.mainBranch)
+    paged(oldestFirst(found), ownRow)
+  | MergedFrom(b) ->
+    let found =
+      Stdlib.List.filter(all, fun e -> e.authoredOn == branchKey(b) && e.branch != branchKey(b))
+
+    paged(oldestFirst(found), withBlob)
+  | Main ->
+    paged(
+      oldestFirst(Stdlib.List.filter(all, fun e -> e.branch == Store.Engine.mainBranch)),
+      withBlob)
+  | NextStamp ->
+    let latest =
+      all
+      |> Stdlib.List.map(fun e -> e.ts)
+      |> Stdlib.List.sort
+      |> Stdlib.List.last
+
+    let ts =
+      match latest with
+      | Some(t) -> nextSecond(t)
+      | None -> ""
+
+    PackageOps.OpPage
+      { total = 1
+        ops = [ PackageOps.OpRow { id = "", ts = ts, sizeBytes = 0, source = "", op = None } ] }
+
+
+/// The commits <param f> selects, at most <param limit> of them: `scmCommits`.
+let commits(ix: Index, f: Commits.CommitFilter, limit: Int64): Commits.CommitPage =
+  // (order, branch, commit)
+  let all =
+    Stdlib.Dict.toList(ix.commits)
+    |> Stdlib.List.filterMap(fun((hash, v)) ->
+      match Stdlib.String.split(v, "\t") with
+      | [order, branch, message, originTs, created, parent, housekeeping] ->
+        let text =
+          Stdlib.Base16.decode(message)
+          |> Stdlib.Result.toOption
+          |> Stdlib.Option.andThen(fun b -> Stdlib.Utf8.decode(b) |> Stdlib.Result.toOption)
+          |> Stdlib.Option.withDefault("")
+
+        Some(
+          (
+            Store.Engine.int(order),
+            branch,
+            Commits.Commit
+              { hash = hash
+                message = text
+                originTs = originTs
+                createdAt = created
+                parent = parent
+                housekeeping = housekeeping != "0" }))
+      | _ -> None)
+
+  let byCreated = fun rows ->
+    rows
+    |> Stdlib.List.sortBy(fun((order, _, c)) -> (c.createdAt, order))
+    |> Stdlib.List.reverse
+
+  let rows =
+    match f with
+    | Recent -> byCreated(all)
+    | OnBranch(b) ->
+      all
+      |> Stdlib.List.filter(fun((_, branch, _)) -> branch == branchKey(b))
+      |> Stdlib.List.sortBy(fun((order, _, _)) -> order)
+      |> Stdlib.List.reverse
+    | HashPrefix(prefix) ->
+      all
+      |> Stdlib.List.filter(fun((_, _, c)) ->
+        Stdlib.String.startsWith(lower(c.hash), lower(prefix)))
+      |> byCreated
+    | ChildrenOf(hash) ->
+      all
+      |> Stdlib.List.filter(fun((_, _, c)) -> c.parent == hash)
+      |> Stdlib.List.sortBy(fun((order, _, _)) -> order)
+
+  let (total, kept) = page(rows, limit)
+  Commits.CommitPage
+    { total = total
+      commits = if limit == 0 then [] else Stdlib.List.map(kept, fun((_, _, c)) -> c) }
+
+
+let lower(s: String): String =
+  Stdlib.String.toLowercase(s)

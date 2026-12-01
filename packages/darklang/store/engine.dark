@@ -71,6 +71,16 @@ type Index =
     /// branch id: how many ops it holds
     opCounts: Dict<String, String>
 
+    /// `branch\topId`: `seq\tts\tkind\twhere`, every op the log holds, `seq` its place in it
+    opLog: Dict<String, String>
+
+    /// `branch\topId`: `commit\tcreated\tauthoredOn\tsource`: the commit holding it ("" in a
+    /// draft), when it landed here, the branch it was written on, and what wrote it
+    opMeta: Dict<String, String>
+
+    /// commit hash: `order\tbranch\tmessage (hex)\toriginTs\tcreated\tparent\thousekeeping`
+    commits: Dict<String, String>
+
     ops: Int64
 
     log: Tail
@@ -144,6 +154,9 @@ let emptyIndex(): Index =
       registry = Dict {}
       bases = Dict {}
       opCounts = Dict {}
+      opLog = Dict {}
+      opMeta = Dict {}
+      commits = Dict {}
       ops = 0
       log = Tail { offset = 0, start = 0, check = zeroCheck() }
       pack = 0 }
@@ -425,7 +438,23 @@ let applyOp(ix: Index, fields: List<String>, data: Int64): Index =
   match fields with
   | [id, branch, draft, ts, kind, location, location2, target, extra, where, _] ->
     let seq = ix.ops + 1
-    let counted = { ix with ops = seq, opCounts = bump(ix.opCounts, branch, 1) }
+
+    // `rec:offset:length` is relative to the record's data
+    let blob = fun () ->
+      match Stdlib.String.split(where, ":") with
+      | ["rec", offset, length] -> $"log:{Stdlib.display(data + int(offset))}:{length}"
+      | _ -> where
+
+    let counted =
+      { ix with
+          ops = seq
+          opCounts = bump(ix.opCounts, branch, 1)
+          opLog =
+            Stdlib.Dict.set(
+              ix.opLog,
+              branch + "\t" + id,
+              Stdlib.String.join([ Stdlib.display(seq), ts, kind, blob() ], "\t")) }
+
     let row = fun(value, blob) ->
       Stdlib.String.join([ draft, ts, value, Stdlib.display(seq), id, blob ], " ")
 
@@ -439,12 +468,6 @@ let applyOp(ix: Index, fields: List<String>, data: Int64): Index =
           names = addRow(x.names, key, row(value, ""))
           targets = if value == "" then x.targets else addOnce(x.targets, value, key)
           opRows = note(x.opRows, "names\t" + key) }
-
-    // `rec:offset:length` is relative to the record's data
-    let blob = fun () ->
-      match Stdlib.String.split(where, ":") with
-      | ["rec", offset, length] -> $"log:{Stdlib.display(data + int(offset))}:{length}"
-      | _ -> where
 
     match kind with
     | "set-name" -> bind(counted, location, target)
@@ -535,7 +558,8 @@ let applyOps(ix: Index, branch: String, ids: String, commit: Bool): Index =
       // committed or dropped, an op's rows never move again; a dropped op is gone
       { moved with
           opRows = Stdlib.Dict.remove(moved.opRows, opKey)
-          opCounts = if commit then moved.opCounts else bump(moved.opCounts, branch, -1) })
+          opCounts = if commit then moved.opCounts else bump(moved.opCounts, branch, -1)
+          opLog = if commit then moved.opLog else Stdlib.Dict.remove(moved.opLog, opKey) })
 
 
 let applyLine(ix: Index, line: String, data: Int64): Index =
@@ -560,6 +584,23 @@ let applyLine(ix: Index, line: String, data: Int64): Index =
               id,
               Stdlib.String.join([ name, created, merged, archived ], "\t")) }
     | _ -> ix
+  | ["opmeta", branch, id, commit, created, authoredOn, source] ->
+    { ix with
+        opMeta =
+          Stdlib.Dict.set(
+            ix.opMeta,
+            branch + "\t" + id,
+            Stdlib.String.join([ commit, created, authoredOn, source ], "\t")) }
+  | ["commit-row", hash, branch, message, originTs, created, parent, housekeeping] ->
+    let order = Stdlib.display(Stdlib.Dict.size(ix.commits))
+    { ix with
+        commits =
+          Stdlib.Dict.set(
+            ix.commits,
+            hash,
+            Stdlib.String.join(
+              [ order, branch, message, originTs, created, parent, housekeeping ],
+              "\t")) }
   | ["base", branch, location, hash] ->
     { ix with bases = Stdlib.Dict.set(ix.bases, branch + "\t" + location, hash) }
   | _ -> ix
@@ -681,7 +722,10 @@ let saveSnapshot(dir: String, ix: Index): Result<Unit, String> =
       ix.branches
       ix.registry
       ix.bases
-      ix.opCounts ]
+      ix.opCounts
+      ix.opLog
+      ix.opMeta
+      ix.commits ]
 
   saveSections(
     dir,
@@ -692,7 +736,7 @@ let saveSnapshot(dir: String, ix: Index): Result<Unit, String> =
 /// The saved index, if there is one and it is whole.
 let loadSnapshot(dir: String): Option<Index> =
   match loadSections(dir + "/index.snap") with
-  | [meta, nk, nv, dk, dv, ck, cv, ik, iv, tk, tv, ek, ev, ok, ov, bk, bv, rk, rv, sk, sv, xk, xv] ->
+  | [meta, nk, nv, dk, dv, ck, cv, ik, iv, tk, tv, ek, ev, ok, ov, bk, bv, rk, rv, sk, sv, xk, xv, lk, lv, mk, mv, ck2, cv2] ->
     match Stdlib.String.split(meta, "\t") with
     | [ops, pack, offset, start, check] ->
       Some(
@@ -708,6 +752,9 @@ let loadSnapshot(dir: String): Option<Index> =
             registry = tableOf(rk, rv)
             bases = tableOf(sk, sv)
             opCounts = tableOf(xk, xv)
+            opLog = tableOf(lk, lv)
+            opMeta = tableOf(mk, mv)
+            commits = tableOf(ck2, cv2)
             ops = int(ops)
             log = tailOf(offset, start, check)
             pack = int(pack) })
@@ -935,6 +982,37 @@ let registerBranch(
 /// When branch <param id> was merged and archived ("" for not).
 let branchState(w: Writer, id: String, merged: String, archived: String): Result<Writer, String> =
   appendWith(w, [], [ Stdlib.String.join([ "branch-state", id, merged, archived ], "\t") ])
+
+
+/// Events that say what an op's SQLite row says beyond the op: see `Index.opMeta`.
+let opMetaLine(
+  branch: String,
+  id: String,
+  commit: String,
+  created: String,
+  authoredOn: String,
+  source: String)
+  : String =
+  Stdlib.String.join([ "opmeta", branch, id, commit, created, authoredOn, source ], "\t")
+
+
+/// A commit row; <param message> as UTF-8 hex, so it can hold any text.
+let commitRow(
+  w: Writer,
+  hash: String,
+  branch: String,
+  message: String,
+  originTs: String,
+  created: String,
+  parent: String,
+  housekeeping: String)
+  : Result<Writer, String> =
+  appendWith(
+    w,
+    [],
+    [ Stdlib.String.join(
+        [ "commit-row", hash, branch, message, originTs, created, parent, housekeeping ],
+        "\t") ])
 
 
 /// The parent's hash for <param location> when branch <param branch> first touched it.

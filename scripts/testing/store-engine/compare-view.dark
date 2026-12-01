@@ -161,6 +161,68 @@ match args with
       fun f -> sortBases(Darklang.SCM.Branches.query(f)),
       fun f -> sortBases(Darklang.SCM.View.branches(ix, f)))
 
+    // the op log and commits, as SQLite's rows say them; big answers are asked with a limit
+    let branchIds =
+      Stdlib.List.concat(Stdlib.Dict.keys(ix.registry), [ Darklang.Store.Engine.mainBranch ])
+      |> Stdlib.List.filterMap(fun t -> Stdlib.Uuid.parse(t) |> Stdlib.Result.toOption)
+    let opIds =
+      Stdlib.Dict.keys(ix.opLog)
+      |> Stdlib.List.filterMap(fun k -> Stdlib.String.split(k, "\t") |> Stdlib.List.last)
+    let sampleIds = opIds |> Stdlib.List.indexedMap(fun(i, id) -> (i, id)) |> Stdlib.List.filterMap(fun((i, id)) -> if i % 997 == 0 then Some(id) else None)
+    let hashes = Stdlib.Dict.keys(ix.commits)
+    let since =
+      Stdlib.Dict.values(ix.opMeta)
+      |> Stdlib.List.filterMap(fun m -> Stdlib.String.split(m, "\t") |> Stdlib.List.drop(1) |> Stdlib.List.head)
+      |> Stdlib.List.sort
+      |> Stdlib.List.reverse
+      |> Stdlib.List.drop(30)
+      |> Stdlib.List.head
+      |> Stdlib.Option.withDefault("")
+    let opQueries =
+      Stdlib.List.flatten(
+        [ [ (Darklang.SCM.PackageOps.OpFilter.Recent, 40)
+            (Darklang.SCM.PackageOps.OpFilter.Recent, 0)
+            (Darklang.SCM.PackageOps.OpFilter.LandedLast, -1)
+            (Darklang.SCM.PackageOps.OpFilter.Main, 30)
+            (Darklang.SCM.PackageOps.OpFilter.Main, 0)
+            (Darklang.SCM.PackageOps.OpFilter.Ids(Stdlib.List.concat(sampleIds, [ "nope" ])), -1) ]
+          sampleIds
+          |> Stdlib.List.map(fun id ->
+            (Darklang.SCM.PackageOps.OpFilter.IdPrefix(Stdlib.String.slice(id, 0, 6) |> Stdlib.Result.withDefault(id)), -1))
+          hashes
+          |> Stdlib.List.map(fun h -> [ (Darklang.SCM.PackageOps.OpFilter.InCommit(h), 25), (Darklang.SCM.PackageOps.OpFilter.InCommit(h), 0) ])
+          |> Stdlib.List.flatten
+          branchIds
+          |> Stdlib.List.map(fun b ->
+            [ (Darklang.SCM.PackageOps.OpFilter.Visible(b), 25)
+              (Darklang.SCM.PackageOps.OpFilter.Visible(b), 0)
+              (Darklang.SCM.PackageOps.OpFilter.LandedSince(b, since), -1)
+              (Darklang.SCM.PackageOps.OpFilter.Draft(b), -1)
+              (Darklang.SCM.PackageOps.OpFilter.DraftIds(b), -1)
+              (Darklang.SCM.PackageOps.OpFilter.Own(b), -1)
+              (Darklang.SCM.PackageOps.OpFilter.MergedFrom(b), -1) ])
+          |> Stdlib.List.flatten ])
+    // the same on every view: asked once, on main
+    let onMain = branchText == Darklang.Store.Engine.mainBranch
+    check("ops", Stdlib.List.filter(opQueries, fun _ -> onMain),
+      fun((f, n)) -> Darklang.SCM.PackageOps.query(f, n),
+      fun((f, n)) -> Darklang.SCM.View.ops(r, f, n))
+    check("ops next stamp", [ 1 ],
+      fun _ -> Darklang.SCM.PackageOps.query(Darklang.SCM.PackageOps.OpFilter.NextStamp, 1),
+      fun _ -> Darklang.SCM.View.ops(r, Darklang.SCM.PackageOps.OpFilter.NextStamp, 1))
+    let commitQueries =
+      Stdlib.List.flatten(
+        [ [ (Darklang.SCM.Commits.CommitFilter.Recent, -1), (Darklang.SCM.Commits.CommitFilter.Recent, 0), (Darklang.SCM.Commits.CommitFilter.Recent, 3) ]
+          branchIds |> Stdlib.List.map(fun b -> (Darklang.SCM.Commits.CommitFilter.OnBranch(b), -1))
+          hashes |> Stdlib.List.map(fun h -> (Darklang.SCM.Commits.CommitFilter.ChildrenOf(h), -1))
+          hashes
+          |> Stdlib.List.map(fun h ->
+            (Darklang.SCM.Commits.CommitFilter.HashPrefix(Stdlib.String.toUppercase(Stdlib.String.slice(h, 0, 3) |> Stdlib.Result.withDefault(h))), -1))
+          [ (Darklang.SCM.Commits.CommitFilter.HashPrefix("%"), -1), (Darklang.SCM.Commits.CommitFilter.HashPrefix(""), 0) ] ])
+    check("commits", Stdlib.List.filter(commitQueries, fun _ -> onMain),
+      fun((f, n)) -> Darklang.SCM.Commits.query(f, n),
+      fun((f, n)) -> Darklang.SCM.View.commits(ix, f, n))
+
     let q = fun (m, text, all, kinds, exact) ->
       Darklang.LanguageTools.ProgramTypes.Search.SearchQuery
         { currentModule = m
