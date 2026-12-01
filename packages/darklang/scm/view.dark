@@ -741,3 +741,84 @@ let commits(ix: Index, f: Commits.CommitFilter, limit: Int64): Commits.CommitPag
 
 let lower(s: String): String =
   Stdlib.String.toLowercase(s)
+
+
+let fromHex(s: String): String =
+  Stdlib.Base16.decode(s)
+  |> Stdlib.Result.toOption
+  |> Stdlib.Option.andThen(fun b -> Stdlib.Utf8.decode(b) |> Stdlib.Result.toOption)
+  |> Stdlib.Option.withDefault("")
+
+
+/// One conflict record as the engine keeps it: (order, created, branch, row).
+let conflictEntries(ix: Index): List<(Int64 * String * String * Conflicts.ConflictRow)> =
+  Stdlib.Dict.values(ix.conflicts)
+  |> Stdlib.List.filterMap(fun v ->
+    match Stdlib.String.split(v, "\t") with
+    | [order, ...hex] ->
+      match Stdlib.List.map(hex, fromHex) with
+      | [id, owner, modules, name, itemType, part, kind, candidates, autoResolvedTo, reason, status, resolvedBy, _, created, branch] ->
+        Some(
+          (
+            Store.Engine.int(order),
+            created,
+            branch,
+            Conflicts.ConflictRow
+              { id = id
+                owner = owner
+                modules = modules
+                name = name
+                itemType = itemType
+                part = part
+                kind = kind
+                candidates = candidates
+                autoResolvedTo = autoResolvedTo
+                reason = reason
+                status = status
+                resolvedBy = resolvedBy }))
+      | _ -> None
+    | [] -> None)
+
+
+/// The recorded conflicts <param f> selects: `scmConflicts`.
+let conflicts(ix: Index, f: Conflicts.ConflictFilter): List<Conflicts.ConflictRow> =
+  let all = conflictEntries(ix)
+  match f with
+  | Pending(b) ->
+    all
+    |> Stdlib.List.filter(fun((_, _, branch, c)) -> c.status == "pending" && branch == branchKey(b))
+    |> Stdlib.List.sortBy(fun((order, created, _, _)) -> (created, order))
+    |> Stdlib.List.map(fun((_, _, _, c)) -> c)
+  | ByRef(reference, b) ->
+    all
+    |> Stdlib.List.filter(fun((_, _, branch, c)) ->
+      let path = if c.modules == "" then c.owner else c.owner + "." + c.modules
+      branch == branchKey(b)
+      && (Stdlib.String.startsWith(lower(c.id), lower(reference))
+          || path + "." + c.name == reference
+          || c.name == reference))
+    |> Stdlib.List.sortBy(fun((order, created, _, c)) ->
+      (if c.status == "pending" then 0 else 1, created, order))
+    |> Stdlib.List.take(1)
+    |> Stdlib.List.map(fun((_, _, _, c)) -> c)
+  | AckedConstraints ->
+    all
+    |> Stdlib.List.filter(fun((_, _, _, c)) ->
+      c.status == "acked"
+      && Stdlib.Bool.not(
+        Stdlib.List.contains([ "same-name-different-hash", "independent-creation" ], c.kind)))
+    |> Stdlib.List.sortBy(fun((order, _, _, _)) -> order)
+    |> Stdlib.List.map(fun((_, _, _, c)) ->
+      Conflicts.ConflictRow
+        { id = c.id
+          owner = ""
+          modules = ""
+          name = ""
+          itemType = ""
+          part = ""
+          kind = ""
+          candidates = ""
+          autoResolvedTo = ""
+          reason = ""
+          status = ""
+          resolvedBy = "" })

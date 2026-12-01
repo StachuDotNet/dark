@@ -202,6 +202,27 @@ match args with
               (Darklang.SCM.PackageOps.OpFilter.Own(b), -1)
               (Darklang.SCM.PackageOps.OpFilter.MergedFrom(b), -1) ])
           |> Stdlib.List.flatten ])
+    let conflictIds =
+      Darklang.SCM.View.conflictEntries(ix) |> Stdlib.List.map(fun((_, _, _, c)) -> c.id)
+    let conflictQueries =
+      Stdlib.List.flatten(
+        [ [ Darklang.SCM.Conflicts.ConflictFilter.AckedConstraints ]
+          branchIds |> Stdlib.List.map(fun b -> Darklang.SCM.Conflicts.ConflictFilter.Pending(b))
+          branchIds
+          |> Stdlib.List.map(fun b ->
+            Stdlib.List.concat(
+              conflictIds
+              |> Stdlib.List.map(fun id ->
+                Darklang.SCM.Conflicts.ConflictFilter.ByRef(Stdlib.String.slice(id, 0, 4) |> Stdlib.Result.withDefault(id), b)),
+              [ Darklang.SCM.Conflicts.ConflictFilter.ByRef("k", b)
+                Darklang.SCM.Conflicts.ConflictFilter.ByRef("Scen.C.k", b)
+                Darklang.SCM.Conflicts.ConflictFilter.ByRef("nosuch", b) ]))
+          |> Stdlib.List.flatten ])
+    Stdlib.printLine($"conflict records: {Stdlib.display(Stdlib.List.length(conflictIds))}")
+    check("conflicts", conflictQueries,
+      fun f -> Darklang.SCM.Conflicts.query(f),
+      fun f -> Darklang.SCM.View.conflicts(ix, f))
+
     // the same on every view: asked once, on main
     let onMain = branchText == Darklang.Store.Engine.mainBranch
     check("ops", Stdlib.List.filter(opQueries, fun _ -> onMain),

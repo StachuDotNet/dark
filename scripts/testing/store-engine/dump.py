@@ -3,7 +3,8 @@
 # authored_on, source; its commits, `hash branch message(hex) origin_ts created_at parent
 # housekeeping` a line, to <out>.commits; its branches,
 # `id parent name created merged archived` a line (tab-separated), to <out>.branches; and the
-# branches' name bases, `branch location hash` a line, to <out>.bases
+# branches' name bases, `branch location hash` a line, to <out>.bases; and its conflicts, every
+# column as UTF-8 hex, a line each, to <out>.conflicts
 import sqlite3, struct, sys
 
 c = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True)
@@ -28,3 +29,8 @@ with open(sys.argv[2] + ".commits", "w") as f:
          "from commits order by rowid")
     for (h, b, m, o, cr, p, hk) in c.execute(q):
         f.write("\t".join([h, b, (m or "").encode().hex(), o or "", cr or "", p or "", str(hk)]) + "\n")
+with open(sys.argv[2] + ".conflicts", "w") as f:
+    q = ("select id, owner, modules, name, item_type, part, kind, candidates, auto_resolved_to, "
+         "reason, status, resolved_by, origin_ts, created_at, branch_id from conflicts order by rowid")
+    for row in c.execute(q):
+        f.write("\t".join(("" if x is None else str(x)).encode().hex() for x in row) + "\n")

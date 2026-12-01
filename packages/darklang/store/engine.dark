@@ -81,6 +81,11 @@ type Index =
     /// commit hash: `order\tbranch\tmessage (hex)\toriginTs\tcreated\tparent\thousekeeping`
     commits: Dict<String, String>
 
+    /// conflict id: `order` then the record's fields as UTF-8 hex, tab-separated: id, owner,
+    /// modules, name, item type, part, kind, candidates, auto-resolved-to, reason, status,
+    /// resolved by, origin ts, created, branch. A later line for an id replaces it in place.
+    conflicts: Dict<String, String>
+
     ops: Int64
 
     log: Tail
@@ -157,6 +162,7 @@ let emptyIndex(): Index =
       opLog = Dict {}
       opMeta = Dict {}
       commits = Dict {}
+      conflicts = Dict {}
       ops = 0
       log = Tail { offset = 0, start = 0, check = zeroCheck() }
       pack = 0 }
@@ -601,6 +607,18 @@ let applyLine(ix: Index, line: String, data: Int64): Index =
             Stdlib.String.join(
               [ order, branch, message, originTs, created, parent, housekeeping ],
               "\t")) }
+  | ["conflict", ...fields] ->
+    match fields with
+    | [idHex, ...] ->
+      let order =
+        Stdlib.Dict.get(ix.conflicts, idHex)
+        |> Stdlib.Option.andThen(fun v -> Stdlib.String.split(v, "\t") |> Stdlib.List.head)
+        |> Stdlib.Option.withDefault(Stdlib.display(Stdlib.Dict.size(ix.conflicts)))
+
+      { ix with
+          conflicts =
+            Stdlib.Dict.set(ix.conflicts, idHex, Stdlib.String.join([ order, ...fields ], "\t")) }
+    | [] -> ix
   | ["base", branch, location, hash] ->
     { ix with bases = Stdlib.Dict.set(ix.bases, branch + "\t" + location, hash) }
   | _ -> ix
@@ -725,7 +743,8 @@ let saveSnapshot(dir: String, ix: Index): Result<Unit, String> =
       ix.opCounts
       ix.opLog
       ix.opMeta
-      ix.commits ]
+      ix.commits
+      ix.conflicts ]
 
   saveSections(
     dir,
@@ -736,7 +755,7 @@ let saveSnapshot(dir: String, ix: Index): Result<Unit, String> =
 /// The saved index, if there is one and it is whole.
 let loadSnapshot(dir: String): Option<Index> =
   match loadSections(dir + "/index.snap") with
-  | [meta, nk, nv, dk, dv, ck, cv, ik, iv, tk, tv, ek, ev, ok, ov, bk, bv, rk, rv, sk, sv, xk, xv, lk, lv, mk, mv, ck2, cv2] ->
+  | [meta, nk, nv, dk, dv, ck, cv, ik, iv, tk, tv, ek, ev, ok, ov, bk, bv, rk, rv, sk, sv, xk, xv, lk, lv, mk, mv, ck2, cv2, fk, fv] ->
     match Stdlib.String.split(meta, "\t") with
     | [ops, pack, offset, start, check] ->
       Some(
@@ -755,6 +774,7 @@ let loadSnapshot(dir: String): Option<Index> =
             opLog = tableOf(lk, lv)
             opMeta = tableOf(mk, mv)
             commits = tableOf(ck2, cv2)
+            conflicts = tableOf(fk, fv)
             ops = int(ops)
             log = tailOf(offset, start, check)
             pack = int(pack) })
@@ -1013,6 +1033,11 @@ let commitRow(
     [ Stdlib.String.join(
         [ "commit-row", hash, branch, message, originTs, created, parent, housekeeping ],
         "\t") ])
+
+
+/// A conflict record, its fields as UTF-8 hex (see `Index.conflicts`).
+let conflictRow(w: Writer, hexFields: List<String>): Result<Writer, String> =
+  appendWith(w, [], [ Stdlib.String.join([ "conflict", ...hexFields ], "\t") ])
 
 
 /// The parent's hash for <param location> when branch <param branch> first touched it.

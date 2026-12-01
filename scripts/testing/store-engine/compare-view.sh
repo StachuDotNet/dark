@@ -45,6 +45,18 @@ d branch create finished
 d val Scen.D.d 1
 d commit "finished c1" -y
 d merge finished -y
+d rename Scen.M.f Scen.M.f2
+d val Scen.C.k 1
+d commit "conflict base" -y
+d branch create cbr
+d val Scen.C.k 2
+d commit "cbr k" -y
+d switch main
+d val Scen.C.k 3
+d commit "main k" -y
+d switch cbr
+d rebase cbr
+d switch main
 python3 $T/dump.py $H/.darklang/data.db /tmp/cv-ops.bin
 HOME=$H $CLI run --allow "file read /tmp; file write /tmp" $T/import.dark /tmp/cv-eng /tmp/cv-ops.bin < /dev/null 2>&1 | tail -2
 FEAT=$(cut -f1 /tmp/cv-ops.bin.branches | head -1)

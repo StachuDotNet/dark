@@ -65,8 +65,12 @@ match args with
           | [ hash, branch, message, originTs, created, parent, housekeeping ] ->
             Darklang.Store.Engine.commitRow(w1, hash, branch, message, originTs, created, parent, housekeeping)
           | _ -> Ok(w1)))
+    let withConflicts =
+      Stdlib.List.fold(lines(".conflicts"), withCommits, fun(acc, fields) ->
+        acc |> Stdlib.Result.andThen(fun w1 ->
+          if Stdlib.List.length(fields) == 15 then Darklang.Store.Engine.conflictRow(w1, fields) else Ok(w1)))
     let withBranches =
-      Stdlib.List.fold(lines(".bases"), withCommits, fun(acc, fields) ->
+      Stdlib.List.fold(lines(".bases"), withConflicts, fun(acc, fields) ->
         acc |> Stdlib.Result.andThen(fun w1 ->
           match fields with
           | [ b, loc, hash ] -> Darklang.Store.Engine.recordBase(w1, b, loc, hash)
