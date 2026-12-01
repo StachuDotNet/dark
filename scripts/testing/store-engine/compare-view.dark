@@ -223,8 +223,50 @@ match args with
       fun f -> Darklang.SCM.Conflicts.query(f),
       fun f -> Darklang.SCM.View.conflicts(ix, f))
 
-    // the same on every view: asked once, on main
     let onMain = branchText == Darklang.Store.Engine.mainBranch
+    // bindings: SQL gives most of these in no stated order, so all are compared sorted but
+    // the ordered ones (LocationOf, AuthoringOrder, EverBound, Own, BranchHistory, At)
+    let names3 =
+      [ ("Scen", "M", "a"), ("Scen", "M", "f"), ("Scen", "M", "f2"), ("Scen", "M", "g"), ("Scen", "C", "k")
+        ("Scen", "N", "x"), ("Scen", "M", "b"), ("Darklang", "Stdlib.List", "map"), ("Scen", "M", "nope") ]
+    let hashesOf =
+      Darklang.Store.Engine.names(ix, branchText)
+      |> Stdlib.Dict.toList
+      |> Stdlib.List.filterMap(fun((loc, t)) ->
+        if Stdlib.String.startsWith(loc, "Scen.") then Stdlib.String.split(t, ":") |> Stdlib.List.last else None)
+    let bindingQueries =
+      branchIds
+      |> Stdlib.List.map(fun b ->
+        Stdlib.List.flatten(
+          [ [ (false, Darklang.SCM.Bindings.BindingFilter.ByBareNames(b, [ "a", "k", "f2", "map", "x" ]))
+              (true, Darklang.SCM.Bindings.BindingFilter.At(b, names3))
+              (true, Darklang.SCM.Bindings.BindingFilter.CommittedAt(b, names3))
+              (false, Darklang.SCM.Bindings.BindingFilter.Propagated(b))
+              (false, Darklang.SCM.Bindings.BindingFilter.ByHashes(b, hashesOf))
+              (true, Darklang.SCM.Bindings.BindingFilter.Own(b))
+              (true, Darklang.SCM.Bindings.BindingFilter.BranchHistory(b))
+              (false, Darklang.SCM.Bindings.BindingFilter.AboveBases(b))
+              (true,
+               Darklang.SCM.Bindings.BindingFilter.EverBound(
+                 b,
+                 [ ("Scen", "M", "a", "value"), ("Scen", "C", "k", "value"), ("Scen", "M", "f", "fn"), ("Scen", "M", "f2", "fn") ])) ]
+            names3
+            |> Stdlib.List.map(fun((o, m, n)) -> (true, Darklang.SCM.Bindings.BindingFilter.AuthoringOrder(b, o, m, n)))
+            hashesOf
+            |> Stdlib.List.map(fun h ->
+              [ (true, Darklang.SCM.Bindings.BindingFilter.LocationOf(b, h))
+                (false, Darklang.SCM.Bindings.BindingFilter.ByHash(b, h, "value"))
+                (false, Darklang.SCM.Bindings.BindingFilter.ByHash(b, h, "fn")) ])
+            |> Stdlib.List.flatten ]))
+      |> Stdlib.List.flatten
+    let sortedIf = fun(ordered, rows) ->
+      if ordered then rows
+      else Stdlib.List.sortBy(rows, fun x -> (x.owner, x.modules, x.name, x.itemType, x.hash, x.originTs))
+    check("bindings", Stdlib.List.filter(bindingQueries, fun _ -> onMain),
+      fun((ordered, f)) -> sortedIf(ordered, Darklang.SCM.Bindings.query(f)),
+      fun((ordered, f)) -> sortedIf(ordered, Darklang.SCM.View.bindings(r, f)))
+
+    // the same on every view: asked once, on main
     check("ops", Stdlib.List.filter(opQueries, fun _ -> onMain),
       fun((f, n)) -> Darklang.SCM.PackageOps.query(f, n),
       fun((f, n)) -> Darklang.SCM.View.ops(r, f, n))

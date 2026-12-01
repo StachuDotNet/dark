@@ -822,3 +822,326 @@ let conflicts(ix: Index, f: Conflicts.ConflictFilter): List<Conflicts.ConflictRo
           reason = ""
           status = ""
           resolvedBy = "" })
+
+
+/// One row of the names table as a view sees it.
+type NameRow =
+  { owner: String
+    modules: String
+    name: String
+    kind: String
+    hash: String
+    ts: String
+    seq: Int64
+    opId: String
+    branch: String
+    draft: String
+    rank: Int64 }
+
+
+/// What <param branchId> sees: `own` its draft, its commits and its ancestors' commits;
+/// `committed` without its draft; `beneath` only its ancestors' commits.
+type ViewMode =
+  | Own
+  | Committed
+  | Beneath
+
+
+let layersIn(chain: List<String>, mode: ViewMode): List<(Int64 * String * String)> =
+  chain
+  |> Stdlib.List.indexedMap(fun(i, b) ->
+    if i == 0 then
+      match mode with
+      | Own -> [ (0, b, "1"), (1, b, "0") ]
+      | Committed -> [ (1, b, "0") ]
+      | Beneath -> []
+    else
+      [ (2 * i + 1, b, "0") ])
+  |> Stdlib.List.flatten
+
+
+let nameRowOf(loc: String, b: String, rank: Int64, row: List<String>): Option<NameRow> =
+  match locationOf(loc), row with
+  | Some(l), [draft, ts, value, seq, opId, _] ->
+    let (kind, hash) =
+      match Stdlib.String.split(value, ":") with
+      | [k, h] -> (k, h)
+      | _ -> ("", "")
+
+    Some(
+      NameRow
+        { owner = l.owner
+          modules = Stdlib.String.join(l.modules, ".")
+          name = l.name
+          kind = kind
+          hash = hash
+          ts = ts
+          seq = Store.Engine.int(seq)
+          opId = opId
+          branch = b
+          draft = draft
+          rank = rank })
+  | _ -> None
+
+
+/// The row <param mode>'s view of <param branchId> answers with at each name it has one for,
+/// removals included.
+let visibleNames(ix: Index, branchId: Uuid, mode: ViewMode): List<NameRow> =
+  let chain = Store.Engine.chain(ix, branchKey(branchId))
+  let layers = layersIn(chain, mode)
+  Stdlib.Dict.keys(ix.names)
+  |> Stdlib.List.filterMap(fun k ->
+    match Stdlib.String.split(k, "\t") with
+    | [b, loc] when Stdlib.List.contains(chain, b) -> Some(loc)
+    | _ -> None)
+  |> Stdlib.List.unique
+  |> Stdlib.List.filterMap(fun loc ->
+    layers
+    |> Stdlib.List.fold(None, fun(found, (rank, b, draft)) ->
+      match found with
+      | Some(_) -> found
+      | None ->
+        Stdlib.Dict.get(ix.names, b + "\t" + loc)
+        |> Stdlib.Option.andThen(fun rows -> Store.Engine.best(rows, draft, true))
+        |> Stdlib.Option.andThen(fun row -> nameRowOf(loc, b, rank, row))))
+
+
+/// The rows F#'s fold wrote at one name in one layer: a row older than what stands there (by
+/// `Lww`), or the same content again, writes nothing.
+let writtenRows(rows: List<NameRow>): List<NameRow> =
+  let (kept, _) =
+    rows
+    |> Stdlib.List.sortBy(fun r -> r.seq)
+    |> Stdlib.List.fold(([], None), fun((acc, current), r) ->
+      let stale =
+        match current with
+        | None -> false
+        | Some((curHash, curTs)) ->
+          if r.hash == "" then
+            curHash != "" && Stdlib.Bool.not(r.ts > curTs)
+          else if curHash == "" then
+            curTs > r.ts
+          else if curHash != r.hash then
+            r.ts < curTs || r.ts == curTs && r.hash <= curHash
+          else
+            r.ts >= curTs
+
+      if stale then (acc, current) else ([ r, ...acc ], Some((r.hash, r.ts))))
+
+  Stdlib.List.reverse(kept)
+
+
+/// Every row written at <param loc> in the layers of <param branchId>'s own view, oldest first.
+let historyAt(ix: Index, branchId: Uuid, loc: String): List<NameRow> =
+  let chain = Store.Engine.chain(ix, branchKey(branchId))
+  layersIn(chain, ViewMode.Own)
+  |> Stdlib.List.map(fun((rank, b, draft)) ->
+    match Stdlib.Dict.get(ix.names, b + "\t" + loc) with
+    | None -> []
+    | Some(rows) ->
+      Stdlib.String.split(rows, "|")
+      |> Stdlib.List.filterMap(fun r ->
+        let fs = Stdlib.String.split(r, " ")
+        match fs with
+        | [d, ...] when d == draft -> nameRowOf(loc, b, rank, fs)
+        | _ -> None)
+      |> writtenRows)
+  |> Stdlib.List.flatten
+  |> Stdlib.List.sortBy(fun r -> r.seq)
+
+
+/// What wrote <param r>: `op`, `propagation`, ... (`opmeta`'s source).
+let sourceOf(ix: Index, r: NameRow): String =
+  match Stdlib.Dict.get(ix.opMeta, r.branch + "\t" + r.opId) with
+  | Some(m) ->
+    match Stdlib.String.split(m, "\t") with
+    | [_, _, _, source] -> source
+    | _ -> "op"
+  | None -> "op"
+
+
+/// The hash <param r>'s op says it replaced: a `SetName`'s `previous`; for a rename's removal,
+/// what it renamed.
+let previousOf(r: Store.Engine.Reader, row: NameRow): Option<String> =
+  match Stdlib.Dict.get(r.index.opLog, row.branch + "\t" + row.opId) with
+  | None -> None
+  | Some(entry) ->
+    match Stdlib.String.split(entry, "\t") with
+    | [_, _, _, where] ->
+      match opAt(r, where) with
+      | Some(SetName(_, _, Some(h))) -> Some(LanguageTools.ProgramTypes.hashToString(h))
+      | Some(Unbind(_, Some(h))) -> Some(LanguageTools.ProgramTypes.hashToString(h))
+      | Some(Rename(_, _, target, _, _)) when row.hash == "" ->
+        Some(
+          LanguageTools.ProgramTypes.hashToString(
+            LanguageTools.ProgramTypes.Reference.hash(target)))
+      | _ -> None
+    | _ -> None
+
+
+let bindingOf(r: Store.Engine.Reader, row: NameRow, full: Bool): Bindings.BindingRow =
+  Bindings.BindingRow
+    { owner = row.owner
+      modules = row.modules
+      name = row.name
+      itemType = if full then row.kind else ""
+      hash = row.hash
+      originTs = if full then row.ts else ""
+      previous = if full then previousOf(r, row) else None }
+
+
+let nameOnly(row: NameRow): Bindings.BindingRow =
+  Bindings.BindingRow
+    { owner = row.owner
+      modules = row.modules
+      name = row.name
+      itemType = ""
+      hash = ""
+      originTs = ""
+      previous = None }
+
+
+/// The name-to-hash bindings <param f> asks for: `scmBindings`.
+let bindings(r: Store.Engine.Reader, f: Bindings.BindingFilter): List<Bindings.BindingRow> =
+  let ix = r.index
+  let bound = fun rows -> Stdlib.List.filter(rows, fun row -> row.hash != "")
+  let at = fun(rows, names) ->
+    names
+    |> Stdlib.List.filterMap(fun((o, m, n)) ->
+      rows |> Stdlib.List.findFirst(fun row -> row.owner == o && row.modules == m && row.name == n))
+
+  match f with
+  | LocationOf(b, hash) ->
+    visibleNames(ix, b, ViewMode.Own)
+    |> Stdlib.List.filter(fun row -> row.hash == hash)
+    |> Stdlib.List.sortBy(fun row ->
+      (if row.branch == Store.Engine.mainBranch then 0 else 1, 0 - row.seq))
+    |> Stdlib.List.take(1)
+    |> Stdlib.List.map(fun row -> { nameOnly(row) with hash = hash })
+  | ByBareNames(b, names) ->
+    visibleNames(ix, b, ViewMode.Own)
+    |> bound
+    |> Stdlib.List.filter(fun row -> Stdlib.List.contains(names, row.name))
+    |> Stdlib.List.map(fun row -> bindingOf(r, row, true))
+  | At(b, names) ->
+    at(bound(visibleNames(ix, b, ViewMode.Own)), names)
+    |> Stdlib.List.map(fun row -> bindingOf(r, row, true))
+  | CommittedAt(b, names) ->
+    at(bound(visibleNames(ix, b, ViewMode.Committed)), names)
+    |> Stdlib.List.map(fun row -> bindingOf(r, row, true))
+  | Propagated(b) ->
+    visibleNames(ix, b, ViewMode.Own)
+    |> bound
+    |> Stdlib.List.filter(fun row ->
+      row.branch == branchKey(b) && sourceOf(ix, row) == "propagation")
+    |> Stdlib.List.map(nameOnly)
+  | AuthoringOrder(b, owner, modules, name) ->
+    let loc = if modules == "" then owner + "." + name else owner + "." + modules + "." + name
+    historyAt(ix, b, loc)
+    |> Stdlib.List.filter(fun row ->
+      row.hash != "" && Stdlib.List.contains([ "op", "propagation" ], sourceOf(ix, row)))
+    |> Stdlib.List.map(fun row -> { nameOnly(row) with hash = row.hash })
+  | EverBound(b, keys) ->
+    keys
+    |> Stdlib.List.map(fun((owner, modules, name, kind)) ->
+      let loc = if modules == "" then owner + "." + name else owner + "." + modules + "." + name
+      let rows =
+        historyAt(ix, b, loc) |> Stdlib.List.filter(fun row -> row.hash != "" && row.kind == kind)
+
+      // a row is live when it is what its own layer answers with
+      let liveSeqs =
+        rows
+        |> Stdlib.List.filterMap(fun row ->
+          Stdlib.Dict.get(ix.names, row.branch + "\t" + loc)
+          |> Stdlib.Option.andThen(fun all -> Store.Engine.best(all, row.draft, true))
+          |> Stdlib.Option.map(fun best -> seq(best)))
+
+      rows
+      |> Stdlib.List.map(fun row -> row.hash)
+      |> Stdlib.List.unique
+      |> Stdlib.List.map(fun h ->
+        let mine = rows |> Stdlib.List.filter(fun row -> row.hash == h)
+        let isLive = Stdlib.List.any(mine, fun row -> Stdlib.List.contains(liveSeqs, row.seq))
+        let newest = Stdlib.List.fold(mine, 0, fun(m, row) -> if row.seq > m then row.seq else m)
+        (owner, modules, name, kind, if isLive then 0 else 1, 0 - newest, h)))
+    |> Stdlib.List.flatten
+    |> Stdlib.List.sortBy(fun t -> t)
+    |> Stdlib.List.map(fun((o, m, n, k, _, _, h)) ->
+      Bindings.BindingRow
+        { owner = o
+          modules = m
+          name = n
+          itemType = k
+          hash = h
+          originTs = ""
+          previous = None })
+  | ByHash(b, hash, kind) ->
+    visibleNames(ix, b, ViewMode.Own)
+    |> Stdlib.List.filter(fun row -> row.hash == hash && row.kind == kind)
+    |> Stdlib.List.map(fun row -> { nameOnly(row) with itemType = kind, hash = hash })
+  | ByHashes(b, hashes) ->
+    visibleNames(ix, b, ViewMode.Own)
+    |> Stdlib.List.filter(fun row -> Stdlib.List.contains(hashes, row.hash))
+    |> Stdlib.List.map(fun row -> { nameOnly(row) with hash = row.hash })
+  | Own(b) ->
+    let key = branchKey(b)
+    if key == Store.Engine.mainBranch then
+      []
+    else
+      Stdlib.Dict.keys(ix.names)
+      |> Stdlib.List.filterMap(fun k ->
+        match Stdlib.String.split(k, "\t") with
+        | [owner, loc] when owner == key -> Some(loc)
+        | _ -> None)
+      |> Stdlib.List.filterMap(fun loc ->
+        let rows = Stdlib.Dict.get(ix.names, key + "\t" + loc) |> Stdlib.Option.withDefault("")
+        let draft = Store.Engine.best(rows, "1", true) |> Stdlib.Option.map(fun row -> (0, row))
+        let committed = Store.Engine.best(rows, "0", true) |> Stdlib.Option.map(fun row -> (1, row))
+        match draft, committed with
+        | Some((rank, row)), _ -> nameRowOf(loc, key, rank, row)
+        | None, Some((rank, row)) -> nameRowOf(loc, key, rank, row)
+        | None, None -> None)
+      |> Stdlib.List.sortBy(fun row -> (row.owner, row.modules, row.name))
+      |> Stdlib.List.map(fun row -> bindingOf(r, row, true))
+  | BranchHistory(b) ->
+    let chain = Store.Engine.chain(ix, branchKey(b))
+    Stdlib.Dict.keys(ix.names)
+    |> Stdlib.List.filterMap(fun k ->
+      match Stdlib.String.split(k, "\t") with
+      | [owner, loc] when owner != Store.Engine.mainBranch && Stdlib.List.contains(chain, owner) ->
+        Some(loc)
+      | _ -> None)
+    |> Stdlib.List.unique
+    |> Stdlib.List.map(fun loc -> historyAt(ix, b, loc))
+    |> Stdlib.List.flatten
+    |> Stdlib.List.filter(fun row ->
+      row.branch != Store.Engine.mainBranch
+      && row.hash != ""
+      && Stdlib.List.contains([ "op", "propagation" ], sourceOf(ix, row)))
+    |> Stdlib.List.sortBy(fun row -> row.seq)
+    |> Stdlib.List.map(fun row -> { nameOnly(row) with hash = row.hash })
+  | AboveBases(b) ->
+    let beneath = visibleNames(ix, b, ViewMode.Beneath)
+    let key = branchKey(b)
+    Stdlib.Dict.toList(ix.bases)
+    |> Stdlib.List.filterMap(fun((k, _)) ->
+      match Stdlib.String.split(k, "\t") with
+      | [owner, loc] when owner == key -> locationOf(loc)
+      | _ -> None)
+    |> Stdlib.List.map(fun l ->
+      let modules = Stdlib.String.join(l.modules, ".")
+      let hash =
+        beneath
+        |> Stdlib.List.findFirst(fun row ->
+          row.owner == l.owner && row.modules == modules && row.name == l.name)
+        |> Stdlib.Option.map(fun row -> row.hash)
+        |> Stdlib.Option.withDefault("")
+
+      Bindings.BindingRow
+        { owner = l.owner
+          modules = modules
+          name = l.name
+          itemType = ""
+          hash = hash
+          originTs = ""
+          previous = None })
