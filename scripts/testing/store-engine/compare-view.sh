@@ -63,5 +63,5 @@ FEAT=$(cut -f1 /tmp/cv-ops.bin.branches | head -1)
 for B in 00000000-0000-0000-0000-000000000001 $FEAT; do
   echo "== view of $B"
   HOME=$H $CLI run --allow "file read /tmp" $T/compare-view.dark /tmp/cv-eng $B < /dev/null > /tmp/cv-$B.txt 2>&1
-  grep -E "asked|error|Error" /tmp/cv-$B.txt
+  grep -E "asked|saved|error|Error" /tmp/cv-$B.txt
 done

@@ -218,7 +218,6 @@ match args with
                 Darklang.SCM.Conflicts.ConflictFilter.ByRef("Scen.C.k", b)
                 Darklang.SCM.Conflicts.ConflictFilter.ByRef("nosuch", b) ]))
           |> Stdlib.List.flatten ])
-    Stdlib.printLine($"conflict records: {Stdlib.display(Stdlib.List.length(conflictIds))}")
     check("conflicts", conflictQueries,
       fun f -> Darklang.SCM.Conflicts.query(f),
       fun f -> Darklang.SCM.View.conflicts(ix, f))
@@ -277,6 +276,8 @@ match args with
         | Some("type") -> Some(Darklang.LanguageTools.ProgramTypes.Reference.PackageType(hash))
         | _ -> None)
     let cutoffs = [ None, Some(since), Some("2026-11-20T00:00:00.000Z") ]
+    Stdlib.printLine(
+      $"saved reference names on this view: {Stdlib.display(Stdlib.List.length(Darklang.SCM.PackageOps.referenceNameOverrides(branchId, refTargets, None)))}; revision ops: {Stdlib.display(Stdlib.List.length(Builtin.pmRevisionOperations(branchId, false, None)))}; conflicts: {Stdlib.display(Stdlib.List.length(conflictIds))}")
     check("referenceNameOverrides",
       branchIds |> Stdlib.List.map(fun b -> cutoffs |> Stdlib.List.map(fun c -> (b, c))) |> Stdlib.List.flatten |> Stdlib.List.filter(fun _ -> onMain),
       fun((b, c)) -> Darklang.SCM.PackageOps.referenceNameOverrides(b, refTargets, c),
