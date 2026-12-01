@@ -40,6 +40,19 @@ for now. `dark effects <fn>` lists what a fn may do.
 
 `--check` exits 1 if any fn won't compile. `--json` gives one object per fn.
 
+Given a module, or nothing for every package, `--check` counts its fns and ranks
+what holds the rest back:
+
+  $ dark compile --check Darklang.Cli
+  Darklang.Cli: 946 of 1894 fns compile, 948 don't.
+
+    fns  blocked by                why
+    167  Builtin.scmCurrentBranch  needs dark: reads the package store
+    ...
+
+Each fn's answer is kept by its hash with this compiler, so the next check asks
+only about code that changed.
+
 ## Platforms
 
 Linux x86-64 and arm64, and macOS arm64. Elsewhere, `dark compile` says so.
