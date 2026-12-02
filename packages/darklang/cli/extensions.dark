@@ -812,7 +812,7 @@ let tag(e: Extension): String =
 
 let rowLine(r: Row, on: List<String>, width: Int64): String =
   let mark = if Stdlib.List.contains(on, r.ext.name) then "[x]" else "[ ]"
-  let indent = Stdlib.String.repeat("  ", r.depth)
+  let indent = Stdlib.String.checkedRepeat("  ", r.depth) |> Stdlib.Result.withDefault("")
   let name = Stdlib.String.padEnd(indent + r.ext.name, ' ', 16)
   let blurb =
     if isSet(r.ext) then
@@ -888,7 +888,7 @@ let factLines(exts: List<Extension>, e: Extension, isOn: Bool): List<String> =
 
 /// <param label> padded to <param width> columns, then <param text> wrapped at 80 beside it.
 let labelled(label: String, width: Int64, text: String): List<String> =
-  let indent = Stdlib.String.repeat(" ", width)
+  let indent = Stdlib.String.checkedRepeat(" ", width) |> Stdlib.Result.withDefault("")
   match Text.wrap(80, indent, text) with
   | [first, ...rest] ->
     let beside = Stdlib.String.dropFirst(first, width)
@@ -1121,7 +1121,7 @@ module Tree =
         let line = rowLine(r, m.on, width - 4)
         if i == m.cursor then (Ink.Cursor, "> " + line) else (Ink.Plain, "  " + line))
 
-    let rule = (Ink.Dim, Stdlib.String.repeat("─", width))
+    let rule = (Ink.Dim, Stdlib.String.checkedRepeat("─", width) |> Stdlib.Result.withDefault(""))
     let detail =
       match m.asking, selected(m) with
       | [e], _ ->

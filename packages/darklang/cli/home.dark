@@ -125,7 +125,10 @@ let withIt(h: Session, line: String): String =
     |> Stdlib.String.split(" ")
 
   if h.it != "" && Stdlib.List.contains(names, "it") then
-    "let it = " + Stdlib.Json.serialize<String>(h.it) + "\n" + line
+    "let it = "
+    + (Stdlib.Json.checkedSerialize<String>(h.it) |> Stdlib.Result.withDefault("\"\""))
+    + "\n"
+    + line
   else
     line
 
