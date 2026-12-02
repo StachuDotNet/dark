@@ -216,7 +216,11 @@ let executeScript(
     executePackageFn(state, scriptPath, args, options, stats)
   | Error(e) ->
     match Stdlib.Cli.Posix.Error.kind(e) with
-    | NotFound | NotADirectory -> printErr($"Script not found: {scriptPath}")
+    | NotFound | NotADirectory ->
+      printErr($"Script not found: {scriptPath}")
+      if Stdlib.String.endsWith(scriptPath, ".dark") then
+        printHint("a script is a file of Dark code, run top to bottom. To make one:")
+        Stderr.line($"    echo 'Stdlib.printLine(\"hello\")' > {Tracing.shellWords([ scriptPath ])}")
     | PermissionDenied -> printErr($"Permission denied: {scriptPath}")
     | _ -> printErr($"Could not read script {scriptPath}: {Stdlib.display(e)}")
 

@@ -2216,7 +2216,23 @@ and parseLet (state : ParserState) (i : int) : WT.Expr * int =
     let (value, m) = parseBlock state k
     // `in` is optional
     let m = if tok state m = TIn then m + 1 else m
-    let (body, p) = parseBlock state m
+    let (body, p) =
+      match tok state m, pat with
+      // `let x = 5` alone, as typed to `dark eval`: say what a let is for, once
+      | TEOF, WT.LPVariable(_, name) when not state.abandoned ->
+        let at = zeroWidthAtEnd (WT.exprRange value)
+        state.diagnostics.Add
+          { code = DiagnosticCode.expected
+            fix = None
+            severity = DiagError
+            range = span keywordLet (WT.exprRange value)
+            message = "a `let` is followed by the expression that uses it"
+            related = []
+            hint =
+              Some
+                $"write `let {name} = ... in {name}`, or that expression on the next line" }
+        (WT.EError at, m)
+      | _ -> parseBlock state m
     let range = span keywordLet (rng state (p - 1))
     (WT.ELet(range, pat, typeAnnotation, value, body, keywordLet, symbolEquals), p)
 

@@ -892,6 +892,11 @@ let private callSyntaxTests =
           (hint "fun x y -> x")
           [ "write `fun(x, y) ->` rather than `fun x y ->`; a tuple parameter is `fun((a, b)) ->`" ]
           "the old form names the new one")
+      testCase "a let with nothing after it says what follows a let" (fun _ ->
+        Expect.equal
+          (hint "let x = 5")
+          [ "write `let x = ... in x`, or that expression on the next line" ]
+          "one error, about the let")
       testCase "lambda parameters written with spaces carry their fix" (fun _ ->
         Expect.equal
           (corrected "[1] |> Stdlib.List.fold(0, fun acc _ -> acc + 1)")
