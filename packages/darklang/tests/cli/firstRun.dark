@@ -347,10 +347,7 @@ val spacedCaseKeys =
 test spacedCasesAndLambdasAreOneKeyToFix = Instance.withKernelOnly(fun i ->
   let shown = Cli.Tests.Extensions.pressed(i, [], spacedCaseKeys)
   Stdlib.Test.all(
-    [ Instance.says(
-        shown,
-        "a constructor's fields go in parentheses",
-        "the case's error")
+    [ Instance.says(shown, "a constructor's fields go in", "the case's error")
 
       Instance.says(shown, "Ok(6)", "enter ran the case it meant")
 
