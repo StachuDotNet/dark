@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
-# The dev CLI on a throwaway install: a copy of this build's store with its config and traces cleared, kept in rundir/fresh (delete it to start over). Run inside the container: scripts/dev/exec scripts/dev/fresh-cli <args>.
+# The dev CLI on a throwaway install, kept in rundir/fresh (delete it to start over). Its store is built from scratch like a released seed's, not copied from the dev store, so none of the dev store's history shows. Run inside the container: scripts/dev/exec scripts/dev/fresh-cli <args>.
 H=/home/dark/app/rundir/fresh
 DB=$H/.darklang/data.db
 if [ ! -f "$DB" ]; then
-  mkdir -p $H/.darklang
-  sqlite3 -cmd '.timeout 10000' rundir/data.db ".backup $DB"
+  scripts/testing/_test-store "$DB" > /dev/null
   clear=$(sqlite3 "$DB" "SELECT 'DELETE FROM ' || name || ';' FROM sqlite_master WHERE type = 'table' AND name LIKE 'trace%'")
   sqlite3 "$DB" "DELETE FROM config_v0; $clear"
 fi
