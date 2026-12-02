@@ -925,6 +925,14 @@ let private callSyntaxTests =
           (P.parse "Stdlib.List.map(xs, x => x + 1)").diagnostics.Length
           1
           "one error")
+      testCase "a function without its return type is one error" (fun _ ->
+        let diagnostics =
+          (P.parse "let twice(x: Int64) = x * 2").diagnostics
+          |> List.map (fun d -> d.message)
+        Expect.equal
+          diagnostics
+          [ "a function names the type it returns, after its parameters" ]
+          "says what is missing")
       testCase "a let whose value has an error says only that" (fun _ ->
         Expect.equal
           (hint "let x = [1, 2" |> List.length)

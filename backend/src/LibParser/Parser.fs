@@ -4139,13 +4139,28 @@ and parseDecl (state : ParserState) (i : int) : WT.Declaration * int =
   let (typeParams, bounds, afterName) = parseTypeParams state (nameIdx + 1)
   if tok state afterName = TLParen then
     let (ps, kk) = parseParams state afterName
+    // `let f(x: Int64) = ...`: one error that says what is missing, not three about the `=`
+    let returnMissing = tok state kk = TEquals
     let (colon, afterColon) =
       if tok state kk = TColon then
         (rng state kk, kk + 1)
+      elif returnMissing then
+        errFull
+          state
+          DiagnosticCode.expected
+          kk
+          "a function names the type it returns, after its parameters"
+          []
+          (Some "write it after a `:`, as in `(x: Int64): Int64 = x * 2`")
+        (zeroWidthAtEnd (rng state (kk - 1)), kk)
       else
         errExpected state kk "':' before the return type"
         (zeroWidthAtEnd (rng state kk), kk)
-    let (returnType, afterRet) = parseTypeRef state afterColon
+    let (returnType, afterRet) =
+      if returnMissing then
+        (WT.TUnit(zeroWidthAtEnd (rng state (kk - 1))), kk)
+      else
+        parseTypeRef state afterColon
     let (eq, afterEq) =
       if tok state afterRet = TEquals then
         (rng state afterRet, afterRet + 1)
