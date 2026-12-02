@@ -520,6 +520,11 @@ let applySettings(e: Extension, turningOn: Bool): Unit =
 let turnOn(exts: List<Extension>, name: String): Result<List<Extension>, String> =
   match find(exts, name) with
   | None -> Error($"No extension called `{name}`.")
+  | Some(_)
+    when Stdlib.Cli.OS.isBrowser()
+         && Stdlib.List.any(withNeeds(exts, name, []), fun n ->
+           Stdlib.List.contains(notInTabExts, n)) ->
+    Error($"{name} is for Dark installed on a machine, not in a browser tab.")
   | Some(_) ->
     let on = onNames(exts)
     let turning =
@@ -1571,6 +1576,8 @@ let executeArgs(state: AppState, args: List<String>): AppState =
     |> Stdlib.List.fold(state, fun(st, name) ->
       match findEffect(name) with
       | Some(e) -> if allowEffect(e) then st else failed(st)
+      | None when Stdlib.Cli.OS.isBrowser() && Stdlib.List.contains(notInTabExts, name) ->
+        refuseInTab(st, "ext on " + name)
       | None ->
         match enable(exts, name) with
         | Ok(_) -> st
