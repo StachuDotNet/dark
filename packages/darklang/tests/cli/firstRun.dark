@@ -183,6 +183,13 @@ Each one adds commands to `dark help`. Turning one off deletes nothing.
   [x] workbench        A full-screen home: browse, edit and run in one place
   [ ]   outliner       Notes as a folding tree, in the terminal        not built
 
+Your own code may
+  [ ] read here        Read files in this folder
+  [ ] write here       Write files in this folder
+  [ ] web              Fetch pages over HTTPS, from any host
+  [ ] serve            Serve HTTP to this machine only
+  [ ] store writes     Save and change items in the store
+
 `dark ext show <name>` says what one adds.
 `dark ext on <name>` turns it on; `off` turns it off.
 [exit 0]

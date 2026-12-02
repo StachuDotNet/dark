@@ -926,9 +926,12 @@ let header(exts: List<Extension>, on: List<String>): List<(Ink * String)> =
 let listing(exts: List<Extension>): List<String> =
   let on = onNames(exts)
   let lines = rows(exts) |> Stdlib.List.map(fun r -> "  " + rowLine(r, on, 78))
+  let effectLines = effects() |> Stdlib.List.map(fun e -> "  " + effectLine(e, 78))
   Stdlib.List.flatten(
     [ header(exts, on) |> Stdlib.List.map(fun((_, l)) -> l)
       lines
+      [ "", effectsHeading ]
+      effectLines
       [ ""
         "`dark ext show <name>` says what one adds."
         "`dark ext on <name>` turns it on; `off` turns it off." ] ])
@@ -942,6 +945,117 @@ let plainRows(exts: List<Extension>): List<String> =
     let parent = if r.ext.under == "" then "-" else r.ext.under
     let t = if tag(r.ext) == "" then "-" else tag(r.ext)
     $"{r.ext.name}\t{state}\t{parent}\t{t}\t{r.ext.blurb}")
+
+
+// --- what your own code may do ---
+
+/// One rule of the instance policy, as a row of the tree. Turning it on is the same as
+/// `dark permissions allow <rule>`, and it covers all of your code, not one extension's commands.
+type Effect =
+  { name: String
+    blurb: String
+    rule: LanguageTools.Permissions.Rule }
+
+
+/// The rules of the `local-dev` profile, for the folder `dark` runs in, one row each.
+let effects(): List<Effect> =
+  let here = Stdlib.Cli.Dir.current() |> Stdlib.Result.withDefault(".")
+  [ Effect
+      { name = "read here"
+        blurb = "Read files in this folder"
+        rule = LanguageTools.Permissions.Rule.FileRead(LanguageTools.Permissions.Scope.Only(here)) }
+
+    Effect
+      { name = "write here"
+        blurb = "Write files in this folder"
+        rule =
+          LanguageTools.Permissions.Rule.FileWrite(LanguageTools.Permissions.Scope.Only(here)) }
+
+    Effect
+      { name = "web"
+        blurb = "Fetch pages over HTTPS, from any host"
+        rule = Permissions.Profiles.httpsGet }
+
+    Effect
+      { name = "serve"
+        blurb = "Serve HTTP to this machine only"
+        rule =
+          LanguageTools.Permissions.Rule.HttpServer(
+            LanguageTools.Permissions.Scope.Only("127.0.0.1"),
+            LanguageTools.Permissions.Scope.All) }
+
+    Effect
+      { name = "store writes"
+        blurb = "Save and change items in the store"
+        rule =
+          LanguageTools.Permissions.Rule.Effect(LanguageTools.Permissions.Effect.PackageWrite) } ]
+
+
+let effectOn(e: Effect): Bool =
+  Stdlib.List.contains(
+    (Permissions.Command.currentPolicy()).allow,
+    Permissions.Command.canonicalRule(e.rule))
+
+
+let effectRule(e: Effect): String =
+  LanguageTools.Permissions.renderRule(e.rule)
+
+
+/// Allow or remove <param e>'s rule, and what that did, as `permissions` would say it.
+let setEffect(e: Effect, on: Bool): List<String> =
+  let rule = effectRule(e)
+  if on then
+    Permissions.Command.editInstancePolicy([ e.rule ], [], [])
+    [ $"  {e.name} on: your code may now do it", $"    same as dark permissions allow {rule}" ]
+  else
+    Permissions.Command.editInstancePolicy([], [], [ e.rule ])
+    [ $"  {e.name} off", $"    same as dark permissions remove {rule}" ]
+
+
+/// Extensions that ask for what <param e> allows: they get it for their own commands only, whether
+/// or not the row is on.
+let askedBy(exts: List<Extension>, e: Effect): List<String> =
+  let kind =
+    Stdlib.String.split(effectRule(e), " ")
+    |> Stdlib.List.take(2)
+    |> Stdlib.String.join(" ")
+
+  exts
+  |> Stdlib.List.filterMap(fun x ->
+    match Stdlib.List.filter(x.asks, fun a -> Stdlib.String.startsWith(a, kind)) with
+    | [] -> None
+    | asks ->
+      let state = if Stdlib.List.isEmpty(ungranted(x)) then "allowed" else "not allowed yet"
+      Some($"{x.name}: {Stdlib.String.join(asks, "; ")}, for its own commands ({state})"))
+
+
+let effectLine(e: Effect, width: Int64): String =
+  let mark = if effectOn(e) then "[x]" else "[ ]"
+  let line = $"{mark} {Stdlib.String.padEnd(e.name, ' ', 16)} {e.blurb}"
+  if Stdlib.String.length(line) <= width then
+    line
+  else
+    (Stdlib.String.slice(line, 0, width - 1) |> Stdlib.Result.withDefault(line)) + "…"
+
+
+let effectFacts(exts: List<Extension>, e: Effect): List<String> =
+  let rule = effectRule(e)
+  let toggle =
+    if effectOn(e) then
+      ("undo", $"dark permissions remove {rule}")
+    else
+      ("same as", $"dark permissions allow {rule}")
+
+  [ toggle, ("asked by", Stdlib.String.join(askedBy(exts, e), "\n")) ]
+  |> Stdlib.List.filter(fun((_, v)) -> v != "")
+  |> Stdlib.List.map(fun((label, value)) ->
+    Stdlib.String.splitOnNewline(value)
+    |> Stdlib.List.indexedMap(fun(i, v) -> labelled((if i == 0 then "  " + label else ""), 13, v))
+    |> Stdlib.List.flatten)
+  |> Stdlib.List.flatten
+
+
+val effectsHeading = "Your own code may"
 
 
 /// The tree at a terminal. It runs as CLI code, as the workbench does: it writes config and asks for
@@ -965,8 +1079,11 @@ module Tree =
       /// What was just turned on and asks for something, waiting for one y or n.
       asking: List<Extension>
 
-      /// What was on before each change here, newest first, for `u`.
+      /// What was on before each change here, newest first, for `u`: extensions and effects, by name.
       past: List<List<String>>
+
+      /// The rows under the extensions: what your own code may do.
+      effects: List<Effect>
 
       /// The extension whose walk-through is showing: its peeks run on 1-4.
       explaining: Option<Extension> }
@@ -987,6 +1104,7 @@ module Tree =
         note = []
         asking = []
         past = []
+        effects = effects()
         explaining = None }
 
 
@@ -1010,13 +1128,34 @@ module Tree =
     Stdlib.List.getAt(rows(m.exts), m.cursor) |> Stdlib.Option.map(fun r -> r.ext)
 
 
+  let selectedEffect(m: Model): Option<Effect> =
+    Stdlib.List.getAt(m.effects, m.cursor - Stdlib.List.length(rows(m.exts)))
+
+
+  /// What is on, extensions and effects, as undo compares it.
+  let names(m: Model): List<String> =
+    Stdlib.List.concat(
+      m.on,
+      m.effects
+      |> Stdlib.List.filter(fun e -> effectOn(e))
+      |> Stdlib.List.map(fun e -> e.name))
+
+
+  let setEffectRow(m: Model, e: Effect, on: Bool): Model =
+    if effectOn(e) == on then
+      m
+    else
+      let before = names(m)
+      { m with note = setEffect(e, on), past = [ before, ...m.past ] }
+
+
   let turnOffRow(m: Model, e: Extension): Model =
     let note =
       match turnOff(m.exts, e.name) with
       | Ok(lines) -> lines
       | Error(msg) -> [ msg ]
 
-    { m with on = onNames(m.exts), note = note, past = [ m.on, ...m.past ] }
+    { m with on = onNames(m.exts), note = note, past = [ names(m), ...m.past ] }
 
 
   /// Turn the selected row on; <param explainIt> walks through it after, once any question about
@@ -1034,14 +1173,17 @@ module Tree =
               on = onNames(m.exts)
               note = onLines(turned)
               asking = stillAsking(m.exts, e.name)
-              past = [ m.on, ...m.past ] }
+              past = [ names(m), ...m.past ] }
 
         if explainIt then explainHere(next, e) else next
 
 
   let toggle(m: Model): Model =
     match selected(m) with
-    | None -> m
+    | None ->
+      match selectedEffect(m) with
+      | Some(e) -> setEffectRow(m, e, Stdlib.Bool.not(effectOn(e)))
+      | None -> m
     | Some(e) ->
       if Stdlib.List.contains(m.on, e.name) then
         turnOffRow(m, e)
@@ -1055,11 +1197,26 @@ module Tree =
     match m.past with
     | [] -> { m with note = [ "Nothing to undo." ] }
     | [before, ...older] ->
+      let now = names(m)
       let offNow =
-        m.on |> Stdlib.List.filter(fun n -> Stdlib.Bool.not(Stdlib.List.contains(before, n)))
+        now |> Stdlib.List.filter(fun n -> Stdlib.Bool.not(Stdlib.List.contains(before, n)))
 
       let onNow =
-        before |> Stdlib.List.filter(fun n -> Stdlib.Bool.not(Stdlib.List.contains(m.on, n)))
+        before |> Stdlib.List.filter(fun n -> Stdlib.Bool.not(Stdlib.List.contains(now, n)))
+
+      let effectLines =
+        m.effects
+        |> Stdlib.List.filter(fun e ->
+          Stdlib.List.contains(offNow, e.name) || Stdlib.List.contains(onNow, e.name))
+        |> Stdlib.List.map(fun e -> setEffect(e, Stdlib.List.contains(onNow, e.name)))
+        |> Stdlib.List.flatten
+
+      let effectNames = m.effects |> Stdlib.List.map(fun e -> e.name)
+      let offNow =
+        offNow |> Stdlib.List.filter(fun n -> Stdlib.Bool.not(Stdlib.List.contains(effectNames, n)))
+
+      let onNow =
+        onNow |> Stdlib.List.filter(fun n -> Stdlib.Bool.not(Stdlib.List.contains(effectNames, n)))
 
       let offLines =
         offNow
@@ -1076,7 +1233,7 @@ module Tree =
 
       { m with
           on = onNames(m.exts)
-          note = [ "Undone:", ...Stdlib.List.concat(offLines, onLines) ]
+          note = [ "Undone:", ...Stdlib.List.flatten([ offLines, onLines, effectLines ]) ]
           asking =
             onNow
             |> Stdlib.List.filterMap(fun n -> find(m.exts, n))
@@ -1102,7 +1259,7 @@ module Tree =
 
 
   let move(m: Model, by: Int64): Model =
-    let last = Stdlib.List.length(rows(m.exts)) - 1
+    let last = Stdlib.List.length(rows(m.exts)) + Stdlib.List.length(m.effects) - 1
     { m with cursor = Stdlib.max(0, Stdlib.min(last, m.cursor + by)), note = [], explaining = None }
 
 
@@ -1121,6 +1278,19 @@ module Tree =
         let line = rowLine(r, m.on, width - 4)
         if i == m.cursor then (Ink.Cursor, "> " + line) else (Ink.Plain, "  " + line))
 
+    let first = Stdlib.List.length(rows(m.exts))
+    let effectRows =
+      m.effects
+      |> Stdlib.List.indexedMap(fun(i, e) ->
+        let line = effectLine(e, width - 4)
+        if first + i == m.cursor then
+          (Ink.Cursor, "> " + line)
+        else
+          (Ink.Plain, "  " + line))
+
+    let tree =
+      Stdlib.List.flatten([ tree, [ (Ink.Plain, ""), (Ink.Bold, effectsHeading) ], effectRows ])
+
     let rule = (Ink.Dim, Stdlib.String.checkedRepeat("─", width) |> Stdlib.Result.withDefault(""))
     let detail =
       match m.asking, selected(m) with
@@ -1130,7 +1300,15 @@ module Tree =
             ungranted(e) |> Stdlib.List.map(fun r -> (Ink.Plain, "  " + r))
             [ (Ink.Plain, "")
               (Ink.Plain, "Allow it, for its own commands only?   y yes   n not now") ] ])
-      | [], None -> []
+      | [], None ->
+        match selectedEffect(m) with
+        | Some(e) ->
+          let state = if effectOn(e) then "on" else "off"
+          let body = if Stdlib.List.isEmpty(m.note) then effectFacts(m.exts, e) else m.note
+          Stdlib.List.flatten(
+            [ [ (Ink.Bold, $"{e.name} · {state}"), (Ink.Dim, "  " + e.blurb) ]
+              body |> Stdlib.List.map(fun l -> (Ink.Plain, l)) ])
+        | None -> []
       | [], Some(e) ->
         let isOn = Stdlib.List.contains(m.on, e.name)
         let state = if isOn then "on" else "off"
@@ -1206,7 +1384,10 @@ module Tree =
   /// The selected row's answer to "no | explain | familiar".
   let choose(m: Model, answer: String): Model =
     match selected(m) with
-    | None -> m
+    | None ->
+      match selectedEffect(m) with
+      | Some(e) -> setEffectRow(m, e, answer != "n")
+      | None -> m
     | Some(e) ->
       match answer with
       | "e" -> turnOnRow(m, e, true)

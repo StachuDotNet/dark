@@ -499,3 +499,30 @@ test undoAsksAgain = Instance.withKernelOnly(fun i ->
         approved,
         "History.commands",
         "history is allowed again") ]))
+
+
+/// Under the extensions, the tree lists what your own code may do. `f` on one allows its rule for
+/// all your code, as `permissions allow` does, and `u` takes it back.
+test anEffectRowIsARuleOfThePolicy = Instance.withKernelOnly(fun i ->
+  let toReadHere = Stdlib.List.repeat(14, "\\033[B")
+  let _ =
+    pressed(
+      i,
+      [ "ext" ],
+      Stdlib.List.flatten([ toReadHere, [ "f", "u", "q" ] ]))
+
+  let undone = Instance.said(i, [ "permissions", "list" ])
+  let shown =
+    pressed(i, [ "ext" ], Stdlib.List.flatten([ toReadHere, [ "f", "q" ] ]))
+
+  let allowed = Instance.said(i, [ "permissions", "list" ])
+  Stdlib.Test.all(
+    [ Instance.says(shown, "Your own code may", "the rows")
+
+      Instance.says(
+        shown,
+        "same as dark permissions allow file read",
+        "the command it is")
+
+      Instance.says(allowed, "file read", "the rule is in the policy")
+      Instance.doesNotSay(undone, "file read", "and undo takes it back") ]))
