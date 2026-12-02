@@ -538,3 +538,34 @@ test anEffectRowIsARuleOfThePolicy = Instance.withKernelOnly(fun i ->
 
       Instance.says(allowed, "file read", "the rule is in the policy")
       Instance.doesNotSay(undone, "file read", "and undo takes it back") ]))
+
+
+/// An effect row's name works with `ext show`, `on` and `off`. Only a person at a terminal can turn
+/// one on, since it covers all of your code.
+test anEffectRowByName = Instance.withKernelOnly(fun i ->
+  let shown = Instance.said(i, [ "ext", "show", "read-here" ])
+  let (pipedCode, piped) = Instance.ran(i, [ "ext", "on", "read-here" ])
+  let afterPipe = Instance.said(i, [ "permissions", "list" ])
+  let asked = atTerminal(i, [ "ext", "on", "read-here" ], "y\n")
+  let allowed = Instance.said(i, [ "permissions", "list" ])
+  let _ = Instance.said(i, [ "ext", "off", "read-here" ])
+  let removed = Instance.said(i, [ "permissions", "list" ])
+  Stdlib.Test.all(
+    [ Instance.says(shown, "read-here · off", "show names it")
+
+      Instance.says(
+        shown,
+        "dark permissions allow file read",
+        "and the rule it is")
+
+      Instance.exitedWith(pipedCode, 1, piped)
+      Instance.says(piped, "only a person at a terminal", "refused from a pipe")
+      Instance.doesNotSay(afterPipe, "file read", "so nothing was allowed")
+      Instance.says(
+        asked,
+        "Let all your code read files in this folder? [y/N]:",
+        "one question")
+
+      Instance.says(allowed, "file read", "a yes allows it")
+      Instance.doesNotSay(removed, "file read", "and off removes it") ]))
+

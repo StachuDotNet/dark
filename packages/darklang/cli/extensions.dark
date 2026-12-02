@@ -939,12 +939,21 @@ let listing(exts: List<Extension>): List<String> =
 
 let plainRows(exts: List<Extension>): List<String> =
   let on = onNames(exts)
-  rows(exts)
-  |> Stdlib.List.map(fun r ->
-    let state = if Stdlib.List.contains(on, r.ext.name) then "on" else "off"
-    let parent = if r.ext.under == "" then "-" else r.ext.under
-    let t = if tag(r.ext) == "" then "-" else tag(r.ext)
-    $"{r.ext.name}\t{state}\t{parent}\t{t}\t{r.ext.blurb}")
+  let extRows =
+    rows(exts)
+    |> Stdlib.List.map(fun r ->
+      let state = if Stdlib.List.contains(on, r.ext.name) then "on" else "off"
+      let parent = if r.ext.under == "" then "-" else r.ext.under
+      let t = if tag(r.ext) == "" then "-" else tag(r.ext)
+      $"{r.ext.name}\t{state}\t{parent}\t{t}\t{r.ext.blurb}")
+
+  let effectRows =
+    effects()
+    |> Stdlib.List.map(fun e ->
+      let state = if effectOn(e) then "on" else "off"
+      $"{e.name}\t{state}\t-\tyour code\t{e.blurb}")
+
+  Stdlib.List.concat(extRows, effectRows)
 
 
 // --- what your own code may do ---
@@ -961,12 +970,12 @@ type Effect =
 let effects(): List<Effect> =
   let here = Stdlib.Cli.Dir.current() |> Stdlib.Result.withDefault(".")
   [ Effect
-      { name = "read here"
+      { name = "read-here"
         blurb = "Read files in this folder"
         rule = LanguageTools.Permissions.Rule.FileRead(LanguageTools.Permissions.Scope.Only(here)) }
 
     Effect
-      { name = "write here"
+      { name = "write-here"
         blurb = "Write files in this folder"
         rule =
           LanguageTools.Permissions.Rule.FileWrite(LanguageTools.Permissions.Scope.Only(here)) }
@@ -985,7 +994,7 @@ let effects(): List<Effect> =
             LanguageTools.Permissions.Scope.All) }
 
     Effect
-      { name = "store writes"
+      { name = "store-writes"
         blurb = "Save and change items in the store"
         rule =
           LanguageTools.Permissions.Rule.Effect(LanguageTools.Permissions.Effect.PackageWrite) } ]
@@ -1056,6 +1065,38 @@ let effectFacts(exts: List<Extension>, e: Effect): List<String> =
 
 
 val effectsHeading = "Your own code may"
+
+
+let findEffect(name: String): Option<Effect> =
+  effects() |> Stdlib.List.findFirst(fun e -> e.name == name)
+
+
+let effectShow(exts: List<Extension>, e: Effect): List<String> =
+  let state = if effectOn(e) then "on" else "off"
+  [ $"{e.name} · {state}", "  " + e.blurb, ...effectFacts(exts, e) ]
+
+
+/// `dark ext on <row>`: the same as `permissions allow <rule>`, for all of your code, so only a
+/// person at a terminal can say yes.
+let allowEffect(e: Effect): Bool =
+  if effectOn(e) then
+    Stdlib.printLine($"{e.name} is already on.")
+    true
+  else if Stdlib.Cli.UI.Prompt.canAsk() then
+    let question = $"  Let all your code {Stdlib.String.toLowercase(e.blurb)}? [y/N]: "
+    Stdlib.printLine($"  same as dark permissions allow {effectRule(e)}")
+    if Prompt.confirmExplicit(Confirm.Ask, question) then
+      Stdlib.printLines(setEffect(e, true))
+      true
+    else
+      Stdlib.printLine("  not allowed.")
+      true
+  else
+    Text.wrap(80, "  ", $"{e.name}: not allowed, since only a person at a terminal can allow it.")
+    |> Stdlib.List.iter(fun l -> Stdlib.printLine(l))
+
+    Stdlib.printLine($"  At a terminal: dark ext on {e.name}")
+    false
 
 
 /// The tree at a terminal. It runs as CLI code, as the workbench does: it writes config and asks for
@@ -1458,11 +1499,14 @@ let executeArgs(state: AppState, args: List<String>): AppState =
     Stdlib.printLines(lines)
     state
   | ["show", name] ->
-    match find(exts, name) with
-    | None ->
+    match find(exts, name), findEffect(name) with
+    | None, Some(e) ->
+      Stdlib.printLines(effectShow(exts, e))
+      state
+    | None, None ->
       printErr($"No extension called `{name}`.")
       failed(state)
-    | Some(e) ->
+    | Some(e), _ ->
       let on = onNames(exts)
       let onOff = if Stdlib.List.contains(on, e.name) then "on" else "off"
       let isOn = Stdlib.List.contains(on, e.name)
@@ -1487,22 +1531,34 @@ let executeArgs(state: AppState, args: List<String>): AppState =
   | ["on", ...names] ->
     names
     |> Stdlib.List.fold(state, fun(st, name) ->
-      match enable(exts, name) with
-      | Ok(_) -> st
-      | Error(e) ->
-        printErr(e)
-        printHint("  `dark ext` lists them.")
-        failed(st))
+      match findEffect(name) with
+      | Some(e) -> if allowEffect(e) then st else failed(st)
+      | None ->
+        match enable(exts, name) with
+        | Ok(_) -> st
+        | Error(e) ->
+          printErr(e)
+          printHint("  `dark ext` lists them.")
+          failed(st))
   | ["off", ...names] ->
     names
     |> Stdlib.List.fold(state, fun(st, name) ->
-      match turnOff(exts, name) with
-      | Ok(lines) ->
-        Stdlib.printLines(lines)
+      match findEffect(name) with
+      | Some(e) ->
+        if effectOn(e) then
+          Stdlib.printLines(setEffect(e, false))
+        else
+          Stdlib.printLine($"{e.name} is already off.")
+
         st
-      | Error(e) ->
-        printErr(e)
-        failed(st))
+      | None ->
+        match turnOff(exts, name) with
+        | Ok(lines) ->
+          Stdlib.printLines(lines)
+          st
+        | Error(e) ->
+          printErr(e)
+          failed(st))
   | _ ->
     printErr("Usage: ext [list | show <name> | on <name>... | off <name>... | explain <name>]")
     failed(state)
