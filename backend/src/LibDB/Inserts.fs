@@ -630,8 +630,9 @@ let commitAllAsBaseline (message : string) : string =
         |> System.Convert.ToHexString
         |> fun h -> h.Substring(0, 16).ToLowerInvariant()
 
-      exec ctx "INSERT OR REPLACE INTO commits (hash, branch_id, message, origin_ts)
-         VALUES ($hash, $branch, $message, $ts)" (fun cmd ->
+      // housekeeping: the packages Dark shipped with are not the person's history
+      exec ctx "INSERT OR REPLACE INTO commits (hash, branch_id, message, origin_ts, housekeeping)
+         VALUES ($hash, $branch, $message, $ts, 1)" (fun cmd ->
         p cmd "$branch" (string PT.BranchId.Main)
         p cmd "$hash" hash
         p cmd "$message" message
