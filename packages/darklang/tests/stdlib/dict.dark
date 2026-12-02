@@ -389,7 +389,7 @@ test foldIntoDifferentType =
 
 test updateRejectsNonOptionResult =
   Stdlib.Dict.update(Dict { "a": 1 }, "c", fun _ -> 0)
-  => raises "Darklang.Stdlib.Dict.update's 3rd parameter `fn` returned Int64 (0), but should return Darklang.Stdlib.Option.Option<Int64>"
+  => raises "Darklang.Stdlib.Dict.update's 3rd parameter `fn` returned Int64 (0), but should return Option<Int64>"
 
 
 test insert =
@@ -832,7 +832,7 @@ test nonStringKeysIdentityMatchesEquality =
 
 test nonStringKeysDifferentShapesCannotBeCompared =
   Point { px = 1, py = 2 } == DifferentShape { da = 1, db = 2 }
-  => raises "Cannot perform equality check on Darklang.Stdlib.Dict.Tests.SameShape and Darklang.Stdlib.Dict.Tests.DifferentShape"
+  => raises "Cannot perform equality check on Stdlib.Dict.Tests.SameShape and Stdlib.Dict.Tests.DifferentShape"
 
 
 test nonStringKeysRecordFieldOrder =
@@ -932,7 +932,7 @@ test nonStringKeysRemoveRejectsLambdaKey =
 test filterMapRejectsNonOptionResult =
   Stdlib.Dict.filterMap(Dict { "a": "x", "b": "y", "c": "z" }, fun(key, value) ->
     if value == "y" then false else Some(key + value))
-  => raises "Darklang.Stdlib.Dict.filterMap's 2nd parameter `fn` returned Bool (false), but should return Darklang.Stdlib.Option.Option<String>"
+  => raises "Darklang.Stdlib.Dict.filterMap's 2nd parameter `fn` returned Bool (false), but should return Option<String>"
 
 
 test fromEntriesPropagatesElementError =

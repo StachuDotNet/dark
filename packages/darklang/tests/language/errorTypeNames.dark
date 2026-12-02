@@ -25,17 +25,17 @@ module AmbiguousHash =
   // One hash, three declarations, three names printed.
   test intParamRaises =
     takesIntParseError(5)
-    => raises "Darklang.Language.Tests.ErrorTypeNames.AmbiguousHash.takesIntParseError's 1st parameter `e` expects Darklang.Stdlib.BigInt.ParseError, but got Int64 (5)"
+    => raises "Darklang.Language.Tests.ErrorTypeNames.AmbiguousHash.takesIntParseError's 1st parameter `e` expects Stdlib.BigInt.ParseError, but got Int64 (5)"
 
 
   test uuidParamRaises =
     takesUuidParseError(5)
-    => raises "Darklang.Language.Tests.ErrorTypeNames.AmbiguousHash.takesUuidParseError's 1st parameter `e` expects Darklang.Stdlib.Uuid.ParseError, but got Int64 (5)"
+    => raises "Darklang.Language.Tests.ErrorTypeNames.AmbiguousHash.takesUuidParseError's 1st parameter `e` expects Stdlib.Uuid.ParseError, but got Int64 (5)"
 
 
   test intReturnRaises =
     returnsIntParseError(5)
-    => raises "Darklang.Language.Tests.ErrorTypeNames.AmbiguousHash.returnsIntParseError's return value expects Darklang.Stdlib.BigInt.ParseError, but got Int64 (5)"
+    => raises "Darklang.Language.Tests.ErrorTypeNames.AmbiguousHash.returnsIntParseError's return value expects Stdlib.BigInt.ParseError, but got Int64 (5)"
 
 
 module NestedInTypeArguments =
@@ -61,22 +61,22 @@ module NestedInTypeArguments =
 
   test listOfIntRaises =
     takesListOfBigInt(5)
-    => raises "Darklang.Language.Tests.ErrorTypeNames.NestedInTypeArguments.takesListOfBigInt's 1st parameter `x` expects List<Darklang.Stdlib.BigInt.ParseError>, but got Int64 (5)"
+    => raises "Darklang.Language.Tests.ErrorTypeNames.NestedInTypeArguments.takesListOfBigInt's 1st parameter `x` expects List<Stdlib.BigInt.ParseError>, but got Int64 (5)"
 
 
   test listOfUuidRaises =
     takesListOfUuid(5)
-    => raises "Darklang.Language.Tests.ErrorTypeNames.NestedInTypeArguments.takesListOfUuid's 1st parameter `x` expects List<Darklang.Stdlib.Uuid.ParseError>, but got Int64 (5)"
+    => raises "Darklang.Language.Tests.ErrorTypeNames.NestedInTypeArguments.takesListOfUuid's 1st parameter `x` expects List<Stdlib.Uuid.ParseError>, but got Int64 (5)"
 
 
   test deepRaises =
     takesDeep(5)
-    => raises "Darklang.Language.Tests.ErrorTypeNames.NestedInTypeArguments.takesDeep's 1st parameter `x` expects Dict<String, List<Darklang.Stdlib.Uuid.ParseError>>, but got Int64 (5)"
+    => raises "Darklang.Language.Tests.ErrorTypeNames.NestedInTypeArguments.takesDeep's 1st parameter `x` expects Dict<String, List<Stdlib.Uuid.ParseError>>, but got Int64 (5)"
 
 
   test pairRaises =
     takesPair(5)
-    => raises "Darklang.Language.Tests.ErrorTypeNames.NestedInTypeArguments.takesPair's 1st parameter `x` expects (Darklang.Stdlib.BigInt.ParseError * Darklang.Stdlib.Uuid.ParseError), but got Int64 (5)"
+    => raises "Darklang.Language.Tests.ErrorTypeNames.NestedInTypeArguments.takesPair's 1st parameter `x` expects (Stdlib.BigInt.ParseError * Stdlib.Uuid.ParseError), but got Int64 (5)"
 
 
 module RecordAndEnumFields =
@@ -107,22 +107,22 @@ module RecordAndEnumFields =
 
   test intRecordRaises =
     makeIntRecord()
-    => raises "Failed to create record. Expected Darklang.Stdlib.BigInt.ParseError for field `e`, but got 5 (an Int64)"
+    => raises "Failed to create record. Expected Stdlib.BigInt.ParseError for field `e`, but got 5 (an Int64)"
 
 
   test uuidRecordRaises =
     makeUuidRecord()
-    => raises "Failed to create record. Expected List<Darklang.Stdlib.Uuid.ParseError> for field `es`, but got 5 (an Int64)"
+    => raises "Failed to create record. Expected List<Stdlib.Uuid.ParseError> for field `es`, but got 5 (an Int64)"
 
 
   test enumRaises =
     makeEnum()
-    => raises "Failed to create enum. Expected Darklang.Stdlib.Uuid.ParseError for field 0 in `Wrap`, but got Int64 (5)"
+    => raises "Failed to create enum. Expected Stdlib.Uuid.ParseError for field 0 in `Wrap`, but got Int64 (5)"
 
 
   test updateRaises =
     updateIntRecord()
-    => raises "Failed to create updated record. Expected Darklang.Stdlib.BigInt.ParseError for field `e`, but got 5 (an Int64)"
+    => raises "Failed to create updated record. Expected Stdlib.BigInt.ParseError for field `e`, but got 5 (an Int64)"
 
 
 module WrittenShort =
@@ -146,17 +146,17 @@ module WrittenShort =
 
   test shortParamRaises =
     takesShortUuidParseError(5)
-    => raises "Darklang.Language.Tests.ErrorTypeNames.WrittenShort.takesShortUuidParseError's 1st parameter `e` expects Darklang.Stdlib.Uuid.ParseError, but got Int64 (5)"
+    => raises "Darklang.Language.Tests.ErrorTypeNames.WrittenShort.takesShortUuidParseError's 1st parameter `e` expects Stdlib.Uuid.ParseError, but got Int64 (5)"
 
 
   test shortTypeArgRaises =
     takesShortListOfBigInt(5)
-    => raises "Darklang.Language.Tests.ErrorTypeNames.WrittenShort.takesShortListOfBigInt's 1st parameter `x` expects List<Darklang.Stdlib.BigInt.ParseError>, but got Int64 (5)"
+    => raises "Darklang.Language.Tests.ErrorTypeNames.WrittenShort.takesShortListOfBigInt's 1st parameter `x` expects List<Stdlib.BigInt.ParseError>, but got Int64 (5)"
 
 
   test shortRecordRaises =
     makeShortRecord()
-    => raises "Failed to create record. Expected Darklang.Stdlib.Uuid.ParseError for field `shortE`, but got 5 (an Int64)"
+    => raises "Failed to create record. Expected Stdlib.Uuid.ParseError for field `shortE`, but got 5 (an Int64)"
 
 
 module UnambiguousHash =
@@ -168,7 +168,7 @@ module UnambiguousHash =
 
   test optionRaises =
     takesOption(5)
-    => raises "Darklang.Language.Tests.ErrorTypeNames.UnambiguousHash.takesOption's 1st parameter `o` expects Darklang.Stdlib.Option.Option<Int64>, but got Int64 (5)"
+    => raises "Darklang.Language.Tests.ErrorTypeNames.UnambiguousHash.takesOption's 1st parameter `o` expects Option<Int64>, but got Int64 (5)"
 
 
 module LocallyDeclared =

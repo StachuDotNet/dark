@@ -1084,7 +1084,7 @@ test filterRejectsOptionCondition =
     | 1 -> None
     | 2 -> false
     | 3 -> true)
-  => raises "Darklang.Stdlib.List.filter's 2nd parameter `f` returned Darklang.Stdlib.Option.Option<_> (None), but should return Bool"
+  => raises "Darklang.Stdlib.List.filter's 2nd parameter `f` returned Option<_> (None), but should return Bool"
 
 
 test filterRejectsStringCondition =
@@ -1163,17 +1163,17 @@ test partitionRejectsOptionCondition =
     | 1 -> None
     | 2 -> false
     | 3 -> true)
-  => raises "Darklang.Stdlib.List.partition's 2nd parameter `f` returned Darklang.Stdlib.Option.Option<_> (None), but should return Bool"
+  => raises "Darklang.Stdlib.List.partition's 2nd parameter `f` returned Option<_> (None), but should return Bool"
 
 
 test comparatorRejectsIntResult =
   Stdlib.List.sortWith([ 3, 1, 2 ], fun(_, _) -> 0)
-  => raises "Darklang.Stdlib.List.sortWith's 2nd parameter `fn` returned Int64 (0), but should return Darklang.Stdlib.Ordering"
+  => raises "Darklang.Stdlib.List.sortWith's 2nd parameter `fn` returned Int64 (0), but should return Stdlib.Ordering"
 
 
 test comparatorRejectsStringResult =
   Stdlib.List.sortWith([ 1, 2, 3 ], fun(_, _) -> "㧑༷釺")
-  => raises "Darklang.Stdlib.List.sortWith's 2nd parameter `fn` returned String (\"㧑༷釺\"), but should return Darklang.Stdlib.Ordering"
+  => raises "Darklang.Stdlib.List.sortWith's 2nd parameter `fn` returned String (\"㧑༷釺\"), but should return Stdlib.Ordering"
 
 
 test sortRefusesFunctions =

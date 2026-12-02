@@ -73,7 +73,7 @@ test genericAliasAtTwoTypes =
 
 test genericAliasWrongTypeArgRaises =
   floatOr(Some("x"))
-  => raises "Darklang.Language.Tests.SignatureAliases.floatOr's 1st parameter `m` expects Darklang.Stdlib.Option.Option<Float64>, but got Darklang.Stdlib.Option.Option<String> (Some(\"x\"))"
+  => raises "Darklang.Language.Tests.SignatureAliases.floatOr's 1st parameter `m` expects Option<Float64>, but got Option<String> (Some(\"x\"))"
 
 
 test recursiveAlias =

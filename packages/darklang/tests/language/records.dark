@@ -316,6 +316,12 @@ module FieldAccess =
       => raises "An Int64 has no fields; only records and tuples do"
 
 
+    test accessOnOptionNamesItShort =
+      let x = Some(6)
+      x.value
+      => raises "An Option<Int64> has no fields; only records and tuples do"
+
+
 // A type argument the first field leaves partial is filled in by a later one.
 type SamePair<'a> =
   { x: 'a

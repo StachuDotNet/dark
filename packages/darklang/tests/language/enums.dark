@@ -26,12 +26,12 @@ module Errors =
   module Builtins =
     test noneWithPayloadRaises =
       None(5)
-      => raises "Expected 0 fields in Darklang.Stdlib.Option.Option.`None`, but got 1"
+      => raises "Expected 0 fields in Option.`None`, but got 1"
 
 
     test someWithTwoPayloadsRaises =
       Some(5, 6)
-      => raises "Expected 1 field in Darklang.Stdlib.Option.Option.`Some`, but got 2"
+      => raises "Expected 1 field in Option.`Some`, but got 2"
 
 
   module User =

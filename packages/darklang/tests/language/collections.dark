@@ -47,7 +47,7 @@ test mixedTupleListRaises =
 
 test mixedTypeArgListRaises =
   [ Some(1), Some("a") ]
-  => raises "Cannot add a Darklang.Stdlib.Option.Option<String> (Some(\"a\")) to a list of Darklang.Stdlib.Option.Option<Int64>. Failed at index 1."
+  => raises "Cannot add an Option<String> (Some(\"a\")) to a list of Option<Int64>. Failed at index 1."
 
 
 test appendOfAMismatchedTupleRaises =

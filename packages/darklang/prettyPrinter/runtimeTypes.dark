@@ -51,9 +51,21 @@ let resolvePackageHash(
   | None -> LanguageTools.RuntimeTypes.hashToString(hash)
 
 
-/// Like resolvePackageHash, but when the hash has several names, the one <param originalName>
+/// Like resolvePackageHash, for a type: spelled as code outside any module would write it, so
+/// a Stdlib type reads `Option<Int64>` or `Stdlib.Ordering`, as a newcomer writes it.
+let resolveTypeHash(
+  ctx: LanguageTools.PackageManager.PickContext,
+  locations: List<LanguageTools.ProgramTypes.PackageLocation>,
+  hash: LanguageTools.RuntimeTypes.Hash)
+  : String =
+  match LanguageTools.PackageManager.pickLocation(ctx, locations) with
+  | Some(l) -> shortenName([], l.owner, l.modules, l.name)
+  | None -> LanguageTools.RuntimeTypes.hashToString(hash)
+
+
+/// Like resolveTypeHash, but when the hash has several names, the one <param originalName>
 /// was written as. It may be written short (`Stdlib.Uuid.ParseError`), so this picks the name
-/// that ends with it and prints that name in full, whatever spelling the code used.
+/// that ends with it and prints that name, whatever spelling the code used.
 let resolvePackageHashWithOriginalName(
   ctx: LanguageTools.PackageManager.PickContext,
   locations: List<LanguageTools.ProgramTypes.PackageLocation>,
@@ -68,8 +80,8 @@ let resolvePackageHashWithOriginalName(
       == originalName)
 
   match written with
-  | [] -> resolvePackageHash(ctx, locations, hash)
-  | written -> resolvePackageHash(ctx, written, hash)
+  | [] -> resolveTypeHash(ctx, locations, hash)
+  | written -> resolveTypeHash(ctx, written, hash)
 
 
 /// A type's name for value output, spelled relative to `opts.currentModule`.
@@ -139,7 +151,7 @@ let caseNameStandsAlone(
 
 module FQTypeName =
   let package(branchId: Uuid, hash: LanguageTools.RuntimeTypes.FQTypeName.Package): String =
-    resolvePackageHash(
+    resolveTypeHash(
       LanguageTools.PackageManager.PickContext.empty,
       LanguageTools.PackageManager.Type.locations(branchId, ptHash(hash)),
       hash)

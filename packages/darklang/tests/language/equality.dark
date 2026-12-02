@@ -667,7 +667,7 @@ test leftOperandErrorRaisesFirst =
 
 test unitEqualsOptionRaises =
   () != None
-  => raises "Cannot perform equality check on Unit and Darklang.Stdlib.Option.Option<_>"
+  => raises "Cannot perform equality check on Unit and Option<_>"
 
 
 test unitEqualsBoolRaises =

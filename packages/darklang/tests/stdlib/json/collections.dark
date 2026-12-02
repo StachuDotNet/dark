@@ -527,14 +527,14 @@ module Option =
           |> err
           |> Stdlib.Test.equal(
             Result.Error(
-              "Can't parse JSON `\"x\"` as type `Darklang.Stdlib.Option.Option<String>` at path: `root.Some`"))
+              "Can't parse JSON `\"x\"` as type `Option<String>` at path: `root.Some`"))
 
           // only the tagged form, where the `Some` can be `null`
           Stdlib.Json.parse<Option<Option<Int64>>>("null")
           |> err
           |> Stdlib.Test.equal(
             Result.Error(
-              "Can't parse JSON `null` as type `Darklang.Stdlib.Option.Option<Darklang.Stdlib.Option.Option<Int64>>` at path: `root`")) ])
+              "Can't parse JSON `null` as type `Option<Option<Int64>>` at path: `root`")) ])
 
 
 module Result =
