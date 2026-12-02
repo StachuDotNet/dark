@@ -549,7 +549,8 @@ let execute(state: AppState, args: List<String>): AppState =
 
 
 let help(_state: AppState): String =
-  [ "Usage: docs signatures [filter...] [--types] [--module <path>] [--all] [--include-deprecated] [--include-internal] [--include-tests]"
+  [ "Usage: docs signatures [filter...] [--types] [--module <path>] [--all]"
+    "         [--include-deprecated] [--include-internal] [--include-tests]"
     ""
     "Token-tight dump of stdlib functions with full type signatures."
     "Designed for AI agents needing an API map for a specific module or task."

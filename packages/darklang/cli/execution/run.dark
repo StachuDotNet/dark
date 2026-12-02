@@ -632,7 +632,8 @@ let help(_state: AppState): String =
     ""
     "Everything after the name or path is passed unchanged, including flags and --."
     "A program you will run again goes in a module with tests: `docs for-ai`."
-    "A script file is for a quick one-off; `test run script.dark` runs its tests: `docs scripts`."
+    "A script file is for a quick one-off; `test run script.dark` runs its tests:"
+    "`docs scripts`."
     ""
     "At a terminal: Allow this run / Remember for this code version / Cancel."
     "Access Dark can see before starting is reviewed in one prompt; other access"
@@ -643,10 +644,12 @@ let help(_state: AppState): String =
     "Flags (before the path):"
     "  --allow <rules>    - Allow resources for this run only (; separates rules)."
     "  --sandbox          - Add a deny-all run policy (not OS containment)."
-    "                       By default a script runs under your instance policy (see `permissions`)."
+    "                       By default a script runs under your instance policy"
+    "                       (see `permissions`)."
     "  --allow-harmful    - Opt out of Harmful-deprecation halting."
-    "  --stats            - Also report what the run cost: allocation, time, instructions,"
-    "                       calls and frame pushes, net of the measuring harness, tagged"
-    "                       with the build they came from. Includes parsing the script;"
-    "                       call Perf.measure inside it to measure the work alone." ]
+    "  --stats            - Also report what the run cost: allocation, time,"
+    "                       instructions, calls and frame pushes, net of the"
+    "                       measuring harness, tagged with the build they came"
+    "                       from. Includes parsing the script; call Perf.measure"
+    "                       inside it to measure the work alone." ]
   |> Stdlib.String.join("\n")

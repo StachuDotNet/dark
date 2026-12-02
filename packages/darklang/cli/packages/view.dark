@@ -935,7 +935,7 @@ let help(_state: AppState): String =
     "                    its last result for this build. Nothing is run;"
     "                    `dark test run` runs them."
     "  --ast             The ProgramTypes tree the parser built, before compilation."
-    "  --instructions    The register-machine instructions the function actually runs."
+    "  --instructions    The register-machine instructions the function runs."
     "                    Aliased as --instrs."
     ""
     "Examples:"
