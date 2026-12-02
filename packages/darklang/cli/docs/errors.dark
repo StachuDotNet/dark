@@ -20,7 +20,8 @@ let content(): String =
 ## Operator errors
   - Numeric operators require matching numeric operand types
   - Integer / and ** can raise out-of-range runtime errors
-  - Bitwise operators (& | ^ << >> ~) are traits; a Float64 operand says no implementation
+  - Bitwise operators (& | ^ << >> ~) are traits; a Float64 operand says no
+    implementation
   - Inside a match arm, `|` is the arm separator: write `| A -> (a | b)`
   - List concat: use Stdlib.List.concat
 
@@ -37,5 +38,6 @@ let content(): String =
   1. Simplify expression
   2. Use eval to test pieces
   3. Check the logs in ~/.darklang/logs/: cli.log has the errors that ended a
-     command, host-audit.jsonl each denied or failed file, network,
-     environment and process access, and telemetry.jsonl timings when DARK_TELEMETRY=1 is set"""
+     command, host-audit.jsonl each denied or failed file, network, environment
+     and process access, and telemetry.jsonl timings when DARK_TELEMETRY=1 is
+     set"""

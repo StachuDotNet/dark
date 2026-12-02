@@ -11,8 +11,9 @@ WORKS, because that model is not git's.
 
 Four ideas, one word each, so the docs and the output agree:
 
-  item       one fn, type, value, trait or impl. Content-addressed, so anything
-             with the same body IS the same item, shared by everyone who wrote it
+  item       one fn, type, value, trait or impl. Content-addressed, so
+             anything with the same body IS the same item, shared by everyone
+             who wrote it
   location   a name bound to an item: owner, module path, name. Branch-scoped,
              which is what lets two branches disagree about what a name means
   op         one recorded change. The log of them IS the program; everything
@@ -33,8 +34,9 @@ use; it was a fifth name for `item`.
 
 These go anywhere: `dark --json status` is `dark status --json`.
 
-Output is pretty at a terminal and plain anywhere else: a pipe, a file, a script,
-an agent. `DARK_OUTPUT=plain` or `DARK_OUTPUT=pretty` picks one for every command.
+Output is pretty at a terminal and plain anywhere else: a pipe, a file, a
+script, an agent. `DARK_OUTPUT=plain` or `DARK_OUTPUT=pretty` picks one for
+every command.
 
 Branch context DOES persist: `dark switch <name>` moves you and the next `dark`
 starts there. `--branch` is for a one-off.
@@ -55,7 +57,8 @@ Your edits are LIVE as soon as you write them. There is no build step.
 ## Running
   eval <expr>       evaluate an expression -- this is how you call a function,
                     e.g. `eval 'MyMod.myFn(1, 2)'`
-  run <fn> [args]   run a package function by name, or a .dark file (`docs scripts`)
+  run <fn> [args]   run a package function by name, or a .dark file
+                    (`docs scripts`)
   alias add <name> <fn>
                     make <name> a command on your PATH that runs main's <fn>
   traces            what ran, and what it returned
@@ -97,10 +100,12 @@ Your edits are LIVE as soon as you write them. There is no build step.
 ## Serving
   serve <router> [--bind ADDRESS] [--port N] [--live]
                               an HTTP server backed by a Darklang router
-                              (alias: http-server; --bind defaults to 127.0.0.1; --port to 8080;
-                              --live follows your edits)
+                              (alias: http-server; --bind defaults to
+                              127.0.0.1; --port to 8080; --live follows your
+                              edits)
   request <router> <METHOD> <path> [--header name:value] [--body TEXT|-]
-                              call the router once, in-process, and print the response
+                              call the router once, in-process, and print the
+                              response
 
 ## The full-screen experience (`dark` with no args opens it)
   workbench         the framed, navigable workbench (alias: wb)

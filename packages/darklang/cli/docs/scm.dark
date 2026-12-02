@@ -49,10 +49,10 @@ propagation, the next section -- and so does the commit review:
 
       . Ux.Money.rate  still on the old Ux.Money.cents
 
-`discard` and `undo` are different tools. `discard` drops everything uncommitted;
-`undo` steps one name back one version and brings its dependents with it.
-Neither destroys anything -- every version stays in the store and every op
-stays in the log, so both are reversible.
+`discard` and `undo` are different tools. `discard` drops everything
+uncommitted; `undo` steps one name back one version and brings its dependents
+with it. Neither destroys anything -- every version stays in the store and every
+op stays in the log, so both are reversible.
 
 Committing collapses the churn: four edits to one fn commit as one naming of it,
 not four. Intermediate versions you never showed anyone aren't history.
@@ -72,10 +72,10 @@ from code updates.
 
 ## Branches
 
-A branch is a layer over its parent in the same store, not a copy. Its ops are invisible
-to main until they merge, and it resolves through COMMITTED work only: a
-parent's draft (main's included) is invisible downstream until committed.
-Both directions are what make several agents on several branches safe at once.
+A branch is a layer over its parent in the same store, not a copy. Its ops are
+invisible to main until they merge, and it resolves through COMMITTED work only:
+a parent's draft (main's included) is invisible downstream until committed. Both
+directions are what make several agents on several branches safe at once.
 
 You refer to a branch by NAME everywhere on the command line. Underneath it
 has a uuid, which is what its ops and parent links point at, so
@@ -83,7 +83,8 @@ renaming a branch doesn't orphan its work and two machines that each started
 a `fix-auth` keep two branches rather than silently becoming one. `branches`
 prints both.
 
-  branch                       which branch am I on (the prompt shows it too, as @<name>)
+  branch                       which branch am I on (the prompt shows it too,
+                               as @<name>)
   branch create <name>         start one off this branch and switch to it
   branches                     list them (name, short id, parent, status)
   switch <name>                move onto it; `switch main` returns
@@ -155,8 +156,8 @@ Three kinds today, and they want different things from you.
 
 STALE-USAGE -- a live item still using a version that isn't what the name means
 now. This is a normal steady state, not a backlog: a caller that was not
-propagated to must not silently repoint. Inspect it, ack it, or resolve it. It is
-the only kind `constraints resolve` can fix for you, as `--as repoint`.
+propagated to must not silently repoint. Inspect it, ack it, or resolve it. It
+is the only kind `constraints resolve` can fix for you, as `--as repoint`.
 
   #a1b2c3d4  Ux.Money.total
          uses Ux.Money.cents @ 6dcfe636, current is c422b6f1

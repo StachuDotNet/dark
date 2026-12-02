@@ -3,10 +3,11 @@ module Darklang.Cli.Docs.Traits
 let content(): String =
   """# Traits
 
-A trait names one or more fns over one open type; an implementation says how one type
-does them; a call picks by the type of the value it is given. Nearly every operator is a
-trait (`+` is `Add`, `<` is `Compare`; `==` is not), as is `display`, so every
-builtin type already has implementations. Yours join with one `impl`.
+A trait names one or more fns over one open type; an implementation says how one
+type does them; a call picks by the type of the value it is given. Nearly every
+operator is a trait (`+` is `Add`, `<` is `Compare`; `==` is not), as is
+`display`, so every builtin type already has implementations. Yours join with
+one `impl`.
 
 ## Implement a trait that exists
   type Point = { x: Int64, y: Int64 }
@@ -35,7 +36,8 @@ builtin type already has implementations. Yours join with one `impl`.
   impl Area for Circle =
     let area(c: Circle): Float64 = 3.14159 * c.r * c.r
 
-  impl<'a: Area> Area for List<'a> =     // conditional: needs Area for the element
+  // conditional: needs Area for the element
+  impl<'a: Area> Area for List<'a> =
     let area(xs: List<'a>): Float64 =
       Stdlib.sum(0.0, Stdlib.List.map(xs, fun s -> Area.area(s)))
 
@@ -43,9 +45,9 @@ builtin type already has implementations. Yours join with one `impl`.
   Methods run under the invocation's permissions, like other functions.
 
   An implementation is checked against its trait when you save it: a method left
-  out, or one the trait does not declare, is `[ImplMethodSet]`; a method with the
-  wrong signature is `[ImplMethodSignature]`. Either is saved as a draft, and
-  `commit` refuses it.
+  out, or one the trait does not declare, is `[ImplMethodSet]`; a method with
+  the wrong signature is `[ImplMethodSignature]`. Either is saved as a draft,
+  and `commit` refuses it.
 
 ## Bound a type parameter
   let describe<'a: Display>(v: 'a): String = "value: " + v.display
@@ -66,8 +68,8 @@ builtin type already has implementations. Yours join with one `impl`.
   So an implementation's methods live in a module named for the trait. A listing
   shows you the implementation rather than that module, since they are the same
   thing under two headings: `ls`, `tree` and `view` all agree. `view` on the
-  implementation prints the whole block; `ls` on it lists its methods, and `view`
-  on one of those reads it on its own.
+  implementation prints the whole block; `ls` on it lists its methods, and
+  `view` on one of those reads it on its own.
 
     dark ls Acme                        // Traits and Impls sections
     dark view Stdlib.Display           // prints the trait back
@@ -86,54 +88,58 @@ builtin type already has implementations. Yours join with one `impl`.
   `Stdlib.<name>`; write the full path when two traits share a name.
 
 ## The stdlib traits
-  Add Subtract Multiply Divide Modulo Power Negate    the operators `+ - * / % **` and `-x`
-  BitwiseAnd BitwiseOr BitwiseXor BitwiseNot     `& | ^` and `~x`
-  ShiftLeft ShiftRight                        `<<` and `>>`
-  Compare                            `< <= > >=`; also `Stdlib.max`, `min`, `clamp`,
-                                     `abs`, and `List.sort` on a type of yours
-  Display                       `x.display`, `Stdlib.display(x)`
-  Inspect                       `Stdlib.inspect(x)`, for a type that wants its own
-  Zero, One                      `Zero.zero<Int64>()`; `Stdlib.sum(seed, xs)` and
-                                 `product(seed, xs)` take a seed, so summing an
-                                 empty list has an answer
+  Add Subtract Multiply Divide      the operators `+ - * / % **` and `-x`
+  Modulo Power Negate
+  BitwiseAnd BitwiseOr BitwiseXor   `& | ^` and `~x`
+  BitwiseNot
+  ShiftLeft ShiftRight              `<<` and `>>`
+  Compare                           `< <= > >=`; also `Stdlib.max`, `min`,
+                                    `clamp`, `abs`, and `List.sort` on a type
+                                    of yours
+  Display                           `x.display`, `Stdlib.display(x)`
+  Inspect                           `Stdlib.inspect(x)`, for a type that wants
+                                    its own
+  Zero, One                         `Zero.zero<Int64>()`; `Stdlib.sum(seed, xs)`
+                                    and `product(seed, xs)` take a seed, so
+                                    summing an empty list has an answer
 
   Every builtin numeric type implements the arithmetic, comparison and bitwise
-  operators; String implements Add (`"a" + "b"`) and Compare, so `"a" < "b"` works;
-  Char and DateTime implement Compare too. Zero also covers String, List and Dict
-  (`""`, `[]`, `Dict { }`).
+  operators; String implements Add (`"a" + "b"`) and Compare, so `"a" < "b"`
+  works; Char and DateTime implement Compare too. Zero also covers String, List
+  and Dict (`""`, `[]`, `Dict { }`).
 
-  Two things worth knowing. Your own implementation of a stdlib trait for a builtin
-  type is stored, and whether it runs depends on the operator: `+ - *` and the
-  comparisons on two values of one builtin numeric type, and `-x` on one, are
-  answered directly and never reach it, while `/ % **`, the bitwise operators and
-  `display` dispatch, so new calls run yours. And `==` is not a trait: equality
-  is structural for every value and no type can say otherwise.
+  Two things worth knowing. Your own implementation of a stdlib trait for a
+  builtin type is stored, and whether it runs depends on the operator: `+ - *`
+  and the comparisons on two values of one builtin numeric type, and `-x` on
+  one, are answered directly and never reach it, while `/ % **`, the bitwise
+  operators and `display` dispatch, so new calls run yours. And `==` is not a
+  trait: equality is structural for every value and no type can say otherwise.
   `docs operators` has the operator table.
 
 ## display and inspect: there is no toString
   Turning a value into a String is two jobs, so it is two fns:
 
-    Stdlib.display("a")      // a         text for a person; needs a Display impl
-    Stdlib.inspect("a")      // "a"       structure for a developer; any value
-    Stdlib.display(5)        // 5         where other languages write Int64.toString
-    Stdlib.inspect([1, 2])   // [1, 2]    lists, tuples and Unit have no Display
+    Stdlib.display("a")     // a       text for a person; needs a Display impl
+    Stdlib.inspect("a")     // "a"     structure for a developer; any value
+    Stdlib.display(5)       // 5       where others write Int64.toString
+    Stdlib.inspect([1, 2])  // [1, 2]  lists, tuples and Unit have no Display
 
   String interpolation uses `display`, and `inspect` for a type with no Display,
   so `$"{x}"` works for any value. `dark search toString` finds both.
 
 ## Which implementation a call runs
-  It is decided when you SAVE, not when the call runs. The checker knows the type
-  the call is on, so the implementation is chosen then and stored with the call:
-  the code goes on doing what it did when you wrote it, and an implementation
-  written later does not change it underneath you. A stored call depends on that
-  implementation's method fn. Editing that method automatically updates its
-  callers, just like any other dependency.
+  It is decided when you SAVE, not when the call runs. The checker knows the
+  type the call is on, so the implementation is chosen then and stored with the
+  call: the code goes on doing what it did when you wrote it, and an
+  implementation written later does not change it underneath you. A stored call
+  depends on that implementation's method fn. Editing that method automatically
+  updates its callers, just like any other dependency.
 
-  Operators are stored the same way, inside a pipeline too. A call in a bounded fn
-  (`let display<'a: Display>(v: 'a) = v.display`) stores "whatever my caller's 'a
-  implied", and the caller stores which implementation that was, so it is not a
-  run-time lookup either. What is left for run time: a call whose type nothing could
-  work out when it was saved.
+  Operators are stored the same way, inside a pipeline too. A call in a bounded
+  fn (`let display<'a: Display>(v: 'a) = v.display`) stores "whatever my
+  caller's 'a implied", and the caller stores which implementation that was, so
+  it is not a run-time lookup either. What is left for run time: a call whose
+  type nothing could work out when it was saved.
 
 ## Two implementations for one type
   A call finds an implementation anywhere on the branch, whatever module it was
@@ -141,13 +147,13 @@ builtin type already has implementations. Yours join with one `impl`.
   name. Two implementations for one trait and type is allowed, and the call runs
   the one written later, by the same rule that settles two people writing to one
   name, so every machine runs the same one. The pair shows up as a
-  `rival-implementations` finding in `dark constraints`: ack it, or deprecate one
-  to settle it, since no new call picks a deprecated implementation. A call SAVED
-  against one before it was deprecated goes on running it, which is the same rule
-  that makes a saved call stable against a newer rival. `dark impls <Trait>` marks
-  the one that is not used. The only case that errors is two
-  implementations a script created in memory, where nothing says which came
-  later.
+  `rival-implementations` finding in `dark constraints`: ack it, or deprecate
+  one to settle it, since no new call picks a deprecated implementation. A call
+  SAVED against one before it was deprecated goes on running it, which is the
+  same rule that makes a saved call stable against a newer rival.
+  `dark impls <Trait>` marks the one that is not used. The only case that errors
+  is two implementations a script created in memory, where nothing says which
+  came later.
 
   Deprecating the LAST one is a different thing, and it is loud: nothing can
   discharge the trait for that type any more, so saving a call that needs it
@@ -169,8 +175,8 @@ builtin type already has implementations. Yours join with one `impl`.
   Zero.zero has no argument to read a type from, so it cannot tell which type
   you mean. Name it: `Zero.zero<Int64>(...)`
 
-  Int64 has more than one `describe`: 2 traits declare it. Say which one you mean,
-  as `SomeTrait.describe(value)`
+  Int64 has more than one `describe`: 2 traits declare it. Say which one you
+  mean, as `SomeTrait.describe(value)`
 
   Cannot perform numeric operation on Int64 and Float64
       both operands of an operator must be the same type"""

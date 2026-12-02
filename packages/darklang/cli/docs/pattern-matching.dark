@@ -30,7 +30,8 @@ payload: `Some((a, b))` needs its inner parens -- `Some(a, b)` is two fields.
   | [] -> "empty"
   | [x] -> "one"
   | [head, ...tail] -> "many"
-  | [a, b, ...] -> "two or more"   // `...` goes last; a bare `...` ignores the rest
+  // `...` goes last; a bare `...` ignores the rest
+  | [a, b, ...] -> "two or more"
 
 ## Records
   | { name = "Jo", age } -> age  // fields you leave out are ignored
@@ -47,7 +48,7 @@ A field must exist on the matched record's type; the checker says if not.
   | Some(_) as o -> o            // o is the whole Some(...)
   | [first, ...] as all -> all   // matches, and keeps the list
   | A | B as x -> x              // as is loosest: x is whichever matched
-  | ((Some(_) as o), n) -> o     // inside a tuple, parenthesize the one you name
+  | ((Some(_) as o), n) -> o     // in a tuple, parenthesize the one you name
   | (a, b) as pair -> pair       // or name the whole tuple from outside
 
 ## Guards
@@ -62,5 +63,5 @@ A guarded arm never counts toward covering every case.
   | Some(Ok(v)) -> v            // fields always in parentheses
 
 ## Constructor wrapping a tuple
-  | Some((a, b)) -> a + b       // Ctor((tuple)): the inner parens are the pattern
+  | Some((a, b)) -> a + b       // Ctor((tuple)): inner parens are the pattern
   // not `| Some(a, b) ->`: that is two fields, and Some has one"""

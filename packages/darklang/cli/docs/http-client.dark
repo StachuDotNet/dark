@@ -7,26 +7,32 @@ let content(): String =
 
   Stdlib.HttpClient.get(url, [ ("Accept", "application/json") ])
   Stdlib.HttpClient.post(url, [ Stdlib.HttpClient.ContentType.json ], body)
-  Stdlib.HttpClient.request("PATCH", url, headers, body)   // any method; body is Bytes
+  // any method; body is Bytes
+  Stdlib.HttpClient.request("PATCH", url, headers, body)
   Stdlib.HttpClient.stream("GET", url, headers, Stdlib.Bytes.empty)
 
 Each answers `Result<Response<'body>, RequestError>`:
 
   type Stdlib.HttpClient.Response<'body> =
-    { statusCode: Int64, headers: List<String * String>, body: 'body, url: String }
+    { statusCode: Int64
+      headers: List<String * String>
+      body: 'body
+      url: String }
 
 `body` is Bytes from `request`, `get` and the rest, and a lazy `Stream<Bytes>`
-from `stream`, one chunk of up to 64 KB per read (`Stdlib.Stream.toBytes`
-joins them). `url` is where the response came from: the request's, or
-where its redirects led. A gzip or brotli body is decoded, and its
-`Content-Encoding` and `Content-Length` dropped. Headers come back as the server sent them, names and values,
-and a header sent twice (`Set-Cookie`) is two pairs. Look one up whatever its
-case:
+from `stream`, one chunk of up to 64 KB per read (`Stdlib.Stream.toBytes` joins
+them). `url` is where the response came from: the request's, or where its
+redirects led. A gzip or brotli body is decoded, and its `Content-Encoding` and
+`Content-Length` dropped. Headers come back as the server sent them, names and
+values, and a header sent twice (`Set-Cookie`) is two pairs. Look one up
+whatever its case:
 
-  Stdlib.HttpClient.Response.header(r, "ETag")       // Some("\"AbC\"")
-  Stdlib.HttpClient.Response.headers(r, "Set-Cookie") // every value
-  Stdlib.HttpClient.Response.text(r)                  // body as UTF-8, or Decode
-  Stdlib.HttpClient.Response.json<User>(r)            // body as a User, or BadJson
+  Stdlib.HttpClient.Response.header(r, "ETag")
+                                            // Some("\"AbC\"")
+  Stdlib.HttpClient.Response.headers(r, "Set-Cookie")
+                                            // every value
+  Stdlib.HttpClient.Response.text(r)        // body as UTF-8, or Decode
+  Stdlib.HttpClient.Response.json<User>(r)  // body as a User, or BadJson
 
 A GET or HEAD with no body is a read: it runs while your program goes on, and
 waits only where you look at the response, so `List.map(urls, get)` has them
@@ -53,10 +59,9 @@ A request is a record, and sending is a function:
   type Middleware<'inner, 'outer> = Send<'inner> -> Send<'outer>
 
 `get` and friends send through `Stdlib.HttpClient.Middleware.defaults()`: trim
-header names, refuse an empty one, follow up to 10 redirects, and decode a
-gzip or brotli body. Build your
-own client from a list, first listed outermost. For `timeout`,
-`followRedirects` and `retry` the one listed last wins, so
+header names, refuse an empty one, follow up to 10 redirects, and decode a gzip
+or brotli body. Build your own client from a list, first listed outermost. For
+`timeout`, `followRedirects` and `retry` the one listed last wins, so
 `List.append(Middleware.defaults(), Middleware.followRedirects(0))` follows
 none; a value you set on the request yourself wins over them all:
 
@@ -65,7 +70,9 @@ none; a value you set on the request yourself wins over them all:
       Stdlib.List.flatten(
         [ Stdlib.HttpClient.Middleware.defaults()
           [ Stdlib.HttpClient.Middleware.baseUrl("https://api.example.com/v1/")
-            Stdlib.HttpClient.Middleware.bearer("https://api.example.com", token)
+            Stdlib.HttpClient.Middleware.bearer(
+              "https://api.example.com",
+              token)
             Stdlib.HttpClient.Middleware.timeout(5000)
             Stdlib.HttpClient.Middleware.retry(3, 200) ] ]))
 
@@ -75,7 +82,8 @@ none; a value you set on the request yourself wins over them all:
 nothing and follows no redirect; `streamClient` is the same for streams.
 
   Middleware.onRequest(f)        rewrite every request
-  Middleware.onResponse(f)       rewrite every response, without waiting; f only computes
+  Middleware.onResponse(f)       rewrite every response, without waiting;
+                                 f only computes
   Middleware.header(n, v)        add a header unless the request has one
   Middleware.headerFor(o, n, v)  the same, to that origin only, for a key
   Middleware.timeout(ms)         the exchange in ms, or `Timeout`; 0 is none

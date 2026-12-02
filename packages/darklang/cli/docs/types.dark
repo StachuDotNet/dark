@@ -8,7 +8,8 @@ let content(): String =
   BigInt   5z           arbitrary precision (z for ℤ): no size limit
   Float64    3.14, -0.5   a bare fraction or exponent, where nothing decides
   Float32  1.5f32, 1e3f32   single precision
-  Decimal  19.99dec, -0.05dec   exact base-10: 0.1dec + 0.2dec is 0.3dec. For money.
+  Decimal  19.99dec, -0.05dec   exact base-10: 0.1dec + 0.2dec is 0.3dec.
+                                For money.
   String   "hello"
   Bool     true, false
   Char     'a'
@@ -50,4 +51,4 @@ let content(): String =
 ## Traits
   impl Display for Person =
     let display(p: Person): String = p.name
-  // `jo.display`, or `Display.display(jo)`; your own with `trait`; `docs traits`"""
+  // `jo.display` or `Display.display(jo)`; your own with `trait`; `docs traits`"""

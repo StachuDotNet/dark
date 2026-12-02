@@ -62,7 +62,8 @@ recording keeps every impure call, and the pure ones are recomputed.
     My.Counter.render follows
   dark val My.Counter.title 3
   ! Updated value My.Counter.title
-    My.Counter.render no longer type-checks: expected String, got Int64 (argument 2)
+    My.Counter.render no longer type-checks: expected String, got Int64
+    (argument 2)
 
 A view on the broken version shows a band under its last good frame:
 `My.Counter.render: still on the last good version; the newest has a type

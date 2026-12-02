@@ -35,7 +35,8 @@ languages read "\012" as a newline or a form feed. For NUL then "12", write
 "\u000012".
 
 ## Mistakes are errors
-  "a\qb"   error[PARSE-ESCAPE]: Invalid escape sequence or codepoint in string literal
+  "a\qb"   error[PARSE-ESCAPE]: Invalid escape sequence or codepoint in
+           string literal
 
 An unknown letter, too few hex digits ("\x4") and a code point that isn't a
 Unicode scalar value (a surrogate like "\uD800", or anything above

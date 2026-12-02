@@ -3,8 +3,8 @@ module Darklang.Cli.Docs.Compile
 let content(): String =
   """# Compiling to an executable
 
-`dark compile <fn>` writes a native executable that runs as `dark run <fn>` does.
-It is experimental.
+`dark compile <fn>` writes a native executable that runs as `dark run <fn>`
+does. It is experimental.
 
   $ dark compile Me.Tools.wc -o wc
   wc
@@ -14,9 +14,9 @@ It is experimental.
 
 ## Which fns
 
-The fns `dark run` runs: one that takes List<String>, the command-line arguments,
-or nothing, and returns Int64, the exit code, or Unit, which is 0. Others are
-refused with their signature.
+The fns `dark run` runs: one that takes List<String>, the command-line
+arguments, or nothing, and returns Int64, the exit code, or Unit, which is 0.
+Others are refused with their signature.
 
 `dark compile --run <expression>` compiles an expression, runs it, and prints
 what `dark eval` prints.
@@ -63,8 +63,8 @@ Linux x86-64 and arm64, and macOS arm64. Elsewhere, `dark compile` says so.
 The compiler is ~/.darklang/compiler/<commit>/darkc. A release dark for Linux or
 macOS arm64 writes the one it carries there on the first compile;
 `scripts/compiler/build` builds one. The first compile asks, then prepares its
-stdlib in cache/: about a minute and 60 MB, once per compiler. Each build is kept
-in builds/, and stdout is its path; -o also writes it to a file. Compiling unchanged
-code again reuses the build and says so. An executable carries what made it
-(`readelf -n` on Linux); -v says what that is.
+stdlib in cache/: about a minute and 60 MB, once per compiler. Each build is
+kept in builds/, and stdout is its path; -o also writes it to a file. Compiling
+unchanged code again reuses the build and says so. An executable carries what
+made it (`readelf -n` on Linux); -v says what that is.
 """

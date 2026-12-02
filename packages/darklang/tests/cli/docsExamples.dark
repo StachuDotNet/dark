@@ -10,7 +10,7 @@ module Darklang.Cli.Tests.DocsExamples
 
 /// Shapes written to be read, not parsed.
 val notCode =
-  [ "let val in if elif then else type trait impl of match with fun when true false _"
+  [ "let val in if elif then else type trait"
     "type Request = { method, url, headers, body," ]
 
 

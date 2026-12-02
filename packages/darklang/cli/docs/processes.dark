@@ -9,29 +9,31 @@ writing anything.
 
 ## Concurrency, without writing anything
 
-Write `List.map`. Computation spreads across idle cores by itself, and reads run at the
-same time. Writes keep program order. `Stdlib.await(x)` waits for a value here instead of
-wherever it is first used.
+Write `List.map`. Computation spreads across idle cores by itself, and reads run
+at the same time. Writes keep program order. `Stdlib.await(x)` waits for a value
+here instead of wherever it is first used.
 
-  let pages = Stdlib.List.map(urls, fun u -> Stdlib.HttpClient.get(u, []))  // all in flight
-  Stdlib.printLine("fetching")                                            // a write: now, in order
-  let count = Stdlib.List.length(pages)                                   // looks: waits for all
+  let pages = Stdlib.List.map(urls, fun u -> Stdlib.HttpClient.get(u, []))
+                                          // all in flight
+  Stdlib.printLine("fetching")            // a write: now, in order
+  let count = Stdlib.List.length(pages)   // looks: waits for all
 
 A read is a call whose effects are all reads (a file, env or package
 read, an HTTP GET or HEAD). Anything else runs in order.
 
 ## Writes, timeouts and background work: `Exec`
 
-  let h = Stdlib.Exec.spawn(fun () -> Stdlib.Cli.File.writeText(log, "done"))  // in the background
-  Stdlib.Exec.await(h)                                   // wait for it
-  Stdlib.Exec.awaitWithin(500, h)                       // ... or give up after 500 ms: None
-  Stdlib.Exec.select([ h1, h2 ])                         // the first to finish
-  Stdlib.Exec.cancel(h)                                  // stop it, and its children
-  Stdlib.Exec.parallelMap(urls, post)                    // writes at once, results in order
+  let h = Stdlib.Exec.spawn(fun () -> Stdlib.Cli.File.writeText(log, "done"))
+                                        // in the background
+  Stdlib.Exec.await(h)                  // wait for it
+  Stdlib.Exec.awaitWithin(500, h)       // ... or give up after 500 ms: None
+  Stdlib.Exec.select([ h1, h2 ])        // the first to finish
+  Stdlib.Exec.cancel(h)                 // stop it, and its children
+  Stdlib.Exec.parallelMap(urls, post)   // writes at once, results in order
 
-A process spawned this way dies with its parent.
-Spawning is the `concurrency` effect. It is not a permission: the spawned
-process runs under the spawner's access.
+A process spawned this way dies with its parent. Spawning is the `concurrency`
+effect. It is not a permission: the spawned process runs under the spawner's
+access.
 
 ## See what is running
 
@@ -39,8 +41,10 @@ process runs under the spawner's access.
                          process on this machine
   ps --watch             the same, repainting; up/down, c cancel, k kill, esc
   ps show <id> [--full]  one process: status, instructions, memory, call stack
-  ps cancel <id> | <pid> stop it politely (what it has on the host finishes first)
-  ps kill <id> | <pid>   stop it now (for a process stuck in a call that never returns)
+  ps cancel <id> | <pid> stop it politely (what it has on the host finishes
+                         first)
+  ps kill <id> | <pid>   stop it now (for a process stuck in a call that never
+                         returns)
 
 A tight loop cannot freeze a TUI or a server: it gets a turn, then others
 run. In a system monitor a Dark process shows as what it runs: `dark serve
@@ -67,17 +71,20 @@ function's newest run, so there is nothing to look up:
                                 and as you edit the code
   traces show <fn> --json       the same for an agent, `--iteration` included
   traces show <fn> --json --full
-                                ... with no cap on a value's length. By default each value
-                                is capped at 2,000 characters and says what it cut, as
-                                `... (2000 items, use --full)`, so an agent can see how
-                                much it is missing before asking for all of it
+                                ... with no cap on a value's length. By default
+                                each value is capped at 2,000 characters and
+                                says what it cut, as
+                                `... (2000 items, use --full)`, so an agent can
+                                see how much it is missing before asking for all
+                                of it
 
-A `show` RE-RUNS the function, answering every effect from the log and performing
-none, so the values are recomputed rather than stored. That means the page shows
-the code as it is NOW, which is what makes it useful while you edit, and it also
-means a replay can stop on something the recorded run sailed through: a callee
-deleted since, a name that moved, something deprecated as harmful. The page says
-which of the two happened, because they want opposite next steps:
+A `show` RE-RUNS the function, answering every effect from the log and
+performing none, so the values are recomputed rather than stored. That means the
+page shows the code as it is NOW, which is what makes it useful while you edit,
+and it also means a replay can stop on something the recorded run sailed
+through: a callee deleted since, a name that moved, something deprecated as
+harmful. The page says which of the two happened, because they want opposite
+next steps:
 
   the replay stopped here: <error>        the code raised. Debug it
   the replay stopped: the store has ...   it ran once and the world moved. The
@@ -86,8 +93,8 @@ which of the two happened, because they want opposite next steps:
                                           nothing, so it still has what the run
                                           answered
 
-`--json` carries the same judgement as `problem.drift`, so an agent does not have
-to read the prose to tell them apart.
+`--json` carries the same judgement as `problem.drift`, so an agent does not
+have to read the prose to tell them apart.
 
 A view holds the first five times round each loop and the last five, and goes
 and gets any other one you ask for, so nothing in a loop is out of reach however
@@ -162,13 +169,18 @@ other commands, such as `status` and `ls`, are never recorded.
 
 ## Knobs, all optional
 
-  config set trace.record on|off       keep a record of every trace (default: off)
+  config set trace.record on|off       keep a record of every trace
+                                       (default: off)
   config set exec.workers <n>          worker threads (default: one per core)
   config set exec.spread on|off        spread list work across idle cores (on);
-                                       `dark --no-spread <command>` for one command
-  config set http.requestTimeoutMs <n> a server cancels a handler past this: 504 (30 s)
-  config set trace.keep <n>            traces kept (200); trace.maxMb, MB of log kept (256)
-  config set exec.maxInstructions <n>  expert: stop a process past this many instructions
+                                       `dark --no-spread <command>` for one
+                                       command
+  config set http.requestTimeoutMs <n> a server cancels a handler past this:
+                                       504 (30 s)
+  config set trace.keep <n>            traces kept (200); trace.maxMb, MB of
+                                       log kept (256)
+  config set exec.maxInstructions <n>  expert: stop a process past this many
+                                       instructions
   config set exec.maxBytes <n>         expert: ... or this many bytes allocated
 
 The live half of the story is `docs live`.

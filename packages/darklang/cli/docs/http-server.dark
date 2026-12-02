@@ -4,13 +4,13 @@ let content(): String =
   """# HTTP Server
 
 ## Start
-  serve MyApp.router                        # --port defaults to 8080
+  serve MyApp.router          # --port defaults to 8080
   serve MyApp.router --port 9090 --max-body-bytes 1048576
-  serve MyApp.router --live                 # follows your edits; an open page reloads
+  serve MyApp.router --live   # follows your edits; an open page reloads
   # `http-server` is an alias for `serve`. Flags may come in any order.
 
-The argument is the fully-qualified name of a function in the package tree, not a
-file. It must be `Stdlib.Http.Request -> Stdlib.Http.Response`.
+The argument is the fully-qualified name of a function in the package tree, not
+a file. It must be `Stdlib.Http.Request -> Stdlib.Http.Response`.
 
 With `--live`, every request runs the newest router that passes its checks, and
 a broken save keeps the previous one serving. Without it the version resolved at
@@ -33,8 +33,8 @@ read it back on each request:
     let _ = Stdlib.Cli.File.writeText("hits.txt", Stdlib.display(seen + 1))
     Stdlib.Http.responseWithText(200, $"hit {seen + 1}")
 
-A relative path is under the folder the server starts in, and it needs file rules
-for that folder:
+A relative path is under the folder the server starts in, and it needs file
+rules for that folder:
 
   request MyApp.hits GET / --allow "file read $PWD" --allow "file write $PWD"
   permissions allow file read $PWD          # then `serve MyApp.hits`
@@ -112,7 +112,8 @@ prints the status, headers and body. No port, no bind permission, no background
 process:
 
   request MyApp.router GET /hello
-  request MyApp.router POST /items --header content-type:application/json --body -
+  request MyApp.router POST /items \
+    --header content-type:application/json --body -
 
 A test calls it the same way, with `Stdlib.Http.Request.make`:
 
@@ -132,7 +133,8 @@ If a handler stores data in a file, grant access to its directory:
   permissions allow file read <dir>
   permissions allow file write <dir>
 
-Check for a missing file separately from other read errors before treating it as empty.
+Check for a missing file separately from other read errors before treating it as
+empty.
 
 ## Middleware
 
@@ -145,14 +147,18 @@ function from a handler to a handler:
 `serve` runs every request through `config.middleware`, first listed
 outermost. `Config.defaults(port)` gives `Middleware.defaults()`:
 
-  Stdlib.HttpServer.Middleware.logRequests()      // [HttpServer] GET /a 200 3ms, on stderr
-  Stdlib.HttpServer.Middleware.standardHeaders()  // HSTS
+  // [HttpServer] GET /a 200 3ms, on stderr
+  Stdlib.HttpServer.Middleware.logRequests()
+  // HSTS
+  Stdlib.HttpServer.Middleware.standardHeaders()
 
 The log line, and the server's own line and telemetry, leave the query out,
 since it may carry a token. Not in the defaults:
 
-  Stdlib.HttpServer.Middleware.cors([ "https://app.example.com" ])  // or [ "*" ]
-  Stdlib.HttpServer.Middleware.requestId()        // X-Request-Id, the client's or a new one
+  // or [ "*" ]
+  Stdlib.HttpServer.Middleware.cors([ "https://app.example.com" ])
+  // X-Request-Id, the client's or a new one
+  Stdlib.HttpServer.Middleware.requestId()
 
 `cors` answers a browser's preflight from a listed origin with 204, and adds
 `Access-Control-Allow-Origin` to everything else it sends one.
@@ -169,7 +175,11 @@ Change the list with a record update:
         middleware =
           [ Stdlib.HttpServer.Middleware.logRequests()
             Stdlib.HttpServer.Middleware.onResponse(fun r ->
-              { r with headers = Stdlib.List.append(r.headers, ("X-Frame-Options", "DENY")) }) ] }
+              { r with
+                  headers =
+                    Stdlib.List.append(
+                      r.headers,
+                      ("X-Frame-Options", "DENY")) }) ] }
 
 `Middleware.onRequest(f)` and `Middleware.onResponse(f)` build the common two;
 `Middleware.wrap(ms, handler)` is the composition, if you want it yourself.
@@ -186,6 +196,6 @@ fails prints its error.
 
 ## A worked example
 
-`Darklang.DemoData.HttpServerTest` is a small server that runs - root, /hello and
-a POST /echo. Read it with `view Darklang.DemoData.HttpServerTest.router`.
+`Darklang.DemoData.HttpServerTest` is a small server that runs - root, /hello
+and a POST /echo. Read it with `view Darklang.DemoData.HttpServerTest.router`.
 """

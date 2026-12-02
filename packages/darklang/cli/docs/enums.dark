@@ -4,7 +4,7 @@ let content(): String =
   """# Enums
 
 ## Define
-  type Status =                 // one case per line, even when there is only one
+  type Status =                 // one case per line, even when only one
     | Pending
     | Done(Int64)
 
