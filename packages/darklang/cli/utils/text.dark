@@ -22,8 +22,8 @@ let stylePermissionError(message: String): String =
 
 
 /// <param text> as lines no wider than <param width>, broken at spaces, every line after the first
-/// carrying <param indent>. What every line a person reads at a save goes through: an 80-column
-/// terminal is the floor, and a wrapped line keeps its shape.
+/// carrying <param indent>. What every line a person reads at a save goes through, at
+/// <fn width>; a wrapped line keeps its shape.
 let wrap(width: Int64, indent: String, text: String): List<String> =
   let room = Stdlib.max(20, width - Stdlib.String.length(indent))
   match Stdlib.Cli.Tui.Text.wrapAtWords(text, room) with
@@ -32,14 +32,24 @@ let wrap(width: Int64, indent: String, text: String): List<String> =
     Stdlib.List.prepend(rest |> Stdlib.List.map(fun l -> indent + l), indent + first)
 
 
-/// Print <param text> wrapped at 80 columns, indented by <param indent>, in <param colour>.
+/// How wide the lines printed to <param fd> may be: the terminal's width, but no narrower than
+/// 60; 80 in a pipe.
+let width(fd: Int64): Int64 =
+  if Stdlib.Cli.Sys.isTerminal(fd) then
+    let (cols, _rows) = Terminal.getSize()
+    Stdlib.max(60, cols)
+  else
+    80
+
+
+/// Print <param text> wrapped at <fn width>, indented by <param indent>, in <param colour>.
 let printWrapped(colour: String -> String, indent: String, text: String): Unit =
-  wrap(80, indent, text) |> Stdlib.List.iter(fun l -> Stdlib.printLine(colour(l)))
+  wrap(width(1), indent, text) |> Stdlib.List.iter(fun l -> Stdlib.printLine(colour(l)))
 
 
 /// <fn printWrapped> to stderr, for a line that is not the answer: a refusal, a warning.
 let printWrappedErr(colour: String -> String, indent: String, text: String): Unit =
-  wrap(80, indent, text) |> Stdlib.List.iter(fun l -> Stdlib.printErrorLine(colour(l)))
+  wrap(width(2), indent, text) |> Stdlib.List.iter(fun l -> Stdlib.printErrorLine(colour(l)))
 
 
 /// The first eight characters of an id: how every table and message names a process, a run or

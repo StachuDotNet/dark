@@ -618,7 +618,10 @@ let allowAsked(asking: List<Extension>, name: String, shown: Bool): Unit =
       else
         Stdlib.printLine($"  not allowed. `dark ext on {name}` asks again.")
     else
-      Text.wrap(80, "  ", $"not allowed: {what}, since only a person at a terminal can allow it.")
+      Text.wrap(
+        Text.width(1),
+        "  ",
+        $"not allowed: {what}, since only a person at a terminal can allow it.")
       |> Stdlib.List.iter(fun l -> Stdlib.printLine(l))
 
       Stdlib.printLine($"  At a terminal: dark ext on {name}")
@@ -703,7 +706,8 @@ let peekLines(peeks: List<Peek>): List<String> =
 let explain(app: AppState, exts: List<Extension>, e: Extension): Unit =
   let steps = tourOf(exts, e)
   let total = Stdlib.display(Stdlib.List.length(steps))
-  Text.wrap(80, "", $"{e.title}: {e.blurb}") |> Stdlib.List.iter(fun l -> Stdlib.printLine(l))
+  Text.wrap(Text.width(1), "", $"{e.title}: {e.blurb}")
+  |> Stdlib.List.iter(fun l -> Stdlib.printLine(l))
 
   steps
   |> Stdlib.List.indexedMap(fun(i, s) -> (i, s))
@@ -918,10 +922,10 @@ let factLines(exts: List<Extension>, e: Extension, isOn: Bool): List<String> =
   |> Stdlib.List.flatten
 
 
-/// <param label> padded to <param width> columns, then <param text> wrapped at 80 beside it.
+/// <param label> padded to <param width> columns, then <param text> wrapped beside it at <fn Text.width>.
 let labelled(label: String, width: Int64, text: String): List<String> =
   let indent = Stdlib.String.checkedRepeat(" ", width) |> Stdlib.Result.withDefault("")
-  match Text.wrap(80, indent, text) with
+  match Text.wrap(Text.width(1), indent, text) with
   | [first, ...rest] ->
     let beside = Stdlib.String.dropFirst(first, width)
     [ Stdlib.String.padEnd(label, ' ', width) + beside, ...rest ]
@@ -957,8 +961,8 @@ let header(exts: List<Extension>, on: List<String>): List<(Ink * String)> =
 /// The tree without a cursor: what `dark ext` prints when there is no screen to draw on.
 let listing(exts: List<Extension>): List<String> =
   let on = onNames(exts)
-  let lines = rows(exts) |> Stdlib.List.map(fun r -> "  " + rowLine(r, on, 78))
-  let effectLines = effects() |> Stdlib.List.map(fun e -> "  " + effectLine(e, 78))
+  let lines = rows(exts) |> Stdlib.List.map(fun r -> "  " + rowLine(r, on, Text.width(1) - 2))
+  let effectLines = effects() |> Stdlib.List.map(fun e -> "  " + effectLine(e, Text.width(1) - 2))
   let effectBlock =
     if Stdlib.List.isEmpty(effectLines) then
       []
@@ -1134,7 +1138,10 @@ let allowEffect(e: Effect): Bool =
       Stdlib.printLine("  not allowed.")
       true
   else
-    Text.wrap(80, "  ", $"{e.name}: not allowed, since only a person at a terminal can allow it.")
+    Text.wrap(
+      Text.width(1),
+      "  ",
+      $"{e.name}: not allowed, since only a person at a terminal can allow it.")
     |> Stdlib.List.iter(fun l -> Stdlib.printLine(l))
 
     Stdlib.printLine($"  At a terminal: dark ext on {e.name}")
@@ -1806,7 +1813,7 @@ let helpText(state: AppState): String =
       let indent =
         if
           Stdlib.List.all(Stdlib.List.flatten(items), fun i ->
-            Stdlib.String.length(guideIndent + i) <= 80)
+            Stdlib.String.length(guideIndent + i) <= Text.width(1))
         then
           guideIndent
         else
@@ -1814,7 +1821,7 @@ let helpText(state: AppState): String =
 
       let guide =
         items
-        |> Stdlib.List.map(fun i -> packed(80, indent, i))
+        |> Stdlib.List.map(fun i -> packed(Text.width(1), indent, i))
         |> Stdlib.List.flatten
 
       Stdlib.List.concat(
@@ -1840,7 +1847,7 @@ let helpText(state: AppState): String =
     else
       Stdlib.List.flatten(
         [ [ "" ]
-          Text.wrap(80, "", "Off: " + Stdlib.String.join(offNames, ", "))
+          Text.wrap(Text.width(1), "", "Off: " + Stdlib.String.join(offNames, ", "))
           [ "`dark ext show <name>` says what one adds." ] ])
 
   Stdlib.String.join(Stdlib.List.flatten([ intro, addedBlock, offBlock ]), "\n")

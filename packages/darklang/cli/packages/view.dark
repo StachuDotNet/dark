@@ -360,7 +360,7 @@ let entityRows(branchId: Uuid, location: PackageLocation, tests: Tests): List<St
             let indent =
               Stdlib.String.checkedRepeat(" ", 4 + width) |> Stdlib.Result.withDefault("")
 
-            match Text.wrap(80, indent, callText) with
+            match Text.wrap(Text.width(1), indent, callText) with
             | [first, ...rest] ->
               let beside = Stdlib.String.dropFirst(first, 4 + width)
               Stdlib.String.join(

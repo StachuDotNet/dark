@@ -357,8 +357,11 @@ module Topics =
           | "general" -> ""
           | ctx -> $" [{ctx}]"
 
-        // wrapped at 80, so only the first line can carry the name's colour
-        match Text.wrap(80, "      ", $"{t.name}{aliasStr} - {t.description}{contextTag}") with
+        // wrapped, so only the first line can carry the name's colour
+        match Text.wrap(
+                Text.width(1),
+                "      ",
+                $"{t.name}{aliasStr} - {t.description}{contextTag}") with
         | [first, ...rest] ->
           let after = Stdlib.String.dropFirst(first, 6 + Stdlib.String.length(t.name))
           [ $"  {Stdlib.Cli.UI.Colors.command(t.name)}{after}", ...rest ]

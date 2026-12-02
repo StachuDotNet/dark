@@ -555,7 +555,7 @@ module ExecutionError =
     $"permission denied by instance policy:\n  {denied.resource} is not allowed.\n\n{remedy}{agents}"
 
 
-  /// An error at 80 columns: its message, first after `Error: `, and its hint wrap; the
+  /// An error at <fn Text.width>: its message, first after `error: `, and its hint wrap; the
   /// indented lines it quotes do not.
   let wrapped(text: String): String =
     let hanging(room: Int64, first: String, rest: String, line: String): List<String> =
@@ -564,14 +564,16 @@ module ExecutionError =
         room)
       |> Stdlib.List.indexedMap(fun(i, l) -> (if i == 0 then first else rest) + l)
 
+    // room for `error: ` before the first line
+    let room = Text.width(2) - 9
     Stdlib.String.splitOnNewline(text)
     |> Stdlib.List.map(fun line ->
-      if Stdlib.String.startsWith(line, "  hint: ") then
-        hanging(72, "  hint: ", "        ", line)
-      else if Stdlib.String.startsWith(line, " ") || Stdlib.String.length(line) <= 71 then
+      if Stdlib.String.startsWith(line, View.hintMarker) then
+        hanging(room + 1, View.hintMarker, "        ", line)
+      else if Stdlib.String.startsWith(line, " ") || Stdlib.String.length(line) <= room then
         [ line ]
       else
-        hanging(71, "", "  ", line))
+        hanging(room, "", "  ", line))
     |> Stdlib.List.flatten
     |> Stdlib.String.join("\n")
 
