@@ -108,10 +108,14 @@ let evaluateUnder(
           grants,
           traceId) with
   | Ok(result) -> Ok(result)
-  | Error(err) ->
-    let message = ExecutionError.formatForTerminal(state.accountID, state.currentBranchId, err)
-    let lines = ExecutionError.whereLines(state.currentBranchId, err, ExecutionError.Entry.Call)
-    Error(Stdlib.String.join(Stdlib.List.prepend(lines, message), "\n"))
+  | Error(err) -> Error(failureText(state, err))
+
+
+/// What a failed evaluation says, and where it failed: what `eval` prints after `Error: `.
+let failureText(state: AppState, err: ExecutionError.ExecutionError): String =
+  let message = ExecutionError.formatForTerminal(state.accountID, state.currentBranchId, err)
+  let lines = ExecutionError.whereLines(state.currentBranchId, err, ExecutionError.Entry.Call)
+  Stdlib.String.join(Stdlib.List.prepend(lines, message), "\n")
 
 
 let execute(state: AppState, args: List<String>): AppState =

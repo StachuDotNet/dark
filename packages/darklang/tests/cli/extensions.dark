@@ -342,8 +342,8 @@ val keysToExplainHistory =
   [ "\\033[B", "\\033[B", "\\033[B", "\\033[B", "\\033[B", "e", "q" ]
 
 
-/// <param args> at a terminal, the keys pressed once it is up, a few seconds apart as a person
-/// types them: keys that arrive together read as a paste.
+/// <param args> at a terminal, each key pressed once the screen has gone quiet
+/// (`scripts/testing/press-keys`): keys that arrive together read as a paste.
 let pressing(i: Instance.T, args: List<String>, keys: List<String>): Unit =
   let _ = pressed(i, args, keys)
   ()
@@ -360,19 +360,10 @@ let pressed(i: Instance.T, args: List<String>, keys: List<String>): String =
     |> Stdlib.List.map(Stdlib.Cli.Process.shellQuote)
     |> Stdlib.String.join(" ")
 
-  let shell =
-    "(sleep 3; for k in "
-    + Stdlib.String.join(
-      Stdlib.List.map(keys, Stdlib.Cli.Process.shellQuote),
-      " ")
-    + "; do printf \"$k\"; sleep 4; done; sleep 2) | script -qec "
-    + Stdlib.Cli.Process.shellQuote("stty cols 100 rows 40; " + line)
-    + " /dev/null"
-
   match Stdlib.Cli.Process.runWithTimeout(
           Instance.commandTimeoutMs,
-          "/bin/sh",
-          [ "-c", shell ]) with
+          "scripts/testing/press-keys",
+          [ line, ...keys ]) with
   | Ok(out) -> Stdlib.Cli.Tui.Text.stripSgr(out.stdout + out.stderr)
   | Error(e) -> $"could not run: {e}"
 

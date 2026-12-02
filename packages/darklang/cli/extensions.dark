@@ -436,6 +436,13 @@ let applySettings(e: Extension, turningOn: Bool): Unit =
   e.settings
   |> Stdlib.List.iter(fun pair ->
     let (key, value) = pair
+    // recording is read once at start, so this session takes it up at once, as `traces record` does
+    let _ =
+      if key == "trace.record" then
+        Tracing.Store.setRecording(turningOn && value == "on")
+      else
+        ()
+
     let _ =
       if turningOn then
         LanguageTools.LocalStore.configSet(key, value)
@@ -1330,8 +1337,9 @@ let helpText(state: AppState): String =
     if Stdlib.List.isEmpty(offNames) then
       []
     else
-      [ ""
-        "Off: " + Stdlib.String.join(offNames, ", ")
-        "`dark ext show <name>` says what one adds." ]
+      Stdlib.List.flatten(
+        [ [ "" ]
+          Text.wrap(80, "", "Off: " + Stdlib.String.join(offNames, ", "))
+          [ "`dark ext show <name>` says what one adds." ] ])
 
   Stdlib.String.join(Stdlib.List.flatten([ intro, addedBlock, offBlock ]), "\n")

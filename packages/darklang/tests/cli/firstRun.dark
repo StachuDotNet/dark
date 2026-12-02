@@ -94,7 +94,8 @@ Grow
 This install
   dark permissions    dark update    dark uninstall    dark version
 
-Off: account, agent, ai, compiler, history, http-server, recommended, tests, tools, tracing, workbench
+Off: account, agent, ai, compiler, history, http-server, recommended, tests,
+tools, tracing, workbench
 `dark ext show <name>` says what one adds.
 [exit 0]
 $ dark eval '1 + 2'
@@ -251,3 +252,65 @@ test aTypoIsOneKeyToFix = Instance.withKernelOnly(fun i ->
         "the error names the fix")
 
       Instance.says(shown, "hi Ada", "and enter ran it") ]))
+
+
+/// A newcomer's first five minutes at a terminal, beat by beat: each key is their own code, a
+/// command they typed, or an enter on the dim suggestion. Saving and calling a fn, a typo and its
+/// fix, `it`, a peek at a signature, a failure and its trace, and history turned on to commit.
+val fiveMinutes: List<(String * String * String)> =
+  [ ("enter", "\\r", "3")
+    ("enter", "\\r", "Created function Me.Hi.greet")
+    ("enter", "\\r", "hi Ada")
+    ("code", "Me.Hi.gret(\"Bo\")", "")
+    ("enter", "\\r", "Did you mean `Me.Hi.greet`?")
+    ("enter", "\\r", "hi Bo")
+    ("code", "it |> Stdlib.String.length", "")
+    ("enter", "\\r", "5")
+    ("command", "view Stdlib.String.length", "")
+    ("enter", "\\r", "Stdlib.String.length")
+    (
+      "code",
+      "Stdlib.List.head([]) |> Stdlib.Option.withDefault(10) |> fun n -> 100 / (n - 10)",
+      "")
+
+    ("enter", "\\r", "Cannot divide by 0")
+    ("enter", "\\r", "tracing on")
+    ("enter", "\\r", "Cannot divide by 0")
+    ("enter", "\\r", "traces show ")
+    ("enter", "\\r", "`commit` comes with history, which is off.")
+    ("enter", "\\r", "history on")
+    ("enter", "\\r", "Me.Hi.greet")
+    ("enter", "\\033", "") ]
+
+
+/// Keys of each kind in <param beats>: a typed line counts its characters and its enter.
+let keysOf(beats: List<(String * String * String)>, kind: String): Int64 =
+  beats
+  |> Stdlib.List.filter(fun((k, _, _)) -> k == kind)
+  |> Stdlib.List.map(fun((_, key, _)) ->
+    if kind == "enter" then 1 else Stdlib.String.length(key))
+  |> Stdlib.List.fold(0, fun(a, b) -> a + b)
+
+
+test theFirstFiveMinutes = Instance.withKernelOnly(fun i ->
+  let shown =
+    Cli.Tests.Extensions.pressed(
+      i,
+      [],
+      Stdlib.List.map(fiveMinutes, fun((_, k, _)) -> k))
+
+  let seen =
+    fiveMinutes
+    |> Stdlib.List.filter(fun((_, _, said)) -> said != "")
+    |> Stdlib.List.map(fun((_, key, said)) ->
+      Instance.says(shown, said, $"after {key}"))
+
+  Stdlib.Test.all(
+    Stdlib.List.append(
+      seen,
+      Stdlib.Test.equal(
+        (
+          keysOf(fiveMinutes, "code"),
+          keysOf(fiveMinutes, "command"),
+          keysOf(fiveMinutes, "enter")),
+        (122, 25, 15)))))

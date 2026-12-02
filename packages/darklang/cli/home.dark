@@ -39,10 +39,12 @@ let start(app: AppState): AppState =
   let app = Registry.withAll(app)
   let steps = if nothingYours(app) then firstSteps else []
   Stdlib.printLine(styled(Extensions.helpText(app)))
-
-  Stdlib.printLine(
-    Stdlib.Cli.UI.Colors.dimText(
-      "\nType an expression or a command. Enter on an empty line runs the dim suggestion; tab takes it to edit; esc leaves."))
+  Stdlib.printLine("")
+  Text.wrap(
+    80,
+    "",
+    "Type an expression or a command. Enter on an empty line runs the dim suggestion; tab takes it to edit; esc leaves.")
+  |> Stdlib.List.iter(fun l -> Stdlib.printLine(Stdlib.Cli.UI.Colors.dimText(l)))
 
   { app with
       home =
@@ -149,58 +151,66 @@ let run(app: AppState, line: String): AppState =
 
       next(after, line, cmd, after.exitCode != 0, screen, "")
     else
-      let (after, out) =
-        Workbench.captureOutputAnd(fun () ->
-          Registry.executeCommand("eval", app, [ withIt(app.home, line) ]))
+      let traceId = Stdlib.Uuid.generate()
+      let currentModule = Packages.Traversal.getCurrentModulePath(app.packageData.currentLocation)
+      match Eval.evaluateRawUnder(
+              app.accountID,
+              app.currentBranchId,
+              withIt(app.home, line),
+              currentModule,
+              Eval.Harmful.Halt,
+              Eval.noGrants(),
+              Some(traceId)) with
+      | Ok(printed) ->
+        let shown = Stdlib.Option.withDefault(printed, "")
+        if shown == "" then () else Stdlib.printLine(shown)
+        let it = Stdlib.Cli.Tui.Text.stripSgr(shown)
+        next({ app with home = { app.home with it = it } }, line, "eval", false, "", "")
+      | Error(err) ->
+        match commandMeant(app, cmd, err) with
+        | Some(command) ->
+          // a mistyped command reads as an unknown variable; say it as the command it nearly was
+          printErr($"`{cmd}` is not a command or a name. Did you mean `{command}`?")
+          let fixed = Stdlib.String.join([ command, ...args ], " ")
+          next(app, line, "eval", true, "", fixed)
+        | None ->
+          Stdlib.printErrorLine("Error: " + Eval.failureText(app, err))
+          next(app, line, "eval", true, "", afterFailure(app, line, err, traceId))
 
-      let said = Stdlib.String.trimEnd(Stdlib.Cli.Tui.Text.stripSgr(out))
-      let failed = after.exitCode != 0
-      let names = Stdlib.List.map(app.allCommandsCache, fun c -> c.name)
-      let command =
-        if failed && Stdlib.String.contains(said, "There is no variable named: " + cmd) then
-          LanguageTools.Suggest.near(cmd, names, [])
-          |> Stdlib.List.head
-          |> Stdlib.Option.withDefault("")
-        else
-          ""
 
-      if command != "" then
-        // A mistyped command reads as an unknown name; say it as the command it nearly was.
-        printErr($"`{cmd}` is not a command or a name. Did you mean `{command}`?")
-        let fixed = Stdlib.String.join([ command, ...args ], " ")
-        next({ after with exitCode = 0 }, line, "eval", true, "", fixed)
-      else
-        Stdlib.print(out)
-        let it = if failed then app.home.it else said
-        let fix = if failed then fixed(line, said) else ""
-        next({ after with home = { after.home with it = it } }, line, "eval", failed, "", fix)
+/// The command <param cmd> nearly was, when a line that starts with it failed for want of a
+/// variable by that name.
+let commandMeant(app: AppState, cmd: String, err: ExecutionError.ExecutionError): Option<String> =
+  match err with
+  | Runtime(VariableNotFound(name), _, _) when name == cmd ->
+    let names = Stdlib.List.map(app.allCommandsCache, fun c -> c.name)
+    LanguageTools.Suggest.near(cmd, names, []) |> Stdlib.List.head
+  | _ -> None
 
 
-/// The name inside the first "Did you mean `<name>`?" of <param said>, or "".
-let meant(said: String): String =
-  match Stdlib.String.split(said, "Did you mean `") with
-  | [_, rest, ...] ->
-    match Stdlib.String.split(rest, "`") with
-    | [name, ...] -> name
+/// What to offer after <param line> failed: the line with the name it meant, the run's trace, or
+/// tracing to keep one.
+let afterFailure(
+  app: AppState,
+  line: String,
+  err: ExecutionError.ExecutionError,
+  traceId: Uuid)
+  : String =
+  match err with
+  | Runtime(ParseTimeNameResolution(missing, NotFound), _, _) ->
+    let written = Stdlib.String.join(missing, ".")
+    match Packages.Errors.didYouMean(app.currentBranchId, missing) with
+    | [meant, ...] when Stdlib.Bool.not(Stdlib.String.contains(meant, " ")) ->
+      Stdlib.String.replaceAll(line, written, meant)
     | _ -> ""
+  | Runtime(_, _, _) ->
+    if Extensions.isOff(app.currentBranchId, "traces") then
+      "ext on tracing"
+    else
+      match Tracing.Store.get(Stdlib.display(traceId)) with
+      | Some(_) -> "traces show " + Text.shortIdText(Stdlib.display(traceId))
+      | None -> ""
   | _ -> ""
-
-
-/// <param line> with the name an error says was not found replaced by the one it meant, or "".
-let fixed(line: String, said: String): String =
-  let wanted = meant(said)
-  let missing =
-    match Stdlib.String.split(said, "Error: ") with
-    | [_, rest, ...] ->
-      match Stdlib.String.split(rest, " not found.") with
-      | [name, _, ...] -> name
-      | _ -> ""
-    | _ -> ""
-
-  if wanted == "" || missing == "" || Stdlib.Bool.not(Stdlib.String.contains(line, missing)) then
-    ""
-  else
-    Stdlib.String.replaceAll(line, missing, wanted)
 
 
 /// What to offer after <param line>: the command a refusal named, the line that was refused once its
@@ -221,7 +231,10 @@ let next(
     | _ -> ""
 
   let (suggestion, refused) =
-    if fix != "" then
+    if turnsOn(fix) then
+      // offered again once the extension is on
+      (fix, line)
+    else if fix != "" then
       (fix, h.refused)
     else if offIn != "" then
       ($"ext on {offIn}", line)
