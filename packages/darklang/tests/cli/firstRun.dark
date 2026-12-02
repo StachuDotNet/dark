@@ -277,6 +277,30 @@ test aTypoIsOneKeyToFix = Instance.withKernelOnly(fun i ->
       Instance.says(shown, "hi Ada", "and enter ran it") ]))
 
 
+/// `let` binds a name for the rest of the session, as it would in a script. A name that is not
+/// there offers nothing: a trace would not explain it.
+val letKeys =
+  [ "let xs = [ 10, 20, 30 ]"
+    "\\r"
+    "xs |> Stdlib.List.length"
+    "\\r"
+    "let y = 5 in y + 1"
+    "\\r"
+    "zz + 1"
+    "\\r"
+    "\\033" ]
+
+
+test letBindsForTheSession = Instance.withKernelOnly(fun i ->
+  let shown = Cli.Tests.Extensions.pressed(i, [], letKeys)
+  Stdlib.Test.all(
+    [ Instance.says(shown, "xs = [ 10, 20, 30 ]", "the binding")
+      Instance.says(shown, "\n3\n", "in scope on the next line")
+      Instance.says(shown, "\n6\n", "a let with its body is an expression")
+      Instance.says(shown, "no variable named: zz", "a missing name")
+      Instance.doesNotSay(shown, "ext on tracing", "offers no trace") ]))
+
+
 /// A line that reads a file is refused in one line, enter allows that file alone, and enter runs
 /// the line again. Its folder is offered only after that.
 val readKeys =

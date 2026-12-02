@@ -22,12 +22,22 @@ type Session =
     screen: String
 
     /// The last answer's text, as `it`.
-    it: String }
+    it: String
+
+    /// What `let <name> = ...` bound, in scope on every later line that names it.
+    bindings: List<Repl.Binding> }
 
 
 let off(): Session =
   Session
-    { on = false, suggestion = "", refused = "", wider = "", steps = [], screen = "", it = "" }
+    { on = false
+      suggestion = ""
+      refused = ""
+      wider = ""
+      steps = []
+      screen = ""
+      it = ""
+      bindings = [] }
 
 
 /// A first session, one line at a time.
@@ -118,23 +128,32 @@ let words(line: String): List<String> =
   if started then Stdlib.List.append(done_, word) else done_
 
 
-/// `it` is the last answer, as its text: `it |> Stdlib.String.length`.
-let withIt(h: Session, line: String): String =
+/// <param line> with what it names in scope: `it`, the last answer as its text
+/// (`it |> Stdlib.String.length`), and what earlier lines bound with `let`.
+let withNames(h: Session, line: String): String =
   let names =
     Stdlib.String.toList(line)
     |> Stdlib.List.map(fun ch ->
       let c = Stdlib.String.fromChar(ch)
-      if Stdlib.String.contains("()[],+-*/|>=<{}; ", c) then " " else c)
+      if Stdlib.String.contains("()[],.+-*/|>=<{}; ", c) then " " else c)
     |> Stdlib.String.join("")
     |> Stdlib.String.split(" ")
 
-  if h.it != "" && Stdlib.List.contains(names, "it") then
-    "let it = "
-    + (Stdlib.Json.checkedSerialize<String>(h.it) |> Stdlib.Result.withDefault("\"\""))
-    + "\n"
-    + line
-  else
-    line
+  let it =
+    if h.it != "" && Stdlib.List.contains(names, "it") then
+      "let it = "
+      + (Stdlib.Json.checkedSerialize<String>(h.it) |> Stdlib.Result.withDefault("\"\""))
+      + "\n"
+    else
+      ""
+
+  let bound =
+    if Stdlib.List.any(h.bindings, fun b -> Stdlib.List.contains(names, b.name)) then
+      Repl.bindingChain(h.bindings)
+    else
+      ""
+
+  it + bound + line
 
 
 let isCommand(app: AppState, name: String): Bool =
@@ -149,56 +168,119 @@ let run(app: AppState, line: String): AppState =
   match words(line) with
   | [] -> app
   | [cmd, ...args] ->
-    if Stdlib.List.contains([ "quit", "exit" ], cmd) then
-      { app with isExiting = true }
-    else if isCommand(app, cmd) then
-      let after = Registry.executeCommand(cmd, app, args)
-      let screen =
-        match after.currentPage with
-        | SubApp(_) -> cmd
-        | _ -> ""
+    // `let x = 5` binds x here; `let Me.x = 5` is still `val`, which saves it, and `let x = 5 in x`
+    // is an expression
+    let letIn = cmd == "let" && Stdlib.List.contains(args, "in")
+    match if cmd == "let" && Stdlib.Bool.not(letIn) then
+            Repl.parseLetBinding(line)
+          else
+            None with
+    | Some((name, rhs)) -> bind(app, line, name, rhs)
+    | None ->
+      if Stdlib.List.contains([ "quit", "exit" ], cmd) then
+        { app with isExiting = true }
+      else if isCommand(app, cmd) && Stdlib.Bool.not(letIn) then
+        let after = Registry.executeCommand(cmd, app, args)
+        let screen =
+          match after.currentPage with
+          | SubApp(_) -> cmd
+          | _ -> ""
 
-      next(after, line, cmd, after.exitCode != 0, screen, "")
-    else
-      let traceId = Stdlib.Uuid.generate()
-      let currentModule = Packages.Traversal.getCurrentModulePath(app.packageData.currentLocation)
-      match Eval.evaluateRawUnder(
-              app.accountID,
-              app.currentBranchId,
-              withIt(app.home, line),
-              currentModule,
-              Eval.Harmful.Halt,
-              Eval.noGrants(),
-              Some(traceId)) with
-      | Ok(printed) ->
-        let shown = Stdlib.Option.withDefault(printed, "")
-        if shown == "" then () else Stdlib.printLine(shown)
-        let it = Stdlib.Cli.Tui.Text.stripSgr(shown)
-        next({ app with home = { app.home with it = it } }, line, "eval", false, "", "")
-      | Error(err) ->
-        match commandMeant(app, cmd, err) with
-        | Some(command) ->
-          // a mistyped command reads as an unknown variable; say it as the command it nearly was
-          printErr($"`{cmd}` is not a command or a name. Did you mean `{command}`?")
-          let fixed = Stdlib.String.join([ command, ...args ], " ")
-          next(app, line, "eval", true, "", fixed)
-        | None ->
-          Stdlib.printErrorLine("Error: " + failureText(app, err))
-          let wider =
-            match err with
-            | Denied(d) when Stdlib.Option.isNone(d.entry) ->
-              d.folderRule
-              |> Stdlib.Option.map(fun f -> "permissions allow " + f)
-              |> Stdlib.Option.withDefault("")
-            | _ -> ""
+        next(after, line, cmd, after.exitCode != 0, screen, "")
+      else
+        let traceId = Stdlib.Uuid.generate()
+        let currentModule = Packages.Traversal.getCurrentModulePath(app.packageData.currentLocation)
+        match Eval.evaluateRawUnder(
+                app.accountID,
+                app.currentBranchId,
+                withNames(app.home, line),
+                currentModule,
+                Eval.Harmful.Halt,
+                Eval.noGrants(),
+                Some(traceId)) with
+        | Ok(printed) ->
+          let shown = Stdlib.Option.withDefault(printed, "")
+          if shown == "" then () else Stdlib.printLine(shown)
+          let it = Stdlib.Cli.Tui.Text.stripSgr(shown)
+          next({ app with home = { app.home with it = it } }, line, "eval", false, "", "")
+        | Error(err) -> failed(app, line, cmd, args, err, traceId)
 
-          next(
-            { app with home = { app.home with wider = wider } },
-            line,
-            "eval",
-            true,
-            "",
-            afterFailure(app, line, err, traceId))
+
+/// `let x = 1 + 2`: bound for the rest of the session. It runs once, and the binding holds its value
+/// when the value can be written as code, so a later line does not run it again.
+let bind(app: AppState, line: String, name: String, rhs: String): AppState =
+  let traceId = Stdlib.Uuid.generate()
+  let branchId = app.currentBranchId
+  match Eval.evaluateValueUnder(
+          app.accountID,
+          branchId,
+          withNames(app.home, rhs),
+          Eval.Harmful.Halt,
+          Eval.noGrants(),
+          Some(traceId)) with
+  | Error(err) -> failed(app, line, "let", [], err, traceId)
+  | Ok(value) ->
+    let dv = LanguageTools.RuntimeTypes.reflect(value)
+    let currentModule = Packages.Traversal.getCurrentModulePath(app.packageData.currentLocation)
+    let (width, _rows) = Terminal.getSize()
+    let rendered =
+      match dv with
+      | DString(text) -> text
+      | _ -> Terminal.renderValue(branchId, width, Stdlib.Cli.Sys.isTerminal(1), currentModule, dv)
+
+    let binding =
+      match LanguageTools.RuntimeTypesToProgramTypes.dvalToExpr(branchId, dv) with
+      | Ok(e) ->
+        let source =
+          PrettyPrinter.ProgramTypes.expr(PrettyPrinter.ProgramTypes.Context.forBranch(branchId), e)
+
+        Repl.Binding { name = name, source = source, value = source, captured = true }
+      | Error(_) -> Repl.Binding { name = name, source = rhs, value = rendered, captured = false }
+
+    Stdlib.printLine($"{name} = {binding.value}")
+    let h = app.home
+    let it = Stdlib.Cli.Tui.Text.stripSgr(rendered)
+    next(
+      { app with home = { h with it = it, bindings = Repl.upsert(h.bindings, binding) } },
+      line,
+      "eval",
+      false,
+      "",
+      "")
+
+
+/// After a line failed: what it says, and what enter offers next.
+let failed(
+  app: AppState,
+  line: String,
+  cmd: String,
+  args: List<String>,
+  err: ExecutionError.ExecutionError,
+  traceId: Uuid)
+  : AppState =
+  match commandMeant(app, cmd, err) with
+  | Some(command) ->
+    // a mistyped command reads as an unknown variable; say it as the command it nearly was
+    printErr($"`{cmd}` is not a command or a name. Did you mean `{command}`?")
+    let fixed = Stdlib.String.join([ command, ...args ], " ")
+    next(app, line, "eval", true, "", fixed)
+  | None ->
+    Stdlib.printErrorLine("Error: " + failureText(app, err))
+    let wider =
+      match err with
+      | Denied(d) when Stdlib.Option.isNone(d.entry) ->
+        d.folderRule
+        |> Stdlib.Option.map(fun f -> "permissions allow " + f)
+        |> Stdlib.Option.withDefault("")
+      | _ -> ""
+
+    next(
+      { app with home = { app.home with wider = wider } },
+      line,
+      "eval",
+      true,
+      "",
+      afterFailure(app, line, err, traceId))
 
 
 /// What a failed line says. A denial that one rule covers is one line, since enter offers the rule.
@@ -234,6 +316,8 @@ let afterFailure(
     | [meant, ...] when Stdlib.Bool.not(Stdlib.String.contains(meant, " ")) ->
       Stdlib.String.replaceAll(line, written, meant)
     | _ -> ""
+  // a name that is not there is a slip in the line, not something a trace would explain
+  | Runtime(VariableNotFound(_), _, _) -> ""
   | Runtime(_, _, _) ->
     if Extensions.isOff(app.currentBranchId, "traces") then
       "ext on tracing"
