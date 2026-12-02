@@ -1,0 +1,49 @@
+/// Compiler: one extension, built the way a user would build theirs.
+module Darklang.Cli.Extensions.Compiler
+
+val extension: Extension =
+  Extension
+    { name = "compiler"
+      title = "Compiler"
+      blurb = "Build a function into a standalone executable"
+      under = ""
+      needs = []
+      commands = [ "compile" ]
+      adds = []
+      asks = []
+      settings = []
+      installs = ""
+      guide = [ "dark compile Me.Tools.wc -o wc    dark compile --check Me.Tools" ]
+      pane = ""
+      handlers = "Darklang.Cli.Extensions.Compiler.commands"
+      tour =
+        [ Step
+            { say =
+                "`compile <fn>` builds what `dark run <fn>` runs into an executable of its own. It gets stdin, stdout, the clock and randomness, and no store."
+              run = []
+              expect = "" }
+
+          Step
+            { say = "`compile --check` says whether a fn compiles, and what holds it back if not."
+              run = [ "compile", "--check", "Stdlib.English.toOrdinal" ]
+              expect = "Stdlib.English.toOrdinal" } ]
+      peeks =
+        [ Peek { label = "compiling", command = [ "docs", "compile" ] }
+          Peek { label = "compile", command = [ "help", "compile" ] } ]
+      fake = "" }
+
+
+let acceptsCompile(): Accepts.Accepts =
+  Accepts.text(1)
+
+
+let commands(): List<Registry.CommandHandler> =
+  [ (
+      "compile",
+      "Compile a package fn to a native executable (experimental)",
+      [],
+      acceptsCompile,
+      Compile.execute,
+      Compile.help,
+      Compile.complete) ]
+  |> Stdlib.List.map(Registry.handler)

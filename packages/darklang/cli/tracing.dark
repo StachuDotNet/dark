@@ -293,9 +293,12 @@ let printFailedTrace(traceId: Uuid, rerun: Option<String>): Unit =
       && LanguageTools.LocalStore.configGet("trace.offHintShown") != Some(today)
     then
       let _ = LanguageTools.LocalStore.configSet("trace.offHintShown", today)
-      let command = Stdlib.Option.withDefault(rerun, "<command>")
-      printHint($"rerun with a trace: dark --trace {command}")
-      printHint("or record every run: dark traces record on")
+      if Extensions.isOff(resolveStartingBranch(), "traces") then
+        printHint("keep a trace of every run: dark ext on tracing")
+      else
+        let command = Stdlib.Option.withDefault(rerun, "<command>")
+        printHint($"rerun with a trace: dark --trace {command}")
+        printHint("or record every run: dark traces record on")
   | Some(_) -> printHint($"dark traces show {Text.shortIdText(id)}")
 
 

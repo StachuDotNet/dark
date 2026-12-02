@@ -74,7 +74,8 @@ let storeExists(path: String): Bool =
 ///
 /// Then clear the store's config. It would otherwise inherit the dev store's current branch and
 /// identity, so if the dev store is on a branch, every test instance starts there instead of on
-/// main. Clear all of it, not just the branch keys.
+/// main. Clear all of it, not just the branch keys, then turn every extension on: a test of a
+/// command is not a test of turning it on. `withKernelOnly` starts with none.
 ///
 /// And clear its traces: the source store holds other tests' runs, some still going, so an
 /// instance would otherwise start with traces it never made.
@@ -102,7 +103,7 @@ let seeded(ownFile: Bool): Stdlib.Result.Result<T, String> =
       let copy =
         Stdlib.Cli.Unix.executeInDirectoryWithOutput(
           ".",
-          $"{start} && clear=$({traceTables}) && {sql} -cmd 'PRAGMA synchronous=OFF' {db} \"PRAGMA journal_mode=WAL; DELETE FROM config_v0; $clear\" >/dev/null")
+          $"{start} && clear=$({traceTables}) && {sql} -cmd 'PRAGMA synchronous=OFF' {db} \"PRAGMA journal_mode=WAL; DELETE FROM config_v0; INSERT INTO config_v0 (key, value) VALUES ('extensions.on', '*'); $clear\" >/dev/null")
 
       if copy.exitCode != 0 then
         Error($"could not seed {dir} from {src}: {copy.stderr}")
@@ -292,6 +293,41 @@ let withInstance(f: T -> Stdlib.Test.Result): Stdlib.Test.Result =
 /// `withInstance`, with a store file of its own (`createWithOwnFile`).
 let withOwnFile(f: T -> Stdlib.Test.Result): Stdlib.Test.Result =
   checked(createWithOwnFile(), f)
+
+
+/// `withInstance` on a fresh install: no extension on, as a new user starts.
+let withKernelOnly(f: T -> Stdlib.Test.Result): Stdlib.Test.Result =
+  withInstance(fun i ->
+    let off =
+      Stdlib.Cli.Unix.executeInDirectoryWithOutput(
+        ".",
+        $"scripts/testing/layer-sqlite3 {i.dir}/data.db \"DELETE FROM config_v0 WHERE key = 'extensions.on'\"")
+
+    if off.exitCode == 0 then
+      let result = f(i)
+      // The bindings check after it runs the CLI on this store, and needs its commands.
+      let _ =
+        Stdlib.Cli.Unix.executeInDirectoryWithOutput(
+          ".",
+          $"scripts/testing/layer-sqlite3 {i.dir}/data.db \"INSERT OR REPLACE INTO config_v0 (key, value) VALUES ('extensions.on', '*')\"")
+
+      result
+    else
+      Stdlib.Test.fail($"could not turn the extensions off: {off.stderr}"))
+
+
+/// Asserts a command's output contains `needle`.
+let expectContains(
+  i: T,
+  args: List<String>,
+  needle: String)
+  : Stdlib.Test.Result =
+  let out = output(i, args)
+  if Stdlib.String.contains(out, needle) then
+    Stdlib.Test.Result.Pass
+  else
+    let cmd = Stdlib.String.join(args, " ")
+    Stdlib.Test.fail($"`{cmd}` did not mention '{needle}'. It said: {out}")
 
 
 /// Asserts a command's exit code.

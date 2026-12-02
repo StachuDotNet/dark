@@ -1,0 +1,21 @@
+/// Sync: one extension, built the way a user would build theirs.
+module Darklang.Cli.Extensions.Sync
+
+val extension: Extension =
+  Extension
+    { name = "sync"
+      title = "Sync"
+      blurb = "Your code and drafts on every machine, through one hub"
+      under = "account"
+      needs = [ "history" ]
+      commands = []
+      adds = []
+      asks = [ "http https://darklang.com/*" ]
+      settings = []
+      installs = ""
+      guide = []
+      pane = ""
+      handlers = ""
+      tour = []
+      peeks = []
+      fake = "sync is in later/; turning it on only records it" }

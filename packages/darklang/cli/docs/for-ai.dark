@@ -1,6 +1,13 @@
 module Darklang.Cli.Docs.ForAI
 
+/// The guide, and what is off in this install just before its last section.
 let content(): String =
+  match Extensions.forAI() with
+  | "" -> guide()
+  | off -> Stdlib.String.replaceAll(guide(), "\n## More\n", "\n" + off + "\n## More\n")
+
+
+let guide(): String =
   """# Darklang AI Quick Reference
 
 """
