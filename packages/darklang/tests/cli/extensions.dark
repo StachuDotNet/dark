@@ -68,7 +68,7 @@ test theKernelRunsWithNothingOn =
 
 val askerSource =
   """let main(_args: List<String>): Int64 =
-  match Stdlib.Cli.FileSystem.readFileAsString("/etc/hostname") with
+  match Stdlib.Cli.File.readText("/etc/hostname") with
   | Ok(_) ->
     Stdlib.printLine("read it")
     0
@@ -213,9 +213,7 @@ test aYesAllowsItsOwnCommandAndDisableTakesItBack = withAsker(fun i ->
   let ran = Instance.said(i, [ "asker" ])
   let listed = Instance.said(i, [ "permissions", "list" ])
   let others =
-    Instance.ran(
-      i,
-      [ "eval", "Stdlib.Cli.FileSystem.readFileAsString(\"/etc/hostname\")" ])
+    Instance.ran(i, [ "eval", "Stdlib.Cli.File.readText(\"/etc/hostname\")" ])
 
   let disabled = Instance.said(i, [ "ext", "off", "asker" ])
   let (after, _) = Instance.ran(i, [ "asker" ])

@@ -1064,7 +1064,7 @@ test aStringForBytesNamesEncode = Instance.withInstance(fun i ->
   let (code, out) =
     Instance.ran(
       i,
-      [ "eval", "Stdlib.Cli.FileSystem.writeFile(\"out.txt\", \"x\")" ])
+      [ "eval", "Stdlib.Cli.File.writeBytes(\"out.txt\", \"x\")" ])
 
   Stdlib.Test.all(
     [ Instance.exitedWith(code, 1, out)
@@ -1076,7 +1076,7 @@ test aStringForBytesNamesEncode = Instance.withInstance(fun i ->
 
 /// A refusal says what was not allowed and how to allow it; its trace would add nothing.
 test aRefusalNamesNoTrace = Cli.Tests.Traces.withTraces(fun i ->
-  let read = "Stdlib.Cli.FileSystem.readFileAsString(\"/etc/hostname\")"
+  let read = "Stdlib.Cli.File.readText(\"/etc/hostname\")"
   let (_, _, evalErr) = Instance.streams(i, [ "eval", read ])
   let path = script(i, "read.dark", read)
   let (_, _, runErr) = Instance.streams(i, [ "run", path ])

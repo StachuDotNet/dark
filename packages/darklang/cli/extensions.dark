@@ -412,13 +412,13 @@ let isOff(branchId: Uuid, command: String): Bool =
 
 let refuseOff(state: AppState, command: String, e: Extension): AppState =
   printErr($"`{command}` comes with {e.name}, which is off.")
-  printHint($"  dark ext on {e.name}")
+  printHint($"dark ext on {e.name}")
   failed(state)
 
 
 let refuseInTab(state: AppState, command: String): AppState =
   printErr($"`{command}` is for Dark installed on a machine, not in a browser tab.")
-  printHint("  darklang.com has the one-line installer")
+  printHint("darklang.com has the one-line installer")
   failed(state)
 
 
@@ -437,7 +437,7 @@ let notAllowed(branchId: Uuid, command: String): Option<Extension> =
 
 let sayNotAllowed(e: Extension): Unit =
   printHint(
-    $"\n{e.name} asks for {Stdlib.String.join(ungranted(e), "; ")}. At a terminal, this allows it:\n  dark ext on {e.name}")
+    $"{e.name} asks for {Stdlib.String.join(ungranted(e), "; ")}; at a terminal, `dark ext on {e.name}` allows it")
 
 
 /// What `dark <command> --help` adds for a command whose extension is off.
@@ -466,7 +466,7 @@ let runAdded(state: AppState, e: Extension, c: Command, args: List<String>): App
       ()
     else
       printHint(
-        $"  {e.name} changed since you allowed {Stdlib.String.join(stale, "; ")}, so it runs without. `dark ext on {e.name}` at a terminal asks again.")
+        $"{e.name} changed since you allowed {Stdlib.String.join(stale, "; ")}, so it runs without. `dark ext on {e.name}` at a terminal asks again.")
 
   Run.executeOptions(
     state,
@@ -1618,7 +1618,7 @@ let executeArgs(state: AppState, args: List<String>): AppState =
         | Ok(_) -> st
         | Error(e) ->
           printErr(e)
-          printHint("  `dark ext` lists them.")
+          printHint("`dark ext` lists them.")
           failed(st))
   | ["off", ...names] ->
     names
@@ -1640,7 +1640,8 @@ let executeArgs(state: AppState, args: List<String>): AppState =
           printErr(e)
           failed(st))
   | _ ->
-    printErr("Usage: ext [list | show <name> | on <name>... | off <name>... | explain <name>]")
+    printErr($"""`dark ext {Stdlib.String.join(args, " ")}` isn't a form of this command.""")
+    Stderr.usage("ext [list | show <name> | on <name>... | off <name>... | explain <name>]")
     failed(state)
 
 

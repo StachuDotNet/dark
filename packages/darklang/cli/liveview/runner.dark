@@ -35,7 +35,9 @@ let loop(
     match LanguageTools.Live.call(lg, state) with
     | Ok(next) -> next
     | Error(rte) ->
-      printErr($"{name}: the step failed, so its state was kept: {LanguageTools.Live.failureText(rte)}")
+      printErr(
+        $"{name}: the step failed, so its state was kept: {LanguageTools.Live.failureText(rte)}")
+
       state
 
   // Not live: the store is never watched, so the poll behind it never starts for this process.

@@ -489,7 +489,9 @@ module Registry =
                  printHint($"call it with: dark eval '{Run.callText(name, args)}'")
                | Ok(_) ->
                  printErr($"`{name}` is a function, not a command.")
-                 printHint("run it with: " + Stdlib.String.join([ "dark", "run", name, ...args ], " "))
+                 printHint(
+                   "run it with: " + Stdlib.String.join([ "dark", "run", name, ...args ], " "))
+
                { state with exitCode = 2 })
           help = (fun _state -> $"No help available for command: {name}")
           complete = (fun(_state, _args) -> []) }

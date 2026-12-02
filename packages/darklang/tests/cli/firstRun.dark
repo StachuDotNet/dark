@@ -115,8 +115,8 @@ $ dark eval 'Me.Hi.greet("Ada")'
 hi Ada
 [exit 0]
 $ dark commit -y
-`commit` comes with history, which is off.
-  dark ext on history
+error: `commit` comes with history, which is off.
+  hint: dark ext on history
 [exit 1]
 $ dark ext on history
   history on
@@ -530,7 +530,7 @@ test aDeclarationAsInAFileIsOneKeyToSave = Instance.withKernelOnly(fun i ->
 /// A line that reads a file is refused in one line, enter allows that file alone, and enter runs
 /// the line again. Its folder is offered only after that.
 val readKeys =
-  [ "Stdlib.Cli.FileSystem.readFileAsString(\"/etc/hostname\")"
+  [ "Stdlib.Cli.File.readText(\"/etc/hostname\")"
     "\\r"
     "\\r"
     "\\r"
@@ -543,7 +543,7 @@ test aDenialIsOneKeyToAllow = Instance.withKernelOnly(fun i ->
   Stdlib.Test.all(
     [ Instance.says(
         shown,
-        "Error: reading `/etc/hostname` is not allowed.",
+        "error: reading `/etc/hostname` is not allowed.",
         "the denial")
 
       Instance.doesNotSay(shown, "Agents:", "in one line")

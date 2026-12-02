@@ -291,12 +291,13 @@ let failed(
   match commandMeant(app, cmd, err) with
   | Some(command) ->
     // a mistyped command reads as an unknown variable; say it as the command it nearly was
-    printErr($"`{cmd}` is not a command or a name. Did you mean `{command}`?")
+    printErr($"`{cmd}` is not a command or a name.")
+    printHint($"Did you mean `{command}`?")
     let fixed = Stdlib.String.join([ command, ...args ], " ")
     next(app, line, "eval", Outcome.LineFailed, "", fixed)
   | None ->
     // with what the line names in scope, so a suggestion can be checked against their types
-    Stdlib.printErrorLine("Error: " + failureText(app, withNames(app.home, line), err))
+    Stdlib.printErrorLine(failureText(app, withNames(app.home, line), err))
     let wider =
       match err with
       | Denied(d) when Stdlib.Option.isNone(d.entry) ->
@@ -318,7 +319,7 @@ let failed(
 let failureText(app: AppState, line: String, err: ExecutionError.ExecutionError): String =
   match err with
   | Denied(d) when Stdlib.Option.isNone(d.entry) && Stdlib.Option.isSome(d.rule) ->
-    $"{d.resource} is not allowed."
+    View.formatError($"{d.resource} is not allowed.")
   | _ -> Eval.failureText(app, line, err)
 
 

@@ -121,7 +121,7 @@ let evaluateRawIn(
     traceId)
 
 
-/// What a failed evaluation says, and where it failed: what `eval` prints after `Error: `.
+/// What a failed evaluation says, and where it failed: what `eval` prints.
 let failureText(state: AppState, source: String, err: ExecutionError.ExecutionError): String =
   let message =
     ExecutionError.formatForTerminal(state.accountID, state.currentBranchId, source, err)
