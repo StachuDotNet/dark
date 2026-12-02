@@ -225,8 +225,10 @@ let afterFailure(
         | None -> "traces show " + id
       | None -> ""
   | Denied(d) ->
-    match d.entry, d.rule with
-    | None, Some(rule) -> "permissions allow " + rule
+    // a file's folder, since the next line usually reads its neighbour
+    match d.entry, d.folderRule, d.rule with
+    | None, Some(folder), _ -> "permissions allow " + folder
+    | None, None, Some(rule) -> "permissions allow " + rule
     | _ -> ""
   | _ -> ""
 
