@@ -111,7 +111,13 @@ let withAsker(f: Instance.T -> Stdlib.Test.Result): Stdlib.Test.Result =
 let atTerminal(i: Instance.T, args: List<String>, typed: String): String =
   let line =
     Stdlib.List.flatten(
-      [ [ "/usr/bin/env", "TERM=xterm-256color" ]
+      [ [ "/usr/bin/env"
+          "-u"
+          "CI"
+          "-u"
+          "DARK_NO_INPUT"
+          "TERM=xterm-256color" ]
+
         Instance.env(i) |> Stdlib.List.map(fun((k, v)) -> $"{k}={v}")
         [ i.cli ]
         args ])
@@ -418,7 +424,13 @@ let pressedRan(
   : (UInt8 * String) =
   let line =
     Stdlib.List.flatten(
-      [ [ "/usr/bin/env", "TERM=xterm-256color" ]
+      [ [ "/usr/bin/env"
+          "-u"
+          "CI"
+          "-u"
+          "DARK_NO_INPUT"
+          "TERM=xterm-256color" ]
+
         Instance.env(i) |> Stdlib.List.map(fun((k, v)) -> $"{k}={v}")
         [ i.cli ]
         args ])
