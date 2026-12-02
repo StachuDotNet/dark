@@ -485,3 +485,17 @@ test aSetInTheTreeAsksOnce = Instance.withKernelOnly(fun i ->
       Instance.says(approved, "History.commands", "history is allowed")
 
       Instance.says(approved, "Testing.commands", "and tests") ]))
+
+
+/// `n` on history takes back what it was allowed; undoing it turns history back on and asks again.
+test undoAsksAgain = Instance.withKernelOnly(fun i ->
+  let down = "\\033[B"
+  let keys = [ "f", "y", down, down, down, down, down, "n", "u", "y", "q" ]
+  let shown = pressed(i, [ "ext" ], keys)
+  let approved = Instance.said(i, [ "permissions", "approved" ])
+  Stdlib.Test.all(
+    [ Instance.says(shown, "History asks for", "the question again")
+      Instance.says(
+        approved,
+        "History.commands",
+        "history is allowed again") ]))
