@@ -137,6 +137,8 @@ let isCommand(app: AppState, name: String): Bool =
 
 /// Run one line: a command when its first word is one, an expression otherwise.
 let run(app: AppState, line: String): AppState =
+  // `ext` drops the extensions' commands it changed; they are found again here
+  let app = Registry.withAll(app)
   match words(line) with
   | [] -> app
   | [cmd, ...args] ->

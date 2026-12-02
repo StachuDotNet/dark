@@ -144,13 +144,13 @@ let handlers(branchId: Uuid): List<Registry.CommandHandler> =
   |> Stdlib.List.flatten
 
 
-/// Ours are CLI code, as every command was before extensions, so they are called directly and
-/// keep the CLI's access. Anyone else's go through `Live.apply`, which makes the fn the root of
-/// the call: its commands run as that code, under the policy, and a broken one fails alone.
+/// Each goes through `Live.apply`, which makes the fn the root of the call: its commands run as
+/// that code, under the policy and what the extension was allowed, and a broken one fails alone.
+/// The dev store (`*`, everything on) calls ours directly, as CLI code with the CLI's access.
 let handlersOf(branchId: Uuid, e: Extension): List<Registry.CommandHandler> =
   match fnNamed(branchId, e.handlers) with
   | Ok(f) ->
-    if Stdlib.String.startsWith(e.handlers, "Darklang.") then
+    if Stdlib.String.startsWith(e.handlers, "Darklang.") && everythingOn() then
       f()
     else
       LanguageTools.Live.apply(f, ()) |> Stdlib.Result.withDefault([])
@@ -272,6 +272,34 @@ let grant(e: Extension, rules: List<String>): Unit =
   let version = codeVersion(e)
   let others = grantRows() |> Stdlib.List.filter(fun((n, _, v)) -> n != e.name || v == version)
   saveGrants(Stdlib.List.concat(others, Stdlib.List.map(rules, fun r -> (e.name, r, version))))
+  approveHandlers(e)
+
+
+/// The commands an extension brings run as its handlers fn (`handlersOf`), so what it was allowed
+/// is also an approval of that fn, by name.
+let approveHandlers(e: Extension): Unit =
+  match Permissions.Command.latestVersion(resolveStartingBranch(), e.handlers) with
+  | Some(hash) when e.handlers != "" ->
+    let (expected, _) = Permissions.Command.approvalSnapshot(None)
+    match Permissions.Command.approveVersionFor(
+            None,
+            e.handlers,
+            expected,
+            hash,
+            Some(grantsFor(e)),
+            Permissions.Command.Incomplete.Acknowledge,
+            Permissions.Command.ContractChange.Acknowledge) with
+    | Ok(_) -> ()
+    | Error(failure) -> printErr(Permissions.Command.approvalFailureText(failure))
+  | _ -> ()
+
+
+let unapproveHandlers(e: Extension): Unit =
+  if e.handlers != "" && Permissions.Command.approvedVersionOf(None, e.handlers) != None then
+    let (expected, _) = Permissions.Command.approvalSnapshot(None)
+    Permissions.Command.removeNamedApprovalFor(None, expected, e.handlers)
+  else
+    ()
 
 
 let revoke(name: String): List<String> =
@@ -380,6 +408,24 @@ let refuseOff(state: AppState, command: String, e: Extension): AppState =
   printErr($"`{command}` comes with {e.name}, which is off.")
   printHint($"  dark ext on {e.name}")
   failed(state)
+
+
+/// The extension that brings <param command>, when it is on and was not allowed all it asks for.
+let notAllowed(branchId: Uuid, command: String): Option<Extension> =
+  if everythingOn() then
+    None
+  else
+    let exts = all(branchId)
+    let on = onNames(exts)
+    Stdlib.List.findFirst(exts, fun e ->
+      Stdlib.List.contains(on, e.name)
+      && Stdlib.List.contains(commandNames(e), command)
+      && Stdlib.Bool.not(Stdlib.List.isEmpty(ungranted(e))))
+
+
+let sayNotAllowed(e: Extension): Unit =
+  printHint(
+    $"  {e.name} asks for {Stdlib.String.join(ungranted(e), "; ")}, which was not allowed. At a terminal: dark ext on {e.name}")
 
 
 /// What `dark <command> --help` adds for a command whose extension is off.
@@ -500,7 +546,9 @@ let turnOff(exts: List<Extension>, name: String): Result<List<String>, String> =
     let turning = [ name, ...neededBy(exts, on, name) ]
     turning
     |> Stdlib.List.filterMap(fun n -> find(exts, n))
-    |> Stdlib.List.iter(fun e -> applySettings(e, false))
+    |> Stdlib.List.iter(fun e ->
+      applySettings(e, false)
+      unapproveHandlers(e))
 
     saveOn(on |> Stdlib.List.filter(fun n -> Stdlib.Bool.not(Stdlib.List.contains(turning, n))))
     let lines =
@@ -1145,7 +1193,14 @@ module Tree =
 
 // --- the command ---
 
+/// Commands keep the access they were found with, so after `ext` they are found again: one just
+/// allowed something runs with it, and one turned off no longer runs.
 let execute(state: AppState, args: List<String>): AppState =
+  let after = executeArgs(state, args)
+  { after with allCommandsCache = Registry.kernelCommands() }
+
+
+let executeArgs(state: AppState, args: List<String>): AppState =
   let exts = all(state.currentBranchId)
   match args with
   | [] ->
@@ -1292,7 +1347,9 @@ val kernel =
     "update"
     "uninstall"
     "version"
-    "install-status" ]
+    "install-status"
+    "config"
+    "backups" ]
 
 
 let helpText(state: AppState): String =
@@ -1321,7 +1378,7 @@ let helpText(state: AppState): String =
       "Grow"
       $"  dark ext                             what you can turn on ({onCount} of {total} on)"
       "This install"
-      "  dark permissions    dark update    dark uninstall    dark version" ]
+      "  dark config    dark permissions    dark backups    dark update    dark version" ]
 
   let added =
     onExts

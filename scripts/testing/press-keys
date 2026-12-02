@@ -4,6 +4,8 @@
 #
 # Usage: press-keys '<command line>' <key>...   each key as printf writes it: '\r', '\033[B', 'q'
 set -u
+# a command that ends before its keys are all pressed: the rest go nowhere, and what it showed is kept
+trap '' PIPE
 line=$1
 shift
 dir=$(mktemp -d)
@@ -32,10 +34,12 @@ quiet() {
 quiet
 for key in "$@"; do
   # shellcheck disable=SC2059 # the key is a printf format on purpose
-  printf "$key" >&3
+  printf "$key" >&3 2> /dev/null || break
   quiet
 done
 exec 3>&-
 wait "$pid"
+code=$?
 cat "$dir/out"
 rm -rf "$dir"
+exit "$code"

@@ -11,7 +11,7 @@ val extension: Extension =
       commands =
         [ "status", "commit", "commits", "show", "discard", "undo", "ops", "constraints", "ack" ]
       adds = []
-      asks = []
+      asks = [ "package-write" ]
       settings = []
       installs = ""
       guide = [ "dark status    dark commit \"what changed\"    dark commits    dark undo <name>" ]

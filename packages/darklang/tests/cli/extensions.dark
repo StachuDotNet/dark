@@ -139,13 +139,44 @@ test withoutATerminalNothingIsAllowed = withAsker(fun i ->
   let (code, denied) = Instance.ran(i, [ "asker" ])
   Stdlib.Test.all(
     [ Instance.says(enabled, "asker on", "it is on")
+
       Instance.says(enabled, "not allowed", "what it asks for is not")
-      Instance.says(denied, "dark ext on asker", "the denial says how to allow it")
-      Instance.doesNotSay(denied, "permissions approve", "not by approving its fn")
+
+      Instance.says(
+        denied,
+        "dark ext on asker",
+        "the denial says how to allow it")
+
+      Instance.doesNotSay(
+        denied,
+        "permissions approve",
+        "not by approving its fn")
+
       if code != 0 then
         Stdlib.Test.Result.Pass
       else
         Stdlib.Test.fail("it read the file") ]))
+
+
+/// Dark's own extensions run their commands as guest code too: what one asks for needs a yes.
+test oursRunUnderWhatTheyWereAllowed = Instance.withKernelOnly(fun i ->
+  let _ = Instance.output(i, [ "ext", "on", "branches" ])
+  let (refused, before) = Instance.ran(i, [ "branch", "create", "nope" ])
+  let _ = atTerminal(i, [ "ext", "on", "branches" ], "y\n")
+  let (code, after) = Instance.ran(i, [ "branch", "create", "yes" ])
+  let approved = Instance.said(i, [ "permissions", "approved" ])
+  let _ = Instance.output(i, [ "ext", "off", "branches" ])
+  let forgotten = Instance.said(i, [ "permissions", "approved" ])
+  Stdlib.Test.all(
+    [ Instance.exitedWith(refused, 1, "refused before the yes")
+      Instance.says(before, "dark ext on branches", "says how to allow it")
+      Instance.exitedWith(code, 0, $"runs after the yes: {after}")
+      Instance.says(
+        approved,
+        "Darklang.Cli.Extensions.Branches.commands",
+        "the yes approves its handlers")
+
+      Instance.doesNotSay(forgotten, "Branches.commands", "off forgets it") ]))
 
 
 test aYesAllowsItsOwnCommandAndDisableTakesItBack = withAsker(fun i ->
@@ -341,7 +372,7 @@ test explainWalksThroughAndIsRemembered = Instance.withKernelOnly(fun i ->
 /// If this grows, a choice got slower.
 /// Each key as printf writes it: `\033[B` is the down arrow.
 val keysToExplainHistory =
-  [ "\\033[B", "\\033[B", "\\033[B", "\\033[B", "\\033[B", "e", "q" ]
+  [ "\\033[B", "\\033[B", "\\033[B", "\\033[B", "\\033[B", "e", "y", "q" ]
 
 
 /// <param args> at a terminal, each key pressed once the screen has gone quiet
@@ -353,6 +384,15 @@ let pressing(i: Instance.T, args: List<String>, keys: List<String>): Unit =
 
 /// `pressing`, and what the terminal showed, without styles.
 let pressed(i: Instance.T, args: List<String>, keys: List<String>): String =
+  Stdlib.Tuple2.second(pressedRan(i, args, keys))
+
+
+/// `pressed`, with the exit code.
+let pressedRan(
+  i: Instance.T,
+  args: List<String>,
+  keys: List<String>)
+  : (UInt8 * String) =
   let line =
     Stdlib.List.flatten(
       [ [ "/usr/bin/env", "TERM=xterm-256color" ]
@@ -366,14 +406,34 @@ let pressed(i: Instance.T, args: List<String>, keys: List<String>): String =
           Instance.commandTimeoutMs,
           "scripts/testing/press-keys",
           [ line, ...keys ]) with
-  | Ok(out) -> Stdlib.Cli.Tui.Text.stripSgr(out.stdout + out.stderr)
-  | Error(e) -> $"could not run: {e}"
+  | Ok(out) ->
+    // line ends as the terminal sent them, and the keypad mode a prompt turns on, are not text
+    let text =
+      [ ("\r\n", "\n")
+        ("\u001b[?1h", "")
+        ("\u001b[?1l", "")
+        ("\u001b=", "")
+        ("\u001b>", "") ]
+      |> Stdlib.List.fold(out.stdout + out.stderr, fun(t, pair) ->
+        Stdlib.String.replaceAll(
+          t,
+          Stdlib.Tuple2.first(pair),
+          Stdlib.Tuple2.second(pair)))
+
+    // by line: stripping takes the line ends with it
+    let lines =
+      Stdlib.String.splitOnNewline(text)
+      |> Stdlib.List.map(Stdlib.Cli.Tui.Text.stripSgr)
+      |> Stdlib.String.join("\n")
+
+    (out.exitCode, lines)
+  | Error(e) -> (127, $"could not run: {e}")
 
 
-test historyOnAndExplainedInSevenKeys = Instance.withKernelOnly(fun i ->
+test historyOnAndExplainedInEightKeys = Instance.withKernelOnly(fun i ->
   pressing(i, [ "ext" ], keysToExplainHistory)
   let shown = Instance.said(i, [ "ext", "show", "history" ])
   Stdlib.Test.all(
-    [ Stdlib.Test.equal(Stdlib.List.length(keysToExplainHistory), 7)
+    [ Stdlib.Test.equal(Stdlib.List.length(keysToExplainHistory), 8)
       Instance.says(shown, "History · on", "it is on")
       Instance.says(shown, "(seen)", "and was explained") ]))

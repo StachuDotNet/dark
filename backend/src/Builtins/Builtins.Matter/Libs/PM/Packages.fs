@@ -665,6 +665,13 @@ let fns (pm : PT.PackageManager) : List<BuiltInFn> =
               exeState
               vm.activeAccess
               (LibDB.PolicyStore.rootOf applicable)
+          let asRoot =
+            match LibDB.PolicyStore.bundledRootApproval exeState applicable with
+            | Some(name, policy) ->
+              { asRoot with
+                  access =
+                    LibExecution.Permissions.Access.enter name policy asRoot.access }
+            | None -> asRoot
           let ok (dv : Dval) =
             DEnum(
               Dval.resultType (),

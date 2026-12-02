@@ -31,6 +31,24 @@ module Registry =
     Accepts.textBetween(0, 1)
 
 
+  let acceptsConfig(): Accepts.Accepts =
+    Accepts.subcommands(
+      [ ("get", Accepts.between(1, 1, []))
+        ("set", Accepts.textBetween(2, 2))
+        ("unset", Accepts.between(1, 1, []))
+        ("list", Accepts.flagsOnly([ "--json" ])) ],
+      Accepts.flagsOnly([ "--json" ]))
+
+
+  let acceptsBackups(): Accepts.Accepts =
+    Accepts.subcommands(
+      [ ("list", Accepts.nothing())
+        ("now", Accepts.nothing())
+        ("prune", Accepts.between(1, 1, [ "-y", "--yes" ]))
+        ("restore", Accepts.between(1, 1, [ "-y", "--yes" ])) ],
+      Accepts.nothing())
+
+
   let acceptsExtensions(): Accepts.Accepts =
     Accepts.subcommands(
       [ ("list", Accepts.nothing())
@@ -221,6 +239,24 @@ module Registry =
         Installation.Uninstall.execute,
         Installation.Uninstall.help,
         Installation.Uninstall.complete)
+
+      (
+        "config",
+        "Manage CLI configuration",
+        [],
+        acceptsConfig,
+        Config.execute,
+        Config.help,
+        Config.complete)
+
+      (
+        "backups",
+        "Copies of the store: what exists, take one, prune",
+        [],
+        acceptsBackups,
+        Backups.execute,
+        Backups.help,
+        Backups.complete)
 
       (
         "install-status",
@@ -473,7 +509,19 @@ module Registry =
     | Runs(e, cmd) -> Extensions.runAdded(state, e, cmd, args)
     | Off(e) when Stdlib.Bool.not(asksForHelp && known) ->
       Extensions.refuseOff(state, handler.name, e)
-    | _ -> executeKnown(name, handler, known, asksForHelp, args, state)
+    | _ ->
+      match Extensions.notAllowed(state.currentBranchId, handler.name) with
+      | Some(e) ->
+        // a failure is most likely what it was not allowed, so it gets said how to allow that
+        match LanguageTools.Live.apply(
+                (fun () -> executeKnown(name, handler, known, asksForHelp, args, state)),
+                ()) with
+        | Ok(after) -> after
+        | Error(message) ->
+          printErr(message)
+          Extensions.sayNotAllowed(e)
+          failed(state)
+      | None -> executeKnown(name, handler, known, asksForHelp, args, state)
 
 
   let executeKnown(

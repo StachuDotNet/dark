@@ -5,7 +5,7 @@ val extension: Extension =
   Extension
     { name = "tools"
       title = "More store tools"
-      blurb = "Navigate, refactor, deprecate, check types, back up"
+      blurb = "Navigate, refactor, deprecate, check types"
       under = ""
       needs = []
       commands =
@@ -24,12 +24,10 @@ val extension: Extension =
           "undeprecate"
           "format"
           "builtins"
-          "backups"
-          "config"
           "effects"
           "alias" ]
       adds = []
-      asks = []
+      asks = [ "package-write", "native" ]
       settings = []
       installs = ""
       guide = []
@@ -50,15 +48,6 @@ val extension: Extension =
         [ Peek { label = "rename", command = [ "help", "rename" ] }
           Peek { label = "deprecate", command = [ "help", "deprecate" ] } ]
       fake = "" }
-
-
-let acceptsConfig(): Accepts.Accepts =
-  Accepts.subcommands(
-    [ ("get", Accepts.between(1, 1, []))
-      ("set", Accepts.textBetween(2, 2))
-      ("unset", Accepts.between(1, 1, []))
-      ("list", Accepts.flagsOnly([ "--json" ])) ],
-    Accepts.flagsOnly([ "--json" ]))
 
 
 let acceptsNav(): Accepts.Accepts = Accepts.upTo(1, [])
@@ -96,15 +85,6 @@ let acceptsHash(): Accepts.Accepts = Accepts.between(1, 1, [ "--long", "--full" 
 
 let acceptsUndeprecate(): Accepts.Accepts =
   Accepts.between(1, 1, [ "-y", "--yes" ])
-
-
-let acceptsBackups(): Accepts.Accepts =
-  Accepts.subcommands(
-    [ ("list", Accepts.nothing())
-      ("now", Accepts.nothing())
-      ("prune", Accepts.between(1, 1, [ "-y", "--yes" ]))
-      ("restore", Accepts.between(1, 1, [ "-y", "--yes" ])) ],
-    Accepts.nothing())
 
 
 let acceptsBuiltins(): Accepts.Accepts = Accepts.upTo(1, [ "--with-sigs", "--with-purity" ])
@@ -145,15 +125,6 @@ let acceptsAlias(): Accepts.Accepts =
 
 let commands(): List<Registry.CommandHandler> =
   [ (
-      "config",
-      "Manage CLI configuration",
-      [],
-      acceptsConfig,
-      Config.execute,
-      Config.help,
-      Config.complete)
-
-    (
       "nav",
       "Navigate between owners, modules, and items",
       [ "cd" ],
@@ -242,15 +213,6 @@ let commands(): List<Registry.CommandHandler> =
       Packages.Deprecate.executeUndeprecate,
       Packages.Deprecate.undeprecateHelp,
       (fun(_, args) -> Packages.Deprecate.completeItemTypes(args)))
-
-    (
-      "backups",
-      "Copies of the store: what exists, take one, prune",
-      [],
-      acceptsBackups,
-      Backups.execute,
-      Backups.help,
-      Backups.complete)
 
     (
       "builtins",

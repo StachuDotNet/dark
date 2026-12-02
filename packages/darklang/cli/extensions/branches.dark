@@ -11,7 +11,7 @@ val extension: Extension =
       commands =
         [ "branch", "branches", "switch", "merge", "rebase", "diff", "log", "resolve", "conflicts" ]
       adds = []
-      asks = []
+      asks = [ "package-write" ]
       settings = []
       installs = ""
       guide = []
