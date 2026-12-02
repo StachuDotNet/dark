@@ -208,9 +208,36 @@ let afterFailure(
       "ext on tracing"
     else
       match Tracing.Store.get(Stdlib.display(traceId)) with
-      | Some(_) -> "traces show " + Text.shortIdText(Stdlib.display(traceId))
+      | Some(_) ->
+        let id = Text.shortIdText(Stdlib.display(traceId))
+        match failingFn(app.currentBranchId, err) with
+        | Some(fn) -> $"traces show {fn} {id}"
+        | None -> "traces show " + id
       | None -> ""
   | _ -> ""
+
+
+/// The innermost of the person's own fns a crash went through: the one its trace is worth opening at.
+let failingFn(branchId: Uuid, err: ExecutionError.ExecutionError): Option<String> =
+  let yours(hash: LanguageTools.RuntimeTypes.Hash): Option<String> =
+    match LanguageTools.PackageManager.Function.locations(
+            branchId,
+            PrettyPrinter.RuntimeTypes.ptHash(hash)) with
+    | [loc, ...] when loc.owner != "Darklang" ->
+      Some(PrettyPrinter.RuntimeTypes.FQFnName.package(branchId, hash))
+    | _ -> None
+
+  match err with
+  | Runtime(_, frames, _) ->
+    frames
+    |> Stdlib.List.reverse
+    |> Stdlib.List.filterMap(fun frame ->
+      match frame with
+      | Function(Package(hash)) -> yours(hash)
+      | Lambda(_, _, Some(Function(Package(hash)))) -> yours(hash)
+      | _ -> None)
+    |> Stdlib.List.head
+  | _ -> None
 
 
 /// What to offer after <param line>: the command a refusal named, the line that was refused once its
