@@ -377,10 +377,16 @@ type Home =
   | Off(Extension)
 
 
+/// Whether the CLI has a command by the name <fn home> is asked about.
+type Known =
+  | Registered
+  | Unregistered
+
+
 /// Where <param name> lives. <param known> is whether the CLI has a command by that name; one an
 /// extension adds never shadows it.
-let home(branchId: Uuid, name: String, known: Bool): Home =
-  if known && (Stdlib.List.contains(kernel, name) || everythingOn()) then
+let home(branchId: Uuid, name: String, known: Known): Home =
+  if known == Known.Registered && (Stdlib.List.contains(kernel, name) || everythingOn()) then
     Home.Free
   else
     let exts = all(branchId)
@@ -389,7 +395,7 @@ let home(branchId: Uuid, name: String, known: Bool): Home =
     match Stdlib.List.findFirst(claims, fun e -> Stdlib.List.contains(on, e.name)) with
     | Some(e) ->
       match Stdlib.List.findFirst(e.adds, fun c -> c.name == name) with
-      | Some(c) when Stdlib.Bool.not(known) -> Home.Runs(e, c)
+      | Some(c) when known == Known.Unregistered -> Home.Runs(e, c)
       | _ -> Home.Free
     | None ->
       match Stdlib.List.head(claims) with
@@ -399,7 +405,7 @@ let home(branchId: Uuid, name: String, known: Bool): Home =
 
 /// Whether the extension that brings <param command> is off.
 let isOff(branchId: Uuid, command: String): Bool =
-  match home(branchId, command, true) with
+  match home(branchId, command, Known.Registered) with
   | Off(_) -> true
   | _ -> false
 
@@ -436,7 +442,7 @@ let sayNotAllowed(e: Extension): Unit =
 
 /// What `dark <command> --help` adds for a command whose extension is off.
 let offNote(branchId: Uuid, command: String): String =
-  match home(branchId, command, true) with
+  match home(branchId, command, Known.Registered) with
   | Off(e) -> $"\n\nComes with {e.name}, which is off: `dark ext on {e.name}`."
   | _ -> ""
 
@@ -467,7 +473,7 @@ let runAdded(state: AppState, e: Extension, c: Command, args: List<String>): App
     [],
     [ c.run, ...args ],
     Run.Options { allowHarmful = false, sandbox = false, grants = grantsFor(e) },
-    false)
+    Run.Stats.WithoutStats)
 
 
 // --- turning on and off ---
@@ -495,7 +501,14 @@ let describe(e: Extension): List<String> =
   |> Stdlib.List.filter(fun s -> s != "")
 
 
-let applySettings(e: Extension, turningOn: Bool): Unit =
+/// Which way an extension, or a rule of what your code may do, is switched.
+type Switch =
+  | TurnOn
+  | TurnOff
+
+
+let applySettings(e: Extension, switch: Switch): Unit =
+  let turningOn = switch == Switch.TurnOn
   e.settings
   |> Stdlib.List.iter(fun pair ->
     let (key, value) = pair
@@ -532,7 +545,7 @@ let turnOn(exts: List<Extension>, name: String): Result<List<Extension>, String>
       |> Stdlib.List.filter(fun n -> Stdlib.Bool.not(Stdlib.List.contains(on, n)))
       |> Stdlib.List.filterMap(fun n -> find(exts, n))
 
-    turning |> Stdlib.List.iter(fun e -> applySettings(e, true))
+    turning |> Stdlib.List.iter(fun e -> applySettings(e, Switch.TurnOn))
     saveOn(Stdlib.List.concat(on, Stdlib.List.map(turning, fun e -> e.name)))
     Ok(turning)
 
@@ -558,7 +571,7 @@ let turnOff(exts: List<Extension>, name: String): Result<List<String>, String> =
     turning
     |> Stdlib.List.filterMap(fun n -> find(exts, n))
     |> Stdlib.List.iter(fun e ->
-      applySettings(e, false)
+      applySettings(e, Switch.TurnOff)
       unapproveHandlers(e))
 
     saveOn(on |> Stdlib.List.filter(fun n -> Stdlib.Bool.not(Stdlib.List.contains(turning, n))))
@@ -700,7 +713,7 @@ let explain(app: AppState, exts: List<Extension>, e: Extension): Unit =
     | [] -> ()
     | [command, ...] ->
       Stdlib.printLine("  " + typed(s.run))
-      match home(app.currentBranchId, command, true) with
+      match home(app.currentBranchId, command, Known.Registered) with
       | Off(owner) ->
         Stdlib.printLine($"    runs once {owner.name} is on: dark ext on {owner.name}")
       | _ -> captured(app, s.run) |> Stdlib.List.iter(fun l -> Stdlib.printLine("    " + l)))
@@ -1037,9 +1050,9 @@ let effectRule(e: Effect): String =
 
 
 /// Allow or remove <param e>'s rule, and what that did, as `permissions` would say it.
-let setEffect(e: Effect, on: Bool): List<String> =
+let setEffect(e: Effect, switch: Switch): List<String> =
   let rule = effectRule(e)
-  if on then
+  if switch == Switch.TurnOn then
     Permissions.Command.editInstancePolicy([ e.rule ], [], [])
     [ $"  {e.name} on: your code may now do it", $"    same as dark permissions allow {rule}" ]
   else
@@ -1112,7 +1125,7 @@ let allowEffect(e: Effect): Bool =
     let question = $"  Let all your code {Stdlib.String.toLowercase(e.blurb)}? [y/N]: "
     Stdlib.printLine($"  same as dark permissions allow {effectRule(e)}")
     if Prompt.confirmExplicit(Confirm.Ask, question) then
-      Stdlib.printLines(setEffect(e, true))
+      Stdlib.printLines(setEffect(e, Switch.TurnOn))
       true
     else
       Stdlib.printLine("  not allowed.")
@@ -1128,6 +1141,18 @@ let allowEffect(e: Effect): Bool =
 /// The tree at a terminal. It runs as CLI code, as the workbench does: it writes config and asks for
 /// grants. What each extension shows of itself is its pane, which runs as that extension's code.
 module Tree =
+  /// What `e` and `f` do after a row is on: walk through it, or not.
+  type After =
+    | AndExplain
+    | Quietly
+
+
+  /// The answer to what a row asks for.
+  type Answer =
+    | Allow
+    | Refuse
+
+
   type Msg =
     | Nothing
 
@@ -1213,7 +1238,9 @@ module Tree =
       m
     else
       let before = names(m)
-      { m with note = setEffect(e, on), past = [ before, ...m.past ] }
+      { m with
+          note = setEffect(e, if on then Switch.TurnOn else Switch.TurnOff)
+          past = [ before, ...m.past ] }
 
 
   let turnOffRow(m: Model, e: Extension): Model =
@@ -1225,9 +1252,10 @@ module Tree =
     { m with on = onNames(m.exts), note = note, past = [ names(m), ...m.past ] }
 
 
-  /// Turn the selected row on; <param explainIt> walks through it after, once any question about
-  /// grants is answered.
-  let turnOnRow(m: Model, e: Extension, explainIt: Bool): Model =
+  /// Turn the selected row on; <param after> may walk through it, once any question about grants
+  /// is answered.
+  let turnOnRow(m: Model, e: Extension, after: After): Model =
+    let explainIt = after == After.AndExplain
     if Stdlib.List.contains(m.on, e.name) then
       let asked = { m with asking = stillAsking(m.exts, e.name) }
       if explainIt then explainHere(asked, e) else asked
@@ -1255,7 +1283,7 @@ module Tree =
       if Stdlib.List.contains(m.on, e.name) then
         turnOffRow(m, e)
       else
-        turnOnRow(m, e, false)
+        turnOnRow(m, e, After.Quietly)
 
 
   /// Back to what was on before the last change: what went on goes off, and what went off comes
@@ -1275,7 +1303,10 @@ module Tree =
         m.effects
         |> Stdlib.List.filter(fun e ->
           Stdlib.List.contains(offNow, e.name) || Stdlib.List.contains(onNow, e.name))
-        |> Stdlib.List.map(fun e -> setEffect(e, Stdlib.List.contains(onNow, e.name)))
+        |> Stdlib.List.map(fun e ->
+          setEffect(
+            e,
+            if Stdlib.List.contains(onNow, e.name) then Switch.TurnOn else Switch.TurnOff))
         |> Stdlib.List.flatten
 
       let effectNames = m.effects |> Stdlib.List.map(fun e -> e.name)
@@ -1308,7 +1339,8 @@ module Tree =
           past = older }
 
 
-  let answer(m: Model, yes: Bool): Model =
+  let answer(m: Model, given: Answer): Model =
+    let yes = given == Answer.Allow
     // the answer goes above what turning it on said, or its walk-through
     let said =
       match yes, m.asking with
@@ -1474,8 +1506,8 @@ module Tree =
       | None -> m
     | Some(e) ->
       match answer with
-      | "e" -> turnOnRow(m, e, true)
-      | "f" -> turnOnRow(m, e, false)
+      | "e" -> turnOnRow(m, e, After.AndExplain)
+      | "f" -> turnOnRow(m, e, After.Quietly)
       | _ -> if Stdlib.List.contains(m.on, e.name) then turnOffRow(m, e) else m
 
 
@@ -1490,8 +1522,8 @@ module Tree =
     : Component.Step<Model> =
     if Stdlib.Bool.not(Stdlib.List.isEmpty(m.asking)) then
       match keyChar with
-      | Some("y") -> Component.Step.Stay(answer(m, true))
-      | _ -> Component.Step.Stay(answer(m, false))
+      | Some("y") -> Component.Step.Stay(answer(m, Answer.Allow))
+      | _ -> Component.Step.Stay(answer(m, Answer.Refuse))
     else
       match key with
       | UpArrow -> Component.Step.Stay(move(m, -1))
@@ -1591,7 +1623,7 @@ let executeArgs(state: AppState, args: List<String>): AppState =
       match findEffect(name) with
       | Some(e) ->
         if effectOn(e) then
-          Stdlib.printLines(setEffect(e, false))
+          Stdlib.printLines(setEffect(e, Switch.TurnOff))
         else
           Stdlib.printLine($"{e.name} is already off.")
 

@@ -2,6 +2,12 @@
 /// typed and scrolls up like any terminal program's. A line is exactly what you would type after `dark`.
 module Darklang.Cli.Home
 
+/// How the line just run went, for what enter offers next.
+type Outcome =
+  | LineRan
+  | LineFailed
+
+
 type Session =
   { on: Bool
 
@@ -187,7 +193,7 @@ let run(app: AppState, line: String): AppState =
       if Stdlib.Option.isSome(declaration) then
         let (message, fixed) = Stdlib.Option.withDefault(declaration, ("", ""))
         printErr(message)
-        next(app, line, "eval", true, "", fixed)
+        next(app, line, "eval", Outcome.LineFailed, "", fixed)
       else if Stdlib.List.contains([ "quit", "exit" ], cmd) then
         { app with isExiting = true }
       else if isCommand(app, cmd) && Stdlib.Bool.not(letIn) then
@@ -197,7 +203,13 @@ let run(app: AppState, line: String): AppState =
           | SubApp(_) -> cmd
           | _ -> ""
 
-        next(after, line, cmd, after.exitCode != 0, screen, "")
+        next(
+          after,
+          line,
+          cmd,
+          (if after.exitCode != 0 then Outcome.LineFailed else Outcome.LineRan),
+          screen,
+          "")
       else
         let traceId = Stdlib.Uuid.generate()
         let currentModule = Packages.Traversal.getCurrentModulePath(app.packageData.currentLocation)
@@ -213,7 +225,7 @@ let run(app: AppState, line: String): AppState =
           let shown = Stdlib.Option.withDefault(printed, "")
           if shown == "" then () else Stdlib.printLine(shown)
           let it = Stdlib.Cli.Tui.Text.stripSgr(shown)
-          next({ app with home = { app.home with it = it } }, line, "eval", false, "", "")
+          next({ app with home = { app.home with it = it } }, line, "eval", Outcome.LineRan, "", "")
         | Error(err) -> failed(app, line, cmd, args, err, traceId)
 
 
@@ -262,7 +274,7 @@ let bind(app: AppState, line: String, name: String, rhs: String): AppState =
       { app with home = { h with it = it, bindings = Repl.upsert(h.bindings, binding) } },
       line,
       "eval",
-      false,
+      Outcome.LineRan,
       "",
       "")
 
@@ -281,7 +293,7 @@ let failed(
     // a mistyped command reads as an unknown variable; say it as the command it nearly was
     printErr($"`{cmd}` is not a command or a name. Did you mean `{command}`?")
     let fixed = Stdlib.String.join([ command, ...args ], " ")
-    next(app, line, "eval", true, "", fixed)
+    next(app, line, "eval", Outcome.LineFailed, "", fixed)
   | None ->
     // with what the line names in scope, so a suggestion can be checked against their types
     Stdlib.printErrorLine("Error: " + failureText(app, withNames(app.home, line), err))
@@ -297,7 +309,7 @@ let failed(
       { app with home = { app.home with wider = wider } },
       line,
       "eval",
-      true,
+      Outcome.LineFailed,
       "",
       afterFailure(app, line, err, traceId))
 
@@ -421,14 +433,15 @@ let next(
   app: AppState,
   line: String,
   cmd: String,
-  failed: Bool,
+  outcome: Outcome,
   screen: String,
   fix: String)
   : AppState =
+  let failed = outcome == Outcome.LineFailed
   let h = app.home
   let steps = h.steps |> Stdlib.List.filter(fun s -> s != line)
   let offIn =
-    match Extensions.home(app.currentBranchId, cmd, true) with
+    match Extensions.home(app.currentBranchId, cmd, Extensions.Known.Registered) with
     | Off(e) -> e.name
     | _ -> ""
 

@@ -1,6 +1,12 @@
 module Darklang.Cli.Run
 
 /// Command options. Temporary grants are never stored in a trace.
+/// Whether a run also says what it cost: `--stats`.
+type Stats =
+  | WithStats
+  | WithoutStats
+
+
 type Options =
   { allowHarmful: Bool
     sandbox: Bool
@@ -121,7 +127,7 @@ let execute(state: AppState, args: List<String>): AppState =
         { allowHarmful = false
           sandbox = false
           grants = LanguageTools.Permissions.Policy { allow = [], deny = [] } },
-      false)
+      Stats.WithoutStats)
 
 
 /// Parse the options before the script path. <param stats> is `--stats`: kept out of
@@ -132,7 +138,7 @@ let executeOptions(
   flags: List<String>,
   script: List<String>,
   options: Options,
-  stats: Bool)
+  stats: Stats)
   : AppState =
   match flags with
   | ["--allow-harmful", ...rest] ->
@@ -155,11 +161,13 @@ let executeOptions(
           { allow = Stdlib.List.concat(options.grants.allow, grants.allow), deny = [] }
 
       executeOptions(state, rest, script, { options with grants = merged }, stats)
-  | ["--stats", ...rest] -> executeOptions(state, rest, script, options, true)
+  | ["--stats", ...rest] -> executeOptions(state, rest, script, options, Stats.WithStats)
   | [] | ["--"] ->
     match script with
-    | ["-", ...scriptArgs] -> executeStdinScript(state, scriptArgs, options, stats)
-    | [scriptPath, ...scriptArgs] -> executeScript(state, scriptPath, scriptArgs, options, stats)
+    | ["-", ...scriptArgs] ->
+      executeStdinScript(state, scriptArgs, options, stats == Stats.WithStats)
+    | [scriptPath, ...scriptArgs] ->
+      executeScript(state, scriptPath, scriptArgs, options, stats == Stats.WithStats)
     | [] ->
       Stdlib.printLine(help(state))
       failed(state)
