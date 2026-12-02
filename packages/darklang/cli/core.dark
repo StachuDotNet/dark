@@ -407,12 +407,22 @@ module ExecutionError =
   /// `. Did you mean `X`?` for a name that did not resolve, when the standard library has it
   /// somewhere else or a name near it exists; the same hint `dark fn` gives
   /// (<fn Packages.Errors.didYouMean>).
-  let nameSuggestion(branchId: Uuid, rte: LanguageTools.RuntimeTypes.RuntimeError.Error): String =
+  /// <param source> is what ran, when the caller has it, for the type of a call's argument.
+  let nameSuggestion(
+    branchId: Uuid,
+    source: String,
+    rte: LanguageTools.RuntimeTypes.RuntimeError.Error)
+    : String =
     let meant =
       match rte with
       | ParseTimeNameResolution(originalName, NotFound) ->
         Packages.Errors.didYouMean(branchId, originalName)
-      | VariableNotFound(name) -> Packages.Errors.variableMeant(branchId, name)
+      | VariableNotFound(name) ->
+        Packages.Errors.variableMeant(branchId, name, Packages.Errors.argModule(source, name))
+      | Record(FieldAccessNotRecord(vt, field)) ->
+        match Packages.Errors.typeModule(vt) with
+        | Some(m) -> Packages.Errors.meantIn(branchId, [ m ], field)
+        | None -> []
       | _ -> []
 
     match LanguageTools.Suggest.sentence(meant) with
@@ -546,13 +556,18 @@ module ExecutionError =
     $"permission denied by instance policy:\n  {denied.resource} is not allowed.\n\n{remedy}{agents}"
 
 
-  let toString(accountID: Option<Uuid>, branchId: Uuid, err: ExecutionError): String =
+  let toString(
+    accountID: Option<Uuid>,
+    branchId: Uuid,
+    source: String,
+    err: ExecutionError)
+    : String =
     match err with
     | Parse(pe) -> LanguageTools.Parser.CliScript.ParseError.toString(pe)
     | TypeCheck(report, locations) -> Packages.AtRestCheck.scriptReport(branchId, report, locations)
     | Runtime(rte, _, _) ->
       PrettyPrinter.RuntimeTypes.RuntimeError.toString(branchId, rte)
-      + nameSuggestion(branchId, rte)
+      + nameSuggestion(branchId, source, rte)
     | Denied(denied) ->
       match denied.entry, denied.rule with
       | Some(name), Some(rule) ->
@@ -588,8 +603,13 @@ module ExecutionError =
 
 
   /// An error for the terminal. A parse error already starts with the parser's `error[CODE]`.
-  let formatForTerminal(accountID: Option<Uuid>, branchId: Uuid, err: ExecutionError): String =
-    let message = toString(accountID, branchId, err)
+  let formatForTerminal(
+    accountID: Option<Uuid>,
+    branchId: Uuid,
+    source: String,
+    err: ExecutionError)
+    : String =
+    let message = toString(accountID, branchId, source, err)
     match err with
     | Parse(_) | Cancelled | Unhandled(_) -> message
     | Denied(_) -> Text.stylePermissionError(message)

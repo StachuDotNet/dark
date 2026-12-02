@@ -3870,7 +3870,7 @@ module RuntimeError =
       // -- Field Access --
       | FieldAccessEmptyFieldName
       | FieldAccessFieldNotFound of fieldName : string
-      | FieldAccessNotRecord of actualType : ValueType
+      | FieldAccessNotRecord of actualType : ValueType * fieldName : string
       /// Invalid or out-of-range tuple index, such as `t.0` or `t.x`.
       | FieldAccessTupleIndexOutOfRange of fieldName : string * tupleLength : int
 

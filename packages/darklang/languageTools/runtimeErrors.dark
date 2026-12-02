@@ -148,7 +148,7 @@ module Records =
 
     | FieldAccessFieldNotFound(fieldName: String)
 
-    | FieldAccessNotRecord(actualType: ValueType)
+    | FieldAccessNotRecord(actualType: ValueType, fieldName: String)
 
     /// Invalid or out-of-range tuple index, such as `t.0` or `t.x`.
     | FieldAccessTupleIndexOutOfRange(fieldName: String, tupleLength: Int64)

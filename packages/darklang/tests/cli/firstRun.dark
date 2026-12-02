@@ -374,6 +374,33 @@ test aBareStdlibCallIsOneKeyToFix = Instance.withKernelOnly(fun i ->
       Instance.says(shown, "\nhi\n", "and enter ran it") ]))
 
 
+/// A field read off a List, and a String's fn called without its module, name the fn they meant,
+/// and enter runs it.
+val stdlibFieldKeys =
+  [ "[ 10, 20, 30 ].length"
+    "\\r"
+    "\\r"
+    "length(\"hello\")"
+    "\\r"
+    "\\r"
+    "\\033" ]
+
+
+test aFieldOrModuleLessCallIsOneKeyToFix = Instance.withKernelOnly(fun i ->
+  let shown = Cli.Tests.Extensions.pressed(i, [], stdlibFieldKeys)
+  Stdlib.Test.all(
+    [ Instance.says(shown, "Did you mean `Stdlib.List.length`?", "the List fn")
+
+      Instance.says(shown, "\n3\n", "enter ran it")
+
+      Instance.says(
+        shown,
+        "Did you mean `Stdlib.String.length`?",
+        "the String fn, by its argument")
+
+      Instance.says(shown, "\n5\n", "enter ran that") ]))
+
+
 /// A line that reads a file is refused in one line, enter allows that file alone, and enter runs
 /// the line again. Its folder is offered only after that.
 val readKeys =

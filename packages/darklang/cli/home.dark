@@ -278,7 +278,7 @@ let failed(
     let fixed = Stdlib.String.join([ command, ...args ], " ")
     next(app, line, "eval", true, "", fixed)
   | None ->
-    Stdlib.printErrorLine("Error: " + failureText(app, err))
+    Stdlib.printErrorLine("Error: " + failureText(app, line, err))
     let wider =
       match err with
       | Denied(d) when Stdlib.Option.isNone(d.entry) ->
@@ -297,11 +297,11 @@ let failed(
 
 
 /// What a failed line says. A denial that one rule covers is one line, since enter offers the rule.
-let failureText(app: AppState, err: ExecutionError.ExecutionError): String =
+let failureText(app: AppState, line: String, err: ExecutionError.ExecutionError): String =
   match err with
   | Denied(d) when Stdlib.Option.isNone(d.entry) && Stdlib.Option.isSome(d.rule) ->
     $"{d.resource} is not allowed."
-  | _ -> Eval.failureText(app, err)
+  | _ -> Eval.failureText(app, line, err)
 
 
 /// The command <param cmd> nearly was, when a line that starts with it failed for want of a
@@ -332,10 +332,23 @@ let afterFailure(
     | _ -> ""
   // a name that is not there is a slip in the line, not something a trace would explain
   | Runtime(VariableNotFound(name), _, _) ->
-    match Packages.Errors.variableMeant(app.currentBranchId, name) with
+    match Packages.Errors.variableMeant(
+            app.currentBranchId,
+            name,
+            Packages.Errors.argModule(line, name)) with
     | [meant] when Stdlib.String.contains(line, name + "(") ->
       Stdlib.String.replaceAll(line, name + "(", meant + "(")
     | _ -> ""
+  // `xs.length` at the end of the line is `Stdlib.List.length(xs)`
+  | Runtime(Record(FieldAccessNotRecord(vt, field)), _, _) ->
+    match Packages.Errors.typeModule(vt) with
+    | Some(m) ->
+      match Packages.Errors.meantIn(app.currentBranchId, [ m ], field) with
+      | [meant] when Stdlib.String.endsWith(line, "." + field) ->
+        let receiver = Stdlib.String.dropLast(line, Stdlib.String.length(field) + 1)
+        $"{meant}({receiver})"
+      | _ -> ""
+    | None -> ""
   | Runtime(_, _, _) ->
     if Extensions.isOff(app.currentBranchId, "traces") then
       "ext on tracing"

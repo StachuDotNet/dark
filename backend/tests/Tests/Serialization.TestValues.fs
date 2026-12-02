@@ -175,7 +175,7 @@ module RuntimeTypes =
       RTE.Record(RTE.Records.UpdateFieldOfWrongType("f", None, vt, vt2, dv))
       RTE.Record RTE.Records.FieldAccessEmptyFieldName
       RTE.Record(RTE.Records.FieldAccessFieldNotFound "f")
-      RTE.Record(RTE.Records.FieldAccessNotRecord vt)
+      RTE.Record(RTE.Records.FieldAccessNotRecord(vt, "f"))
       RTE.Record(RTE.Records.FieldAccessTupleIndexOutOfRange("3", 2))
       RTE.Apply(RTE.Applications.ExpectedApplicableButNot(vt, dv))
       RTE.Apply(RTE.Applications.WrongNumberOfTypeArgsForFn(fnName, 1, 2))

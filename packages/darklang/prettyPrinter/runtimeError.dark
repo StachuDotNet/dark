@@ -500,7 +500,7 @@ module RuntimeError =
           // ES.String " in "
           // ES.TypeName typeName
           ]
-      | FieldAccessNotRecord(actualType) ->
+      | FieldAccessNotRecord(actualType, _) ->
         [ ES.String("Attempting to perform field access of ")
           ES.IndefiniteArticle
           ES.ValueType(actualType)

@@ -1547,8 +1547,8 @@ module RuntimeError =
           "FieldAccessEmptyFieldName", []
         | RuntimeError.Records.FieldAccessFieldNotFound fieldName ->
           "FieldAccessFieldNotFound", [ DString fieldName ]
-        | RuntimeError.Records.FieldAccessNotRecord actualType ->
-          "FieldAccessNotRecord", [ ValueType.toDT actualType ]
+        | RuntimeError.Records.FieldAccessNotRecord(actualType, fieldName) ->
+          "FieldAccessNotRecord", [ ValueType.toDT actualType; DString fieldName ]
         | RuntimeError.Records.FieldAccessTupleIndexOutOfRange(fieldName, length) ->
           "FieldAccessTupleIndexOutOfRange", [ DString fieldName; dintOfInt length ]
 
@@ -1603,8 +1603,11 @@ module RuntimeError =
         RuntimeError.Records.FieldAccessEmptyFieldName
       | DEnum(_, _, [], "FieldAccessFieldNotFound", [ fieldName ]) ->
         RuntimeError.Records.FieldAccessFieldNotFound(D.string fieldName)
-      | DEnum(_, _, [], "FieldAccessNotRecord", [ actualType ]) ->
-        RuntimeError.Records.FieldAccessNotRecord(ValueType.fromDT actualType)
+      | DEnum(_, _, [], "FieldAccessNotRecord", [ actualType; fieldName ]) ->
+        RuntimeError.Records.FieldAccessNotRecord(
+          ValueType.fromDT actualType,
+          D.string fieldName
+        )
       | DEnum(_, _, [], "FieldAccessTupleIndexOutOfRange", [ fieldName; length ]) ->
         RuntimeError.Records.FieldAccessTupleIndexOutOfRange(
           D.string fieldName,

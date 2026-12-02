@@ -333,17 +333,103 @@ let didYouMean(branchId: Uuid, originalName: List<String>): List<String> =
       | names -> names
 
 
-/// The standard library's fn a name that is no variable probably meant: the one by that name, or
-/// those spelled near it or that are its word for it. `print` is `Stdlib.print`.
-let variableMeant(branchId: Uuid, name: String): List<String> =
-  let (_, _, _, fns, _, _, _) = Query.allDirectDescendantNames(branchId, [ "Darklang", "Stdlib" ])
+/// The fns of the standard library module <param modules> names (none for the top).
+let stdlibFns(branchId: Uuid, modules: List<String>): List<String> =
+  let (_, _, _, fns, _, _, _) =
+    Query.allDirectDescendantNames(
+      branchId,
+      Stdlib.List.flatten([ [ "Darklang", "Stdlib" ], modules ]))
+
+  fns
+
+
+/// The fns of module <param modules> that <param name> probably meant: the one by that name, or
+/// those spelled near it or that are its word for it. `size` in `List` is `Stdlib.List.length`.
+let meantIn(branchId: Uuid, modules: List<String>, name: String): List<String> =
+  let fns = stdlibFns(branchId, modules)
   let names =
     if Stdlib.List.contains(fns, name) then
       [ name ]
     else
       LanguageTools.Suggest.near(name, fns, Search.wordSynonyms(name)) |> Stdlib.List.take(3)
 
-  names |> Stdlib.List.map(fun n -> "Stdlib." + n)
+  names |> Stdlib.List.map(fun n -> Stdlib.String.join([ "Stdlib", ...modules, n ], "."))
+
+
+/// Modules asked about first when a name is in several.
+val commonModules = [ "String", "List", "Dict", "Option", "Result" ]
+
+
+/// The standard library's fn a name that is no variable probably meant: the one at the top by that
+/// name, then those by that name in a module, the one for <param argModule> (its first argument's
+/// type) alone when it has one, then those spelled near it. `print` is `Stdlib.print`, and
+/// `length("abc")` is `Stdlib.String.length`.
+let variableMeant(branchId: Uuid, name: String, argModule: Option<String>): List<String> =
+  if Stdlib.List.contains(stdlibFns(branchId, []), name) then
+    [ "Stdlib." + name ]
+  else
+    let (modules, _, _, _, _, _, _) =
+      Query.allDirectDescendantNames(branchId, [ "Darklang", "Stdlib" ])
+
+    let ordered =
+      Stdlib.List.concat(
+        commonModules |> Stdlib.List.filter(fun m -> Stdlib.List.contains(modules, m)),
+        modules
+        |> Stdlib.List.filter(fun m -> Stdlib.Bool.not(Stdlib.List.contains(commonModules, m))))
+
+    let holders =
+      ordered |> Stdlib.List.filter(fun m -> Stdlib.List.contains(stdlibFns(branchId, [ m ]), name))
+
+    match argModule with
+    | Some(m) when Stdlib.List.contains(holders, m) -> [ $"Stdlib.{m}.{name}" ]
+    | _ ->
+      match holders with
+      | [] -> meantIn(branchId, [], name)
+      | _ ->
+        holders
+        |> Stdlib.List.take(3)
+        |> Stdlib.List.map(fun m -> $"Stdlib.{m}.{name}")
+
+
+/// The standard library module of a value of type <param vt>, for the fns that take one.
+let typeModule(vt: LanguageTools.RuntimeTypes.ValueType): Option<String> =
+  match vt with
+  | Known(KTList(_)) -> Some("List")
+  | Known(KTDict(_, _)) -> Some("Dict")
+  | Known(KTString) -> Some("String")
+  | Known(KTChar) -> Some("Char")
+  | Known(KTBytes) -> Some("Bytes")
+  | Known(KTBool) -> Some("Bool")
+  | Known(KTInt64) -> Some("Int64")
+  | Known(KTFloat64) -> Some("Float64")
+  | Known(KTDateTime) -> Some("DateTime")
+  | Known(KTUuid) -> Some("Uuid")
+  | _ -> None
+
+
+/// The module of <param source>'s first argument to <param name>, when <param source> is one call
+/// of it and that argument is written as a literal: `String` for `length("abc")`.
+let argModule(source: String, name: String): Option<String> =
+  let calls(callee: LanguageTools.WrittenTypes.Expr): Bool =
+    match callee with
+    | EVariable(_, n) -> n == name
+    | EFnName(_, q) -> Stdlib.List.isEmpty(q.modules) && q.fn.name == name
+    | _ -> false
+
+  match LanguageTools.Parser.Parse.initialParse(source) with
+  | Ok(SourceFile(file)) ->
+    match file.exprsToEval with
+    | [EApply(_, callee, _, [first, ...])] when calls(callee) ->
+      match first with
+      | EString(_, _, _, _, _) -> Some("String")
+      | EList(_, _, _, _) -> Some("List")
+      | EDict(_, _, _, _, _) -> Some("Dict")
+      | EInt64(_, _, _) -> Some("Int64")
+      | EFloat64(_, _, _, _) -> Some("Float64")
+      | EBool(_, _) -> Some("Bool")
+      | _ -> None
+    | _ -> None
+  | _ -> None
 
 
 /// Prints every parse diagnostic, so one save shows all there is to fix. Returns true when

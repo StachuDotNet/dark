@@ -459,9 +459,9 @@ let printScriptError(
   | Cancelled -> ()
   | Denied(_) ->
     Stdlib.printErrorLine(
-      ExecutionError.formatForTerminal(state.accountID, state.currentBranchId, e))
+      ExecutionError.formatForTerminal(state.accountID, state.currentBranchId, "", e))
   | _ ->
-    let pretty = ExecutionError.formatForTerminal(state.accountID, state.currentBranchId, e)
+    let pretty = ExecutionError.formatForTerminal(state.accountID, state.currentBranchId, "", e)
     Stdlib.printErrorLine(pretty)
     Stdlib.List.iter(ExecutionError.whereLines(state.currentBranchId, e, entry), fun line ->
       Stdlib.printErrorLine(line))

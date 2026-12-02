@@ -98,7 +98,7 @@ let evaluateUnder(
   traceId: Option<Uuid>)
   : Result<Option<String>, String> =
   evaluateRawIn(state, expr, harmful, grants, traceId)
-  |> Stdlib.Result.mapError(fun err -> failureText(state, err))
+  |> Stdlib.Result.mapError(fun err -> failureText(state, expr, err))
 
 
 /// <fn evaluateRawUnder> where the user is standing, so the printed value spells names the way
@@ -122,8 +122,10 @@ let evaluateRawIn(
 
 
 /// What a failed evaluation says, and where it failed: what `eval` prints after `Error: `.
-let failureText(state: AppState, err: ExecutionError.ExecutionError): String =
-  let message = ExecutionError.formatForTerminal(state.accountID, state.currentBranchId, err)
+let failureText(state: AppState, source: String, err: ExecutionError.ExecutionError): String =
+  let message =
+    ExecutionError.formatForTerminal(state.accountID, state.currentBranchId, source, err)
+
   let lines = ExecutionError.whereLines(state.currentBranchId, err, ExecutionError.Entry.Call)
   Stdlib.String.join(Stdlib.List.prepend(lines, message), "\n")
 
@@ -203,7 +205,7 @@ let executeUnder(
           state
         | Ok(None) -> state
         | Error(err) ->
-          Stdlib.printErrorLine(failureText(state, err))
+          Stdlib.printErrorLine(failureText(state, expr, err))
           let rerun =
             match args with
             | ["-"] -> None
