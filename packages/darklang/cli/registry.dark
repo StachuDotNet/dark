@@ -520,6 +520,11 @@ module Registry =
     // An unknown name has no help to show; `dark frobnicate --help` is refused like `dark frobnicate`.
     let known = Stdlib.List.any(state.allCommandsCache, fun cmd -> cmd.name == handler.name)
     match Extensions.home(state.currentBranchId, handler.name, known) with
+    | _
+      when Stdlib.Cli.OS.isBrowser()
+           && Stdlib.List.contains(Extensions.notInTab, handler.name)
+           && Stdlib.Bool.not(asksForHelp) ->
+      Extensions.refuseInTab(state, handler.name)
     | Runs(e, cmd) -> Extensions.runAdded(state, e, cmd, args)
     | Off(e) when Stdlib.Bool.not(asksForHelp && known) ->
       Extensions.refuseOff(state, handler.name, e)

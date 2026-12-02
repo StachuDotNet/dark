@@ -14,8 +14,8 @@
     #main { flex:1; min-height:0; display:flex; }
     #term { flex:1; min-width:0; min-height:0; padding:6px; }
     #term .xterm { height: 100%; }
-    /* The shell on the right: a second terminal where `dark <cmd>` runs one-shot against the
-       same store the workbench is showing. */
+    /* The shell on the right (`?panel=1`): a second terminal where `dark <cmd>` runs one-shot
+       against the same store, beside a full-screen command on the left. */
     #panel { width: 50%; min-width: 320px; border-left:1px solid var(--border); display:flex;
              flex-direction:column; min-height:0; padding:6px; }
     #panel[hidden] { display:none; }
@@ -29,7 +29,7 @@
   <header>
     <h1>Darklang CLI</h1>
     <a href="index.html">home</a>
-    <button id="toggle" type="button" class="on" title="A shell beside the workbench: dark commands, same store">shell</button>
+    <button id="toggle" type="button" class="on" title="A shell beside the terminal: dark commands, same store">shell</button>
     <span class="status" id="status">loading runtime</span>
   </header>
   <div id="main">
@@ -68,9 +68,7 @@
 
     // The URL contract. `?cmd=docs Stdlib.List.map` runs that command (URL-encoded, split
     // on whitespace, double quotes group). `?fn=Darklang.Stdlib.List.map` is sugar for
-    // `?cmd=view <name>`. No params: the workbench, same as `dark` with no arguments.
-    // The URL contract: `?cmd=<argv>` runs that command, `?fn=<name>` is `view <name>`,
-    // nothing is the workbench, same as `dark` with no arguments.
+    // `?cmd=view <name>`. No params: the REPL, same as `dark` with no arguments.
     function argvFromUrl() {
       const params = new URLSearchParams(location.search);
       const fn = params.get("fn");
@@ -99,8 +97,8 @@
     });
 
     // The shell on the right: a second terminal with a prompt and a line editor. A line
-    // `dark <args>` runs RunCommand (one-shot, output captured) against the same store the
-    // workbench is showing; the workbench keeps running.
+    // `dark <args>` runs RunCommand (one-shot, output captured) against the same store, while
+    // the terminal on the left keeps running.
     const panel = document.getElementById("panel");
     const toggle = document.getElementById("toggle");
     const shell = new Terminal({
@@ -116,7 +114,7 @@
     let line = "", commandRunning = false;
     const history = []; let hi = 0;
     const prompt = () => shell.write(PROMPT);
-    shell.write("\x1b[90mdark commands run here, one at a time, against the store the workbench shows.\r\n"
+    shell.write("\x1b[90mdark commands run here, one at a time, against the same store as the left.\r\n"
       + "Anything that takes the whole screen (workbench, outliner, views, apps) belongs on the left.\x1b[0m\r\n\r\n");
     prompt();
     async function runLine(text) {
@@ -184,7 +182,7 @@
       const notSaving = dark.restored().startsWith("newer");
       term.write([
         "\x1b[90mThis is the real CLI and package store, running in your browser tab.",
-        "  works: eval, packages, branches and commits, and HTTP requests to hosts that allow",
+        "  works: eval, saving code, extensions, and HTTP requests to hosts that allow",
         "         other sites to call them (CORS). Files and env vars live in the tab.",
         "  not here: running programs, `dark serve`, background `Exec.spawn`, push.",
         notSaving
@@ -203,10 +201,9 @@
       drainTimer = setInterval(drain, 25);
       const argv = argvFromUrl();
       const params = new URLSearchParams(location.search);
-      // The shell is redundant beside a prompt: a one-shot command and the classic prompt both
-      // leave you typing on the left, and at half width the banner wraps badly. Off unless asked.
-      const promptFlow = argv.length > 0 || params.getAll("env").includes("DARK_CLASSIC=1");
-      if (params.get("panel") === "0" || (promptFlow && params.get("panel") !== "1")) toggle.click();
+      // The shell is redundant beside the REPL, and at half width the intro wraps badly. Off
+      // unless asked for.
+      if (params.get("panel") !== "1") toggle.click();
       for (const kv of params.getAll("env")) {
         const i = kv.indexOf("="); if (i > 0) await invoke("SetEnv", kv.slice(0, i), kv.slice(i + 1));
       }
@@ -218,11 +215,9 @@
       try {
         let code = await invoke("RunCli", argv);
         // A one-shot command (`?cmd=`, `?fn=`) printed and returned; keep the visitor in the
-        // CLI at the classic inline prompt, which leaves that output in scrollback. The
-        // workbench would take the alternate screen and hide it.
+        // CLI at the REPL, which leaves that output in scrollback.
         if (argv.length > 0 && running) {
           await drain();
-          await invoke("SetEnv", "DARK_CLASSIC", "1");
           term.write("\r\n");
           code = await invoke("RunCli", []);
         }

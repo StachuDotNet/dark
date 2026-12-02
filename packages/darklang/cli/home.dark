@@ -71,7 +71,7 @@ let start(app: AppState): AppState =
 /// The intro with its headings in bold: at a terminal only, so a pipe still gets plain text.
 let styled(text: String): String =
   let headings =
-    [ "Run code", "Keep code", "Learn", "Grow", "This install", "From your extensions" ]
+    [ "Run code", "Keep code", "Learn", "Grow", "This install", "This tab", "From your extensions" ]
 
   Stdlib.String.splitOnNewline(text)
   |> Stdlib.List.map(fun l ->

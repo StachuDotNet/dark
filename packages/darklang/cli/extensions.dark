@@ -410,6 +410,12 @@ let refuseOff(state: AppState, command: String, e: Extension): AppState =
   failed(state)
 
 
+let refuseInTab(state: AppState, command: String): AppState =
+  printErr($"`{command}` is for Dark installed on a machine, not in a browser tab.")
+  printHint("  darklang.com has the one-line installer")
+  failed(state)
+
+
 /// The extension that brings <param command>, when it is on and was not allowed all it asks for.
 let notAllowed(branchId: Uuid, command: String): Option<Extension> =
   if everythingOn() then
@@ -805,6 +811,8 @@ let rows(exts: List<Extension>): List<Row> =
 let tag(e: Extension): String =
   if e.fake != "" then
     "not built"
+  else if Stdlib.Cli.OS.isBrowser() && Stdlib.List.contains(notInTabExts, e.name) then
+    "not in a tab"
   else if Stdlib.List.isEmpty(e.asks) then
     ""
   else if Stdlib.List.isEmpty(ungranted(e)) then
@@ -930,11 +938,16 @@ let listing(exts: List<Extension>): List<String> =
   let on = onNames(exts)
   let lines = rows(exts) |> Stdlib.List.map(fun r -> "  " + rowLine(r, on, 78))
   let effectLines = effects() |> Stdlib.List.map(fun e -> "  " + effectLine(e, 78))
+  let effectBlock =
+    if Stdlib.List.isEmpty(effectLines) then
+      []
+    else
+      [ "", effectsHeading, ...effectLines ]
+
   Stdlib.List.flatten(
     [ header(exts, on) |> Stdlib.List.map(fun((_, l)) -> l)
       lines
-      [ "", effectsHeading ]
-      effectLines
+      effectBlock
       [ ""
         "`dark ext show <name>` says what one adds."
         "`dark ext on <name>` turns it on; `off` turns it off." ] ])
@@ -969,38 +982,43 @@ type Effect =
     rule: LanguageTools.Permissions.Rule }
 
 
-/// The rules of the `local-dev` profile, for the folder `dark` runs in, one row each.
+/// The rules of the `local-dev` profile, for the folder `dark` runs in, one row each. None in a
+/// browser tab, whose policy already allows all that a tab can do.
 let effects(): List<Effect> =
-  let here = Stdlib.Cli.Dir.current() |> Stdlib.Result.withDefault(".")
-  [ Effect
-      { name = "read-here"
-        blurb = "Read files in this folder"
-        rule = LanguageTools.Permissions.Rule.FileRead(LanguageTools.Permissions.Scope.Only(here)) }
+  if Stdlib.Cli.OS.isBrowser() then
+    []
+  else
+    let here = Stdlib.Cli.Dir.current() |> Stdlib.Result.withDefault(".")
+    [ Effect
+        { name = "read-here"
+          blurb = "Read files in this folder"
+          rule =
+            LanguageTools.Permissions.Rule.FileRead(LanguageTools.Permissions.Scope.Only(here)) }
 
-    Effect
-      { name = "write-here"
-        blurb = "Write files in this folder"
-        rule =
-          LanguageTools.Permissions.Rule.FileWrite(LanguageTools.Permissions.Scope.Only(here)) }
+      Effect
+        { name = "write-here"
+          blurb = "Write files in this folder"
+          rule =
+            LanguageTools.Permissions.Rule.FileWrite(LanguageTools.Permissions.Scope.Only(here)) }
 
-    Effect
-      { name = "web"
-        blurb = "Fetch pages over HTTPS, from any host"
-        rule = Permissions.Profiles.httpsGet }
+      Effect
+        { name = "web"
+          blurb = "Fetch pages over HTTPS, from any host"
+          rule = Permissions.Profiles.httpsGet }
 
-    Effect
-      { name = "serve"
-        blurb = "Serve HTTP to this machine only"
-        rule =
-          LanguageTools.Permissions.Rule.HttpServer(
-            LanguageTools.Permissions.Scope.Only("127.0.0.1"),
-            LanguageTools.Permissions.Scope.All) }
+      Effect
+        { name = "serve"
+          blurb = "Serve HTTP to this machine only"
+          rule =
+            LanguageTools.Permissions.Rule.HttpServer(
+              LanguageTools.Permissions.Scope.Only("127.0.0.1"),
+              LanguageTools.Permissions.Scope.All) }
 
-    Effect
-      { name = "store-writes"
-        blurb = "Save and change items in the store"
-        rule =
-          LanguageTools.Permissions.Rule.Effect(LanguageTools.Permissions.Effect.PackageWrite) } ]
+      Effect
+        { name = "store-writes"
+          blurb = "Save and change items in the store"
+          rule =
+            LanguageTools.Permissions.Rule.Effect(LanguageTools.Permissions.Effect.PackageWrite) } ]
 
 
 // a row's root is the working folder, already absolute as a saved rule's is, so it is compared as it
@@ -1346,7 +1364,10 @@ module Tree =
           (Ink.Plain, "  " + line))
 
     let tree =
-      Stdlib.List.flatten([ tree, [ (Ink.Plain, ""), (Ink.Bold, effectsHeading) ], effectRows ])
+      if Stdlib.List.isEmpty(effectRows) then
+        tree
+      else
+        Stdlib.List.flatten([ tree, [ (Ink.Plain, ""), (Ink.Bold, effectsHeading) ], effectRows ])
 
     let rule = (Ink.Dim, Stdlib.String.checkedRepeat("─", width) |> Stdlib.Result.withDefault(""))
     let detail =
@@ -1689,14 +1710,31 @@ val kernel =
     "backups" ]
 
 
+/// Kernel commands for an install on a machine, which a browser tab has none of.
+val notInTab = [ "install", "update", "uninstall", "install-status", "backups" ]
+
+
+/// Extensions whose commands start programs or listen on a port, which a tab cannot.
+val notInTabExts = [ "compiler", "http-server" ]
+
+
+let thisInstall(): List<String> =
+  if Stdlib.Cli.OS.isBrowser() then
+    [ "This tab", "  dark permissions    dark version" ]
+  else
+    [ "This install"
+      "  dark config    dark permissions    dark backups    dark update    dark version" ]
+
+
 let helpText(state: AppState): String =
   let exts = all(state.currentBranchId)
   let on = onNames(exts)
   let onExts = exts |> Stdlib.List.filter(fun e -> Stdlib.List.contains(on, e.name))
   let onCount = Stdlib.List.length(onExts)
   let total = Stdlib.List.length(exts)
+  let where = if Stdlib.Cli.OS.isBrowser() then "in this tab" else "on this machine"
   let intro =
-    [ "Darklang: a small language that keeps your code in one store, on this machine."
+    [ $"Darklang: a small language that keeps your code in one store, {where}."
       "Write a script, or save functions and run them by name. Everything else is an"
       "extension you turn on when you want it."
       ""
@@ -1714,8 +1752,7 @@ let helpText(state: AppState): String =
       "  peek: dark docs signatures Stdlib.String    dark view Stdlib.List.map"
       "Grow"
       $"  dark ext                             what you can turn on ({onCount} of {total} on)"
-      "This install"
-      "  dark config    dark permissions    dark backups    dark update    dark version" ]
+      ...thisInstall() ]
 
   let added =
     onExts
