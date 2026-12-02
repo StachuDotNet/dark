@@ -425,6 +425,95 @@ test aFieldOrModuleLessCallIsOneKeyToFix = Instance.withKernelOnly(fun i ->
       Instance.says(shown, "\n6\n", "enter ran that too") ]))
 
 
+/// Another language's name for a Stdlib fn, read as a field, names the fn. Enter runs one that
+/// takes only the value, puts one that takes more on the line to finish, and runs a method call
+/// as a call with the value first.
+val methodNameKeys =
+  [ "Some(7).value"
+    "\\r"
+    "\\r"
+    "0)"
+    "\\r"
+    "[ 1, 2 ].push"
+    "\\r"
+    "\\r"
+    "3)"
+    "\\r"
+    "\"abc\".len"
+    "\\r"
+    "\\r"
+    "\"abc\".includes(\"b\")"
+    "\\r"
+    "\\r"
+    "\\033" ]
+
+
+test anotherLanguagesNameIsOneKeyToFix = Instance.withKernelOnly(fun i ->
+  let shown = Cli.Tests.Extensions.pressed(i, [], methodNameKeys)
+  Stdlib.Test.all(
+    [ Instance.says(
+        shown,
+        "An Option<Int64> has no fields",
+        "the type said short")
+
+      Instance.says(
+        shown,
+        "Did you mean `Stdlib.Option.withDefault`?",
+        "the Option fn")
+
+      Instance.says(shown, "\n7\n", "enter put it on the line to finish")
+
+      Instance.says(shown, "Did you mean `Stdlib.List.append`?", "the List fn")
+
+      Instance.says(shown, "[1, 2, 3]", "finished and ran")
+
+      Instance.says(
+        shown,
+        "Did you mean `Stdlib.String.length`?",
+        "the String fn")
+
+      Instance.says(shown, "\n3\n", "enter ran it")
+
+      Instance.says(
+        shown,
+        "Stdlib.String.contains(\"abc\", \"b\")",
+        "a method call's arguments follow the value")
+
+      Instance.says(shown, "\ntrue\n", "and enter ran that") ]))
+
+
+/// A fn or a type written as in a file says it needs an owner, and enter saves it under `Me`.
+/// Then enter puts a call of the fn on the line to finish.
+val declarationKeys =
+  [ "let add(a: Int64, b: Int64): Int64 = a + b"
+    "\\r"
+    "\\r"
+    "\\r"
+    "1, 2)"
+    "\\r"
+    "type Point = { x: Int64, y: Int64 }"
+    "\\r"
+    "\\r"
+    "\\033" ]
+
+
+test aDeclarationAsInAFileIsOneKeyToSave = Instance.withKernelOnly(fun i ->
+  let shown = Cli.Tests.Extensions.pressed(i, [], declarationKeys)
+  Stdlib.Test.all(
+    [ Instance.says(
+        shown,
+        "`add` needs an owner to be saved, like `Me.add`.",
+        "why")
+
+      Instance.says(shown, "Created function Me.add", "enter saved it")
+
+      Instance.says(shown, "Me.add(1, 2)", "enter put the call on the line")
+
+      Instance.says(shown, "\n3\n", "and it ran")
+
+      Instance.says(shown, "Created type Me.Point", "a type too") ]))
+
+
 /// A line that reads a file is refused in one line, enter allows that file alone, and enter runs
 /// the line again. Its folder is offered only after that.
 val readKeys =

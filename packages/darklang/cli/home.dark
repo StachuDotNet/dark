@@ -183,7 +183,12 @@ let run(app: AppState, line: String): AppState =
             None with
     | Some((name, rhs)) -> bind(app, line, name, rhs)
     | None ->
-      if Stdlib.List.contains([ "quit", "exit" ], cmd) then
+      let declaration = declarationCommand(line)
+      if Stdlib.Option.isSome(declaration) then
+        let (message, fixed) = Stdlib.Option.withDefault(declaration, ("", ""))
+        printErr(message)
+        next(app, line, "eval", true, "", fixed)
+      else if Stdlib.List.contains([ "quit", "exit" ], cmd) then
         { app with isExiting = true }
       else if isCommand(app, cmd) && Stdlib.Bool.not(letIn) then
         let after = Registry.executeCommand(cmd, app, args)
@@ -338,14 +343,34 @@ let afterFailure(
       let fixed = Packages.Errors.withName(line, name, meant)
       if fixed == line then "" else fixed
     | _ -> ""
-  // `xs.length` at the end of the line is `Stdlib.List.length(xs)`
+  // `xs.length` at the end of the line is `Stdlib.List.length(xs)`, `o.value` is
+  // `Stdlib.Option.withDefault(o, ` to finish, and `xs.push(4)` is `Stdlib.List.append(xs, 4)`
   | Runtime(Record(FieldAccessNotRecord(vt, field)), _, _) ->
     match Packages.Errors.typeModule(app.currentBranchId, vt) with
     | Some(modules) ->
       match Packages.Errors.meantIn(app.currentBranchId, modules, field) with
       | [meant] when Stdlib.String.endsWith(line, "." + field) ->
         let receiver = Stdlib.String.dropLast(line, Stdlib.String.length(field) + 1)
-        $"{meant}({receiver})"
+        if Packages.Errors.paramCount(app.currentBranchId, meant) == 1 then
+          $"{meant}({receiver})"
+        else
+          $"{meant}({receiver}, "
+      | [meant] ->
+        match Stdlib.String.splitLast(line, "." + field + "(") with
+        | Some((receiver, rest)) when Stdlib.String.endsWith(rest, ")") ->
+          let args = Stdlib.String.dropLast(rest, 1)
+          let fixed =
+            if Stdlib.String.trim(args) == "" then
+              $"{meant}({receiver})"
+            else
+              $"{meant}({receiver}, {args})"
+
+          // the `)` may close something else, so offer only what checks
+          if Packages.Errors.typeChecks(app.currentBranchId, withNames(app.home, fixed)) then
+            fixed
+          else
+            ""
+        | _ -> ""
       | _ -> ""
     | None -> ""
   | Runtime(_, _, _) ->
@@ -424,9 +449,14 @@ let next(
     else if offerWider then
       (h.wider, "")
     else
+      // a fn of your own is called next, unless the next step already calls it
+      let saved = afterSave(app, line, cmd, failed)
       match Stdlib.List.head(steps) with
-      | Some(s) -> (s, h.refused)
-      | None -> (afterSave(app, line, cmd, failed), h.refused)
+      | Some(s)
+        when Stdlib.Bool.not(Stdlib.String.endsWith(saved, "("))
+             || Stdlib.String.startsWith(s, saved) ->
+        (s, h.refused)
+      | _ -> (saved, h.refused)
 
   { app with
       exitCode = 0
@@ -437,6 +467,43 @@ let next(
             wider = if offerWider || failed && fix == "" then "" else h.wider
             steps = steps
             screen = screen } }
+
+
+/// A declaration written as in a file, as the command that saves it, and why: `let add(a: Int64):
+/// Int64 = a + 1` is `fn Me.add '(a: Int64): Int64 = a + 1'`, and `type Point = { x: Int64 }` is
+/// `type Me.Point '{ x: Int64 }'`. None for a line with a `'`, which the quotes would break.
+let declarationCommand(line: String): Option<(String * String)> =
+  let isName(s: String): Bool =
+    s != ""
+    && (Stdlib.String.toList(s)
+        |> Stdlib.List.all(fun c ->
+          Stdlib.Char.isAlphanumeric(c)
+          || Stdlib.String.fromChar(c) == "_"
+          || Stdlib.String.fromChar(c) == "."))
+
+  let owned(name: String): Bool = Stdlib.String.contains(name, ".")
+  let saying(cmd: String, name: String, rest: String): (String * String) =
+    if owned(name) then
+      ($"`{cmd}` takes the name, then the rest in quotes.", $"{cmd} {name} '{rest}'")
+    else
+      ($"`{name}` needs an owner to be saved, like `Me.{name}`.", $"{cmd} Me.{name} '{rest}'")
+
+  let trimmed = Stdlib.String.trim(line)
+  if Stdlib.String.contains(trimmed, "'") then
+    None
+  else
+    match Stdlib.String.splitFirst(trimmed, " ") with
+    | Some((keyword, rest)) ->
+      let fnShaped = keyword == "let" || keyword == "fn"
+      let valueShaped = keyword == "type" || keyword == "val"
+      match Stdlib.String.splitFirst(rest, "("), Stdlib.String.splitFirst(rest, "=") with
+      | Some((name, signature)), _ when fnShaped && isName(Stdlib.String.trim(name)) ->
+        Some(saying("fn", Stdlib.String.trim(name), "(" + signature))
+      | _, Some((name, definition))
+        when valueShaped && isName(Stdlib.String.trim(name)) && Stdlib.Bool.not(owned(name)) ->
+        Some(saying(keyword, Stdlib.String.trim(name), Stdlib.String.trim(definition)))
+      | _ -> None
+    | None -> None
 
 
 let unblocks(line: String): Bool =

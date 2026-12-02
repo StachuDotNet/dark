@@ -343,17 +343,96 @@ let stdlibFns(branchId: Uuid, modules: List<String>): List<String> =
   fns
 
 
-/// The fns of module <param modules> that <param name> probably meant: the one by that name, or
-/// those spelled near it or that are its word for it. `size` in `List` is `Stdlib.List.length`.
+/// What other languages call a fn of a standard library module: each (module, the names
+/// lowercased, the fn). `.value` on an Option is `withDefault`, `.push` on a List is `append`.
+let methodNames(): List<(String * List<String> * String)> =
+  [ (
+      "Option",
+      [ "value", "get", "unwrap", "unwrapor", "getorelse", "getordefault", "valueor", "expect" ],
+      "withDefault")
+
+    ("Option", [ "isdefined", "ispresent", "hasvalue", "isjust" ], "isSome")
+    ("Option", [ "isempty", "isnothing", "isabsent" ], "isNone")
+    ("Option", [ "flatmap", "bind", "then" ], "andThen")
+    (
+      "Result",
+      [ "value", "get", "unwrap", "unwrapor", "getorelse", "getordefault", "valueor", "expect" ],
+      "withDefault")
+
+    ("Result", [ "iserr", "isfailure" ], "isError")
+    ("Result", [ "issuccess" ], "isOk")
+    ("Result", [ "flatmap", "bind", "then" ], "andThen")
+    ("Result", [ "maperr" ], "mapError")
+    ("List", [ "len", "count", "size" ], "length")
+    ("List", [ "push", "add", "pushback", "addlast" ], "append")
+    ("List", [ "unshift", "cons", "pushfront", "addfirst" ], "prepend")
+    ("List", [ "includes", "has", "elem", "member", "mem" ], "contains")
+    ("List", [ "first", "front" ], "head")
+    ("List", [ "find" ], "findFirst")
+    ("List", [ "foreach", "each" ], "iter")
+    ("List", [ "distinct", "uniq", "dedup" ], "unique")
+    ("List", [ "sorted" ], "sort")
+    ("List", [ "reversed" ], "reverse")
+    ("String", [ "len", "count", "size" ], "length")
+    ("String", [ "includes", "has" ], "contains")
+    ("String", [ "upper", "toupper" ], "toUppercase")
+    ("String", [ "lower", "tolower" ], "toLowercase")
+    ("String", [ "strip" ], "trim")
+    ("String", [ "lstrip", "trimleft" ], "trimStart")
+    ("String", [ "rstrip", "trimright" ], "trimEnd")
+    ("String", [ "replace" ], "replaceAll")
+    ("String", [ "substring", "substr" ], "slice")
+    ("String", [ "chars", "tochararray" ], "toList")
+    ("String", [ "lines" ], "splitOnNewline")
+    ("String", [ "concat", "push", "pushstr" ], "append")
+    ("Dict", [ "len", "length", "count" ], "size")
+    ("Dict", [ "has", "haskey", "contains", "includes", "member", "mem" ], "containsKey")
+    ("Dict", [ "put", "add" ], "set")
+    ("Dict", [ "delete", "del", "pop" ], "remove")
+    ("Dict", [ "items", "entries" ], "toList")
+    ("Dict", [ "find", "lookup", "at" ], "get") ]
+
+
+/// The fns of module <param modules> that <param name> probably meant: the one by that name, the
+/// one <fn methodNames> lists for it, or those spelled near it or that are its word for it.
+/// `size` in `List` is `Stdlib.List.length`.
 let meantIn(branchId: Uuid, modules: List<String>, name: String): List<String> =
   let fns = stdlibFns(branchId, modules)
+  let lowered = Stdlib.String.toLowercase(name)
+  let listed =
+    methodNames()
+    |> Stdlib.List.filterMap(fun((m, names, fn)) ->
+      if [ m ] == modules && Stdlib.List.contains(names, lowered) then
+        Some(fn)
+      else
+        None)
+
   let names =
     if Stdlib.List.contains(fns, name) then
       [ name ]
     else
-      LanguageTools.Suggest.near(name, fns, Search.wordSynonyms(name)) |> Stdlib.List.take(3)
+      match listed with
+      | [] ->
+        LanguageTools.Suggest.near(name, fns, Search.wordSynonyms(name)) |> Stdlib.List.take(3)
+      | listed -> listed
 
   names |> Stdlib.List.map(fun n -> Stdlib.String.join([ "Stdlib", ...modules, n ], "."))
+
+
+/// How many parameters the standard library fn written <param written> takes, as
+/// `Stdlib.Option.withDefault`; 1 when it is not there.
+let paramCount(branchId: Uuid, written: String): Int64 =
+  match Stdlib.String.split(written, ".") with
+  | ["Stdlib", ...rest] ->
+    match splitLast(rest) with
+    | Some((modules, name)) ->
+      let (_, location) = stdlibCandidate([ "Stdlib" ], modules, name)
+      LanguageTools.PackageManager.Function.find(branchId, location)
+      |> Stdlib.Option.andThen(LanguageTools.PackageManager.Function.get)
+      |> Stdlib.Option.map(fun fn -> Stdlib.List.length(fn.parameters))
+      |> Stdlib.Option.withDefault(1)
+    | None -> 1
+  | _ -> 1
 
 
 /// Modules asked about first when a name is in several.

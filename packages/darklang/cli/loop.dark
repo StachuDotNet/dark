@@ -87,7 +87,8 @@ let handleKeyInput(
       | Enter
         when state.home.on
              && Stdlib.String.isEmpty(state.prompt.text)
-             && Stdlib.String.endsWith(state.home.suggestion, "(") ->
+             && (Stdlib.String.endsWith(state.home.suggestion, "(")
+                 || Stdlib.String.endsWith(state.home.suggestion, ", ")) ->
         { state with prompt = Prompt.Editing.setText(state.prompt, state.home.suggestion) }
       | Enter
         when state.home.on
