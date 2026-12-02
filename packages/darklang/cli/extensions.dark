@@ -425,7 +425,7 @@ let notAllowed(branchId: Uuid, command: String): Option<Extension> =
 
 let sayNotAllowed(e: Extension): Unit =
   printHint(
-    $"  {e.name} asks for {Stdlib.String.join(ungranted(e), "; ")}, which was not allowed. At a terminal: dark ext on {e.name}")
+    $"\n{e.name} asks for {Stdlib.String.join(ungranted(e), "; ")}. At a terminal, this allows it:\n  dark ext on {e.name}")
 
 
 /// What `dark <command> --help` adds for a command whose extension is off.
@@ -561,29 +561,46 @@ let turnOff(exts: List<Extension>, name: String): Result<List<String>, String> =
     Ok(lines)
 
 
-/// Ask the person to allow what <param e> asks for and was not given. Only a person at a terminal
-/// can say yes, so an agent turning an extension on never widens what it may do.
-let allowAsked(e: Extension): Unit =
-  let missing = ungranted(e)
-  if Stdlib.List.isEmpty(missing) then
-    ()
-  else if Stdlib.Cli.UI.Prompt.canAsk() then
-    Stdlib.printLine($"  {e.name} asks for:")
-    missing |> Stdlib.List.iter(fun r -> Stdlib.printLine("    " + r))
-    if Prompt.confirmExplicit(Confirm.Ask, "  Allow it? [y/N]: ") then
-      grant(e, missing)
-      Stdlib.printLine("  allowed, for its own commands only")
+/// Ask the person once to allow what <param asking> ask for and were not given. Only a person at a
+/// terminal can say yes, so an agent turning extensions on never widens what it may do. <param shown>
+/// is whether the lines just printed said what each asks for; <param name> is what was turned on.
+let allowAsked(asking: List<Extension>, name: String, shown: Bool): Unit =
+  let missing =
+    asking
+    |> Stdlib.List.map(fun e -> (e, ungranted(e)))
+    |> Stdlib.List.filter(fun((_, rules)) -> Stdlib.Bool.not(Stdlib.List.isEmpty(rules)))
+
+  let what =
+    missing
+    |> Stdlib.List.map(fun((e, rules)) -> $"{Stdlib.String.join(rules, "; ")} for {e.name}")
+    |> Stdlib.String.join(", ")
+
+  match missing with
+  | [] -> ()
+  | _ ->
+    if Stdlib.Cli.UI.Prompt.canAsk() then
+      // what each asks for was just said, by the lines that turned it on
+      let question =
+        match shown, missing with
+        | true, [_] -> "  Allow it? [y/N]: "
+        | true, _ -> "  Allow them? [y/N]: "
+        | false, _ -> $"  Allow {what}? [y/N]: "
+
+      if Prompt.confirmExplicit(Confirm.Ask, question) then
+        missing |> Stdlib.List.iter(fun((e, rules)) -> grant(e, rules))
+        match missing with
+        | [_] -> Stdlib.printLine("  allowed, for its own commands only")
+        | _ -> Stdlib.printLine("  allowed, each for its own commands only")
+      else
+        Stdlib.printLine($"  not allowed. `dark ext on {name}` asks again.")
     else
-      Stdlib.printLine($"  not allowed. `dark ext on {e.name}` asks again.")
-  else
-    Stdlib.printLine(
-      $"  {e.name} asks for {Stdlib.String.join(missing, "; ")}: not allowed, since only a person at a terminal can allow it.")
+      Text.wrap(80, "  ", $"not allowed: {what}, since only a person at a terminal can allow it.")
+      |> Stdlib.List.iter(fun l -> Stdlib.printLine(l))
 
-    Stdlib.printLine($"  At a terminal: dark ext on {e.name}")
+      Stdlib.printLine($"  At a terminal: dark ext on {name}")
 
 
-/// `dark ext on <name>`: what went on and what it adds, then the question about what
-/// each one asks for.
+/// `dark ext on <name>`: what went on and what it adds, then one question about what they ask for.
 let enable(exts: List<Extension>, name: String): Result<Unit, String> =
   match turnOn(exts, name) with
   | Error(e) -> Error(e)
@@ -593,12 +610,14 @@ let enable(exts: List<Extension>, name: String): Result<Unit, String> =
     else
       Stdlib.printLines(onLines(turned))
 
-    let asking =
-      match find(exts, name) with
-      | Some(e) when Stdlib.List.isEmpty(turned) -> [ e ]
-      | _ -> turned
+    // it and everything it needs, the ones that were already on too
+    let asking = withNeeds(exts, name, []) |> Stdlib.List.filterMap(fun n -> find(exts, n))
+    let shown =
+      asking
+      |> Stdlib.List.all(fun a ->
+        Stdlib.List.isEmpty(ungranted(a)) || Stdlib.List.any(turned, fun t -> t.name == a.name))
 
-    asking |> Stdlib.List.iter(fun e -> allowAsked(e))
+    allowAsked(asking, name, shown)
     Ok()
 
 

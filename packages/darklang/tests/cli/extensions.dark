@@ -170,6 +170,11 @@ test oursRunUnderWhatTheyWereAllowed = Instance.withKernelOnly(fun i ->
   Stdlib.Test.all(
     [ Instance.exitedWith(refused, 1, "refused before the yes")
       Instance.says(before, "dark ext on branches", "says how to allow it")
+      Instance.doesNotSay(
+        before,
+        "permissions allow",
+        "and not by a rule for everything")
+
       Instance.exitedWith(code, 0, $"runs after the yes: {after}")
       Instance.says(
         approved,
@@ -177,6 +182,24 @@ test oursRunUnderWhatTheyWereAllowed = Instance.withKernelOnly(fun i ->
         "the yes approves its handlers")
 
       Instance.doesNotSay(forgotten, "Branches.commands", "off forgets it") ]))
+
+
+/// A set turns several on, and what they ask for is one question, answered on its line.
+test aSetAsksOnce = Instance.withKernelOnly(fun i ->
+  let (code, shown) = pressedRan(i, [ "ext", "on", "recommended" ], [ "y\\r" ])
+  let approved = Instance.said(i, [ "permissions", "approved" ])
+  Stdlib.Test.all(
+    [ Instance.exitedWith(code, 0, shown)
+      Instance.says(shown, "Allow them? [y/N]: y", "one question")
+
+      Instance.says(
+        shown,
+        "allowed, each for its own commands only",
+        "one yes for all")
+
+      Instance.says(approved, "History.commands", "history is allowed")
+
+      Instance.says(approved, "Testing.commands", "and tests") ]))
 
 
 test aYesAllowsItsOwnCommandAndDisableTakesItBack = withAsker(fun i ->

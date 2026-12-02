@@ -122,10 +122,7 @@ $ dark ext on history
   history on
     adds status, commit, commits, show, discard, undo, ops, constraints, ack
     asks for package-write
-  history asks for:
-    package-write
-  Allow it? [y/N]:
-y
+  Allow it? [y/N]: y
   allowed, for its own commands only
 [exit 0]
 $ dark commit -y
@@ -137,10 +134,7 @@ $ dark ext on branches
   branches on
     adds branch, branches, switch, merge, rebase, diff, log, resolve, conflicts
     asks for package-write
-  branches asks for:
-    package-write
-  Allow it? [y/N]:
-y
+  Allow it? [y/N]: y
   allowed, for its own commands only
 [exit 0]
 $ dark ext explain branches
@@ -166,10 +160,7 @@ $ dark ext on recommended
   workbench on
     adds workbench, clear, quit
   recommended on
-  tests asks for:
-    native
-  Allow it? [y/N]:
-y
+  Allow it? [y/N]: y
   allowed, for its own commands only
 [exit 0]
 $ dark ext
