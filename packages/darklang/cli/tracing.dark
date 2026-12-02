@@ -281,11 +281,20 @@ let slowNotice(traceId: Uuid): Option<String> =
 
 /// Under a failed `eval` or `run`: the command that shows the trace it left. With recording
 /// off there is no trace, so it tells a person at a terminal how to get one, at most once a day:
-/// <param rerun> again with `--trace`, or every run.
-let printFailedTrace(traceId: Uuid, rerun: Option<String>): Unit =
+/// <param rerun> again with `--trace`, or every run. A refusal or a parse error says nothing.
+let printFailedTrace(
+  err: ExecutionError.ExecutionError,
+  traceId: Uuid,
+  rerun: Option<String>)
+  : Unit =
   let id = Stdlib.display(traceId)
-  match Tracing.Store.get(id) with
-  | None ->
+  match err, Tracing.Store.get(id) with
+  | Denied(_), _ -> ()
+  | Parse(_), _ -> ()
+  | TypeCheck(_, _), _ -> ()
+  | Runtime(CLI(_), _, _), _ -> ()
+  | Cancelled, _ -> ()
+  | _, None ->
     let today = Stdlib.DateTime.toStringISO8601BasicDate(Stdlib.DateTime.now())
     if
       Stdlib.Bool.not(Tracing.Store.enabled())
@@ -299,7 +308,7 @@ let printFailedTrace(traceId: Uuid, rerun: Option<String>): Unit =
         let command = Stdlib.Option.withDefault(rerun, "<command>")
         printHint($"rerun with a trace: dark --trace {command}")
         printHint("or record every run: dark traces record on")
-  | Some(_) -> printHint($"dark traces show {Text.shortIdText(id)}")
+  | _, Some(_) -> printHint($"dark traces show {Text.shortIdText(id)}")
 
 
 /// <param args> as a shell would need them typed: a word with nothing special in it as it is.

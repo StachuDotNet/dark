@@ -515,15 +515,15 @@ let runScriptMeasured(
 
   let newState = handleResult(state, result, entry)
   match result with
-  | Error(Cancelled) | Ok(_) -> ()
-  | Error(_) ->
+  | Ok(_) -> ()
+  | Error(err) ->
     let rerun =
       if scriptPath == "-" then
         None
       else
         Some("run " + Tracing.shellWords(Stdlib.List.prepend(args, scriptPath)))
 
-    Tracing.printFailedTrace(traceId, rerun)
+    Tracing.printFailedTrace(err, traceId, rerun)
 
   noteMisplacedAllow(newState, scriptPath, args)
   match measurement with

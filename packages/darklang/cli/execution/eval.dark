@@ -97,18 +97,28 @@ let evaluateUnder(
   grants: LanguageTools.Permissions.Policy,
   traceId: Option<Uuid>)
   : Result<Option<String>, String> =
-  // Where the user is standing, so the printed value spells names the way they would.
+  evaluateRawIn(state, expr, harmful, grants, traceId)
+  |> Stdlib.Result.mapError(fun err -> failureText(state, err))
+
+
+/// <fn evaluateRawUnder> where the user is standing, so the printed value spells names the way
+/// they would.
+let evaluateRawIn(
+  state: AppState,
+  expr: String,
+  harmful: Harmful,
+  grants: LanguageTools.Permissions.Policy,
+  traceId: Option<Uuid>)
+  : Result<Option<String>, ExecutionError.ExecutionError> =
   let currentModule = Packages.Traversal.getCurrentModulePath(state.packageData.currentLocation)
-  match evaluateRawUnder(
-          state.accountID,
-          state.currentBranchId,
-          expr,
-          currentModule,
-          harmful,
-          grants,
-          traceId) with
-  | Ok(result) -> Ok(result)
-  | Error(err) -> Error(failureText(state, err))
+  evaluateRawUnder(
+    state.accountID,
+    state.currentBranchId,
+    expr,
+    currentModule,
+    harmful,
+    grants,
+    traceId)
 
 
 /// What a failed evaluation says, and where it failed: what `eval` prints after `Error: `.
@@ -180,11 +190,11 @@ let executeUnder(
           let harness = LanguageTools.Perf.floor()
           let (raw, result) =
             LanguageTools.Perf.measure(fun () ->
-              evaluateUnder(state, expr, harmful, grants, Some(traceId)))
+              evaluateRawIn(state, expr, harmful, grants, Some(traceId)))
 
           (Some(LanguageTools.Perf.minus(raw, harness)), result)
         else
-          (None, evaluateUnder(state, expr, harmful, grants, Some(traceId)))
+          (None, evaluateRawIn(state, expr, harmful, grants, Some(traceId)))
 
       let newState =
         match outcome with
@@ -192,14 +202,14 @@ let executeUnder(
           Stdlib.printLine(s)
           state
         | Ok(None) -> state
-        | Error(message) ->
-          Stdlib.printErrorLine(message)
+        | Error(err) ->
+          Stdlib.printErrorLine(failureText(state, err))
           let rerun =
             match args with
             | ["-"] -> None
             | _ -> Some("eval " + Tracing.shellWords(args))
 
-          Tracing.printFailedTrace(traceId, rerun)
+          Tracing.printFailedTrace(err, traceId, rerun)
           { state with exitCode = 1 }
 
       match stats with

@@ -1059,6 +1059,19 @@ test failedRunsNameNoTraceWhenNotRecording = Instance.withInstance(fun i ->
       Instance.doesNotSay(runErr, "dark traces show", "run names no trace") ]))
 
 
+/// A refusal says what was not allowed and how to allow it; its trace would add nothing.
+test aRefusalNamesNoTrace = Cli.Tests.Traces.withTraces(fun i ->
+  let read = "Stdlib.Cli.FileSystem.readFileAsString(\"/etc/hostname\")"
+  let (_, _, evalErr) = Instance.streams(i, [ "eval", read ])
+  let path = script(i, "read.dark", read)
+  let (_, _, runErr) = Instance.streams(i, [ "run", path ])
+  Stdlib.Test.all(
+    [ Instance.says(evalErr, "is not allowed", "eval was refused")
+      Instance.doesNotSay(evalErr, "dark traces show", "eval names no trace")
+      Instance.says(runErr, "is not allowed", "run was refused")
+      Instance.doesNotSay(runErr, "dark traces show", "run names no trace") ]))
+
+
 /// A bare number takes its type from where it is used: in an eval as in a save.
 test bareNumbersTakeTheirSlotsType = Instance.withInstance(fun i ->
   let (code, out) = Instance.ran(i, [ "eval", "Stdlib.UInt8.toFloat64(300)" ])
