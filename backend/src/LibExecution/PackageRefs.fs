@@ -598,6 +598,10 @@ module Type =
       let private p addl = p ("AtRestTypeChecker" :: addl)
       let checkFailure = p [] "CheckFailure"
 
+    module Live =
+      let private p addl = p ("Live" :: addl)
+      let failure = p [] "Failure"
+
     module PackageManager =
       let unresolvedTraitCall = p [ "PackageManager" ] "UnresolvedTraitCall"
 

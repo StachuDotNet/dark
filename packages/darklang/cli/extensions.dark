@@ -703,7 +703,8 @@ let paneInput(e: Extension, on: List<String>): PaneInput =
 let runPane(branchId: Uuid, e: Extension, input: PaneInput): Result<Pane, String> =
   match fnNamed(branchId, e.pane) with
   | Error(msg) -> Error(msg)
-  | Ok(f) -> LanguageTools.Live.apply(f, input)
+  | Ok(f) ->
+    LanguageTools.Live.apply(f, input) |> Stdlib.Result.mapError(LanguageTools.Live.failureText)
 
 
 let paneOf(branchId: Uuid, e: Extension, on: List<String>): Option<Pane> =

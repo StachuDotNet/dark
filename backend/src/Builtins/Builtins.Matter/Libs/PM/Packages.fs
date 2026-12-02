@@ -404,6 +404,13 @@ let private toDList (xs : List<string>) : Dval =
   xs |> List.map DString |> Dval.list KTString
 
 
+/// `LanguageTools.Live.Failure`: how a call `applicableTryApply` made failed.
+let private liveFailureName () =
+  FQTypeName.fqPackage (PackageRefs.Type.LanguageTools.Live.failure ())
+
+let private liveFailureType () = TCustomType(NR.ok (liveFailureName ()), [])
+
+
 let fns (pm : PT.PackageManager) : List<BuiltInFn> =
   [ // location -> hash, hash -> every location, and hash -> item, for any item kind
     findFn ()
@@ -653,10 +660,10 @@ let fns (pm : PT.PackageManager) : List<BuiltInFn> =
             "what to call"
             [ "arg" ]
           Param.make "arg" (TVariable "a") "" ]
-      returnType = TypeReference.result (TVariable "b") TString
+      returnType = TypeReference.result (TVariable "b") (liveFailureType ())
       description =
-        "Calls <param fn> with <param arg>; `Error` with the failure's message instead of "
-        + "raising, whatever the failure was."
+        "Calls <param fn> with <param arg>; `Error` saying how it failed instead of raising, "
+        + "whatever the failure was: what the policy denied, or the failure's message."
       fn =
         (function
         | exeState, vm, _, [| DApplicable applicable; arg |] ->
@@ -672,22 +679,32 @@ let fns (pm : PT.PackageManager) : List<BuiltInFn> =
                   access =
                     LibExecution.Permissions.Access.enter name policy asRoot.access }
             | None -> asRoot
+          // its own list, so a denial here is this call's and is handed back, not the caller's
+          let asRoot = { asRoot with deniedRequests = ResizeArray() }
+          let failureName = liveFailureName ()
+          let typeArgs =
+            [ ValueType.Unknown; ValueType.Known(KTCustomType(failureName, [])) ]
           let ok (dv : Dval) =
+            DEnum(Dval.resultType (), Dval.resultType (), typeArgs, "Ok", [ dv ])
+          let err (caseName : string) (fields : List<Dval>) =
             DEnum(
               Dval.resultType (),
               Dval.resultType (),
-              [ ValueType.Unknown; ValueType.Known KTString ],
-              "Ok",
-              [ dv ]
-            )
-          let err (message : string) =
-            DEnum(
-              Dval.resultType (),
-              Dval.resultType (),
-              [ ValueType.Unknown; ValueType.Known KTString ],
+              typeArgs,
               "Error",
-              [ DString message ]
+              [ DEnum(failureName, failureName, [], caseName, fields) ]
             )
+          let failed (message : string) =
+            let denials =
+              lock asRoot.deniedRequests (fun () -> List.ofSeq asRoot.deniedRequests)
+            match List.tryLast denials with
+            | Some denial ->
+              let rule =
+                match denial.suggestion with
+                | Some rule -> Dval.optionSome KTString (DString rule)
+                | None -> Dval.optionNone KTString
+              err "Denied" [ DString denial.resource; rule ]
+            | None -> err "Failed" [ DString message ]
           // Two kinds of failure, and both have to come back as a value. A runtime error is
           // the expected one. An F#-side raise -- `Exception.raiseInternal` from a builtin,
           // say, reporting a store that cannot answer -- is not, and it used to unwind
@@ -704,8 +721,8 @@ let fns (pm : PT.PackageManager) : List<BuiltInFn> =
               Execution.runtimeErrorMessage
                 asRoot
                 (RuntimeError.UncaughtException(Execution.outOfStackMessage, []))
-              |> Pending.map err
-            | Error(Execution.Failed message) -> err message)
+              |> Pending.map failed
+            | Error(Execution.Failed message) -> failed message)
         | _ -> incorrectArgs ())
       previewable = Pure
       callEffects = Set.empty

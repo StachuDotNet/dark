@@ -512,14 +512,17 @@ module Registry =
     | _ ->
       match Extensions.notAllowed(state.currentBranchId, handler.name) with
       | Some(e) ->
-        // a failure is most likely what it was not allowed, so it gets said how to allow that
+        // what it was not allowed is allowed by `ext on`, not by a rule
         match LanguageTools.Live.apply(
                 (fun () -> executeKnown(name, handler, known, asksForHelp, args, state)),
                 ()) with
         | Ok(after) -> after
-        | Error(message) ->
-          printErr(message)
+        | Error(Denied(resource, _)) ->
+          printErr($"permission denied:\n  {resource} is not allowed.")
           Extensions.sayNotAllowed(e)
+          failed(state)
+        | Error(Failed(message)) ->
+          printErr(message)
           failed(state)
       | None -> executeKnown(name, handler, known, asksForHelp, args, state)
 
