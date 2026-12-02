@@ -441,10 +441,12 @@ val commonModules = [ "String", "List", "Dict", "Option", "Result" ]
 
 /// The standard library's fn a name that is no variable probably meant: the one at the top by that
 /// name, then those by that name in a module, the ones <param source> type-checks with first and
-/// alone when some do, then those spelled near it. `print` is `Stdlib.print`, and
-/// `length("abc")` and `"abc" |> length` are `Stdlib.String.length`.
+/// alone when some do, then those spelled near it. `print` is `Stdlib.print`,
+/// `length("abc")` and `"abc" |> length` are `Stdlib.String.length`, and `null` is `None`.
 let variableMeant(branchId: Uuid, name: String, source: String): List<String> =
-  if Stdlib.List.contains(stdlibFns(branchId, []), name) then
+  if Stdlib.List.contains([ "null", "nil", "undefined", "NULL", "Nothing" ], name) then
+    [ "None" ]
+  else if Stdlib.List.contains(stdlibFns(branchId, []), name) then
     [ "Stdlib." + name ]
   else
     let (modules, _, _, _, _, _, _) =

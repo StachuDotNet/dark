@@ -2358,9 +2358,28 @@ and private parseParenItems
     (itemsRev, m)
   else
     let (a, m2) = parseExpr state m
-    if tok state m2 = TComma then
-      parseParenItems state (a :: itemsRev) (m2 + 1)
-    elif m2 > m then
+    let arrow =
+      tok state m2 = TEquals
+      && tok state (m2 + 1) = TGt
+      && (rng state m2).end_ = (rng state (m2 + 1)).start
+    match a with
+    // `x => x + 1`, another language's lambda: one error with its fix, and the body
+    // parsed as the item so what follows reads as usual
+    | WT.EVariable(r, name) when arrow ->
+      let at = span r (rng state (m2 + 1))
+      state.diagnostics.Add
+        { code = DiagnosticCode.unexpected
+          severity = DiagError
+          range = at
+          message = $"Dark writes a lambda as `fun {name} -> ...`"
+          related = []
+          hint = None
+          fix = Some { at = at; replacement = $"fun {name} ->" } }
+      let (body, m3) = parseExpr state (m2 + 2)
+      let m3 = if tok state m3 = TComma then m3 + 1 else m3
+      parseParenItems state (body :: itemsRev) m3
+    | _ when tok state m2 = TComma -> parseParenItems state (a :: itemsRev) (m2 + 1)
+    | _ when m2 > m ->
       if tok state m2 <> TRParen then
         requireElementSeparator
           state
@@ -2368,8 +2387,7 @@ and private parseParenItems
           m2
           "a comma or newline between arguments"
       parseParenItems state (a :: itemsRev) m2
-    else
-      (a :: itemsRev, m)
+    | _ -> (a :: itemsRev, m)
 
 // A prefix operator: `op operand` → `<modules>.<name> operand`, with the operand
 // parsed as a whole APPLICATION so `op f x` is `op (f x)`. Shared by `!`, `~`
@@ -2453,7 +2471,59 @@ and private parseSpacedApp
   : WT.Expr * int =
   let args = List.rev argsRev
   let endR = WT.exprRange (Seq.head argsRev)
+  let calleeFn =
+    match callee with
+    | WT.EVariable(r, name) ->
+      WT.EFnName(r, { range = r; modules = []; fn = { range = r; name = name } })
+    | other -> other
+  // `xs[0]`, with no space: another language's index
+  let indexed =
+    match callee, args with
+    | WT.EVariable(r, name), [ WT.EList(lr, [ (item, _) ], _, _) ] when
+      r.end_ = lr.start
+      ->
+      Some(name, item)
+    | _ -> None
   match callee with
+  | WT.EVariable _ when indexed.IsSome ->
+    let (name, item) = indexed.Value
+    let range = span (WT.exprRange callee) endR
+    let index =
+      written state (WT.exprRange item)
+      |> Option.filter (fun i -> i <> "" && Seq.forall System.Char.IsDigit i)
+    state.diagnostics.Add
+      { code = DiagnosticCode.unexpected
+        severity = DiagError
+        range = range
+        message =
+          "Dark has no `xs[i]`: a list's item is `Stdlib.List.getAt(xs, i)`, an Option"
+        related = []
+        hint = Some "a Dict's value is `Stdlib.Dict.get(d, key)`"
+        fix =
+          index
+          |> Option.map (fun i ->
+            { at = range; replacement = $"Stdlib.List.getAt({name}, {i})" }) }
+    (WT.EApply(range, calleeFn, [], args), k)
+  | WT.EVariable(_, ("for" | "foreach" | "while" as loop)) ->
+    let range = span (WT.exprRange callee) endR
+    state.diagnostics.Add
+      { code = DiagnosticCode.unexpected
+        severity = DiagError
+        range = range
+        message = $"Dark has no `{loop}` loop"
+        related = []
+        hint =
+          Some
+            "`Stdlib.List.iter(xs, fun x -> ...)` runs a fn on each item; `Stdlib.List.map` and `Stdlib.List.fold` make a new value"
+        fix = None }
+    // the rest of the loop's line would only add errors about the same thing
+    let row = (WT.exprRange callee).start.row
+    let rec lineEnd (k : int) =
+      if tok state k <> TEOF && (rng state k).start.row = row then
+        lineEnd (k + 1)
+      else
+        k
+    (WT.EApply(range, calleeFn, [], args), lineEnd k)
   // `Ok 5` is not Dark: a constructor's fields go in parentheses, like a call's
   // arguments.
   | WT.EEnum(er, tname, (cr, cn), [], dot) ->
@@ -2508,13 +2578,7 @@ and private parseSpacedApp
     match callee with
     | WT.EApply(cr, fn, typeArgs, []) ->
       (WT.EApply(span cr endR, fn, typeArgs, args), k)
-    | _ ->
-      let lhs =
-        match callee with
-        | WT.EVariable(r, name) ->
-          WT.EFnName(r, { range = r; modules = []; fn = { range = r; name = name } })
-        | other -> other
-      (WT.EApply(span (WT.exprRange lhs) endR, lhs, [], args), k)
+    | _ -> (WT.EApply(span (WT.exprRange calleeFn) endR, calleeFn, [], args), k)
 
 /// Calls: `callee(a, b)`, as many times as they follow (`f(a)(b)`), each followed by
 /// any postfix (`f(x).field`, `f(x)?`). `f()` gives the unit argument, so it calls

@@ -897,6 +897,39 @@ let private callSyntaxTests =
           (hint "let x = 5")
           [ "write `let x = ... in x`, or that expression on the next line" ]
           "one error, about the let")
+      testCase "a value's index is a call of getAt" (fun _ ->
+        Expect.equal
+          (corrected "xs[0] |> f")
+          [ "Stdlib.List.getAt(xs, 0) |> f" ]
+          "in place"
+        Expect.equal (corrected "xs[i]") [] "no fix for a name, which may be a key"
+        Expect.isFalse
+          (hint "f [0]"
+           |> List.contains "a Dict's value is `Stdlib.Dict.get(d, key)`")
+          "with a space it is a list argument")
+      testCase "a loop says what Dark does instead" (fun _ ->
+        Expect.contains
+          (hint "for x in xs do f(x)")
+          "`Stdlib.List.iter(xs, fun x -> ...)` runs a fn on each item; `Stdlib.List.map` and `Stdlib.List.fold` make a new value"
+          "names iter"
+        Expect.equal
+          (P.parse "for x in xs do f(x)").diagnostics.Length
+          1
+          "one error for the line")
+      testCase "another language's lambda carries its fix" (fun _ ->
+        Expect.equal
+          (corrected "Stdlib.List.map(xs, x => x + 1)")
+          [ "Stdlib.List.map(xs, fun x -> x + 1)" ]
+          "in place"
+        Expect.equal
+          (P.parse "Stdlib.List.map(xs, x => x + 1)").diagnostics.Length
+          1
+          "one error")
+      testCase "a let whose value has an error says only that" (fun _ ->
+        Expect.equal
+          (hint "let x = [1, 2" |> List.length)
+          0
+          "no word about what follows a let")
       testCase "lambda parameters written with spaces carry their fix" (fun _ ->
         Expect.equal
           (corrected "[1] |> Stdlib.List.fold(0, fun acc _ -> acc + 1)")

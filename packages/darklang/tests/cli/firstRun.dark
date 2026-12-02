@@ -427,7 +427,7 @@ test aFieldOrModuleLessCallIsOneKeyToFix = Instance.withKernelOnly(fun i ->
 
 /// Another language's name for a Stdlib fn, read as a field, names the fn. Enter runs one that
 /// takes only the value, puts one that takes more on the line to finish, and runs a method call
-/// as a call with the value first.
+/// as a call with the value first. An index and `null` name what Dark writes.
 val methodNameKeys =
   [ "Some(7).value"
     "\\r"
@@ -444,6 +444,13 @@ val methodNameKeys =
     "\\r"
     "\"abc\".includes(\"b\")"
     "\\r"
+    "\\r"
+    "let xs = [ 10, 20, 30 ]"
+    "\\r"
+    "xs[1]"
+    "\\r"
+    "\\r"
+    "null"
     "\\r"
     "\\033" ]
 
@@ -479,7 +486,13 @@ test anotherLanguagesNameIsOneKeyToFix = Instance.withKernelOnly(fun i ->
         "Stdlib.String.contains(\"abc\", \"b\")",
         "a method call's arguments follow the value")
 
-      Instance.says(shown, "\ntrue\n", "and enter ran that") ]))
+      Instance.says(shown, "\ntrue\n", "and enter ran that")
+
+      Instance.says(shown, "Dark has no `xs[i]`", "an index")
+
+      Instance.says(shown, "Some(20)", "enter ran getAt")
+
+      Instance.says(shown, "Did you mean `None`?", "null") ]))
 
 
 /// A fn or a type written as in a file says it needs an owner, and enter saves it under `Me`.
