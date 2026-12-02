@@ -1003,10 +1003,10 @@ let effects(): List<Effect> =
           LanguageTools.Permissions.Rule.Effect(LanguageTools.Permissions.Effect.PackageWrite) } ]
 
 
+// a row's root is the working folder, already absolute as a saved rule's is, so it is compared as it
+// is: normalizing it is the host's alone, and `docs for-ai` runs this as guest code in tests
 let effectOn(e: Effect): Bool =
-  Stdlib.List.contains(
-    (Permissions.Command.currentPolicy()).allow,
-    Permissions.Command.canonicalRule(e.rule))
+  Stdlib.List.contains((Permissions.Command.currentPolicy()).allow, e.rule)
 
 
 let effectRule(e: Effect): String =
@@ -1600,8 +1600,8 @@ let help(_state: AppState): String =
   |> Stdlib.String.join("\n")
 
 
-/// What `docs for-ai` says about extensions in this install: what is off, and the one line that
-/// turns on what an agent needs. Nothing when everything is on.
+/// What `docs for-ai` says about extensions in this install: what is off, the one line that turns
+/// on what an agent needs, and what your own code may not do yet. Nothing when everything is on.
 let forAI(): String =
   let exts = all(resolveStartingBranch())
   let on = onNames(exts)
@@ -1611,11 +1611,27 @@ let forAI(): String =
       Stdlib.Bool.not(Stdlib.List.contains(on, e.name)) && e.fake == "")
     |> Stdlib.List.map(fun e -> e.name)
 
-  match off with
+  let offLines =
+    match off with
+    | [] -> []
+    | off ->
+      [ "  off here: " + Stdlib.String.join(off, ", ")
+        "  ext on agent   history, tests and tools, for working in the store" ]
+
+  let effectLines =
+    match effects() |> Stdlib.List.filter(fun e -> Stdlib.Bool.not(effectOn(e))) with
+    | [] -> []
+    | notYet ->
+      let names =
+        notYet
+        |> Stdlib.List.map(fun e -> e.name)
+        |> Stdlib.String.join(", ")
+
+      [ "  your code may not yet (a person at a terminal runs `ext on <name>`):", "    " + names ]
+
+  match Stdlib.List.concat(offLines, effectLines) with
   | [] -> ""
-  | off ->
-    let names = Stdlib.String.join(off, ", ")
-    $"## Extensions\n  off here: {names}\n  ext on agent   history, tests and tools, for working in the store\n"
+  | lines -> "## Extensions\n" + Stdlib.String.join(lines, "\n") + "\n"
 
 
 /// What `permissions list` adds: each extension's grants, which apply to its own commands only.
@@ -1632,7 +1648,10 @@ let complete(state: AppState, args: List<String>): List<Completion.CompletionIte
   match args with
   | [] | [_] ->
     [ "list", "show", "on", "off", "explain" ] |> Stdlib.List.map(fun s -> Completion.simple(s))
-  | [_, ...] -> all(state.currentBranchId) |> Stdlib.List.map(fun e -> Completion.simple(e.name))
+  | [sub, ...] ->
+    let exts = all(state.currentBranchId) |> Stdlib.List.map(fun e -> e.name)
+    let rows = if sub == "explain" then [] else effects() |> Stdlib.List.map(fun e -> e.name)
+    Stdlib.List.concat(exts, rows) |> Stdlib.List.map(fun n -> Completion.simple(n))
 
 
 /// The line `ext` leaves in the scrollback when its tree closes.

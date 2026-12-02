@@ -16,7 +16,7 @@ let subtopic(name: String): String =
 
 // Read in full at the start of every session; the limit keeps it from growing unnoticed.
 test forAIStaysShort =
-  let size = Stdlib.String.length(Cli.Docs.ForAI.content())
+  let size = Stdlib.String.length(Cli.Docs.ForAI.guide())
   Stdlib.Test.expect(size < 7300, $"docs for-ai is {size} characters")
 
 

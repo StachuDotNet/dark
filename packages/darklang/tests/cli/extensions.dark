@@ -570,6 +570,40 @@ test anEffectRowByName = Instance.withKernelOnly(fun i ->
       Instance.doesNotSay(removed, "file read", "and off removes it") ]))
 
 
+/// The guide an agent reads names what your own code may not do yet, and who can allow it.
+test forAINamesTheRowsThatAreOff = Instance.withKernelOnly(fun i ->
+  let before = Instance.output(i, [ "docs", "for-ai" ])
+  let _ = atTerminal(i, [ "ext", "on", "web" ], "y\n")
+  let after = Instance.output(i, [ "docs", "for-ai" ])
+  let section =
+    Stdlib.String.split(before, "## Extensions")
+    |> Stdlib.List.getAt(1)
+    |> Stdlib.Option.withDefault("")
+    |> Stdlib.String.split("## More")
+    |> Stdlib.List.head
+    |> Stdlib.Option.withDefault("")
+
+  Stdlib.Test.all(
+    [ Instance.says(
+        before,
+        "a person at a terminal runs `ext on <name>`",
+        "who allows it")
+
+      Instance.says(
+        before,
+        "read-here, write-here, web, serve, store-writes",
+        "every row")
+
+      Stdlib.Test.expect(
+        Stdlib.String.length(section) < 400,
+        $"the section stays short: {Stdlib.display(Stdlib.String.length(section))}")
+
+      Instance.says(
+        after,
+        "read-here, write-here, serve, store-writes",
+        "not one that is on") ]))
+
+
 /// Piped, a walk-through still shows each step's output as a person reads it, not as tab-separated
 /// records.
 test explainPipedShowsThePersonsForm = Instance.withKernelOnly(fun i ->
