@@ -374,9 +374,19 @@ let said(i: T, args: List<String>): String =
   Stdlib.Tuple2.second(ran(i, args))
 
 
+/// <param out> mentions <param needle>, also across a line an error wrapped at 80 columns.
+let mentions(out: String, needle: String): Bool =
+  let joined =
+    Stdlib.String.splitOnNewline(out)
+    |> Stdlib.List.map(fun l -> Stdlib.String.trimStart(l))
+    |> Stdlib.String.join(" ")
+
+  Stdlib.String.contains(out, needle) || Stdlib.String.contains(joined, needle)
+
+
 /// `out` mentions `needle`; `why` says what that means when it does not.
 let says(out: String, needle: String, why: String): Stdlib.Test.Result =
-  if Stdlib.String.contains(out, needle) then
+  if mentions(out, needle) then
     Stdlib.Test.Result.Pass
   else
     Stdlib.Test.fail($"{why}: expected '{needle}' in: {out}")
@@ -384,7 +394,7 @@ let says(out: String, needle: String, why: String): Stdlib.Test.Result =
 
 /// `out` does NOT mention `needle`.
 let doesNotSay(out: String, needle: String, why: String): Stdlib.Test.Result =
-  if Stdlib.String.contains(out, needle) then
+  if mentions(out, needle) then
     Stdlib.Test.fail($"{why}: did not expect '{needle}' in: {out}")
   else
     Stdlib.Test.Result.Pass

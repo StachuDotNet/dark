@@ -24,8 +24,7 @@ val extension: Extension =
               expect = "" }
 
           Step
-            { say =
-                "`switch -c idea` starts one and moves you onto it; `merge idea` brings it back."
+            { say = "`switch -c idea` starts one; `merge idea` brings it back to main."
               run = []
               expect = "" } ]
       peeks =

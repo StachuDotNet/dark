@@ -275,7 +275,7 @@ test int64AddSuggestsCheckedToo = Instance.withInstance(fun i ->
   let evaluated = evalOutcome(i, "Stdlib.Int64.add(7, 3)")
   if
     evaluated.exitCode != 0
-    && Stdlib.String.contains(
+    && Instance.mentions(
       evaluated.stderr,
       "Did you mean `a + b` or `Stdlib.Int64.checkedAdd`?")
   then

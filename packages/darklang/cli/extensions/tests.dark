@@ -20,8 +20,7 @@ val extension: Extension =
       handlers = "Darklang.Cli.Extensions.Testing.commands"
       tour =
         [ Step
-            { say =
-                "A test is saved beside your code, like a fn: `test add Me.Hi.greets '<expression>'`."
+            { say = "A test is saved beside your code: `test add Me.Hi.greets '<expression>'`."
               run = []
               expect = "" }
 

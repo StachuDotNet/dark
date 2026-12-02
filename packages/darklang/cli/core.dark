@@ -555,9 +555,9 @@ module ExecutionError =
     $"permission denied by instance policy:\n  {denied.resource} is not allowed.\n\n{remedy}{agents}"
 
 
-  /// A parse error at 80 columns: its message, first after `Error: `, and its hint wrap; the
-  /// source lines it quotes do not.
-  let parseText(text: String): String =
+  /// An error at 80 columns: its message, first after `Error: `, and its hint wrap; the
+  /// indented lines it quotes do not.
+  let wrapped(text: String): String =
     let hanging(room: Int64, first: String, rest: String, line: String): List<String> =
       Stdlib.Cli.Tui.Text.wrapAtWords(
         Stdlib.String.dropFirst(line, Stdlib.String.length(first)),
@@ -583,11 +583,12 @@ module ExecutionError =
     err: ExecutionError)
     : String =
     match err with
-    | Parse(pe) -> parseText(LanguageTools.Parser.CliScript.ParseError.toString(pe))
+    | Parse(pe) -> wrapped(LanguageTools.Parser.CliScript.ParseError.toString(pe))
     | TypeCheck(report, locations) -> Packages.AtRestCheck.scriptReport(branchId, report, locations)
     | Runtime(rte, _, _) ->
-      PrettyPrinter.RuntimeTypes.RuntimeError.toString(branchId, rte)
-      + nameSuggestion(branchId, source, rte)
+      wrapped(
+        PrettyPrinter.RuntimeTypes.RuntimeError.toString(branchId, rte)
+        + nameSuggestion(branchId, source, rte))
     | Denied(denied) ->
       match denied.entry, denied.rule with
       | Some(name), Some(rule) ->

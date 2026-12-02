@@ -703,12 +703,15 @@ let peekLines(peeks: List<Peek>): List<String> =
 let explain(app: AppState, exts: List<Extension>, e: Extension): Unit =
   let steps = tourOf(exts, e)
   let total = Stdlib.display(Stdlib.List.length(steps))
-  Stdlib.printLine($"{e.title}: {e.blurb}")
+  Text.wrap(80, "", $"{e.title}: {e.blurb}") |> Stdlib.List.iter(fun l -> Stdlib.printLine(l))
+
   steps
   |> Stdlib.List.indexedMap(fun(i, s) -> (i, s))
   |> Stdlib.List.iter(fun((i, s)) ->
     Stdlib.printLine("")
-    Stdlib.printLine($"{Stdlib.display(i + 1)}/{total}  " + s.say)
+    labelled($"{Stdlib.display(i + 1)}/{total}", 5, s.say)
+    |> Stdlib.List.iter(fun l -> Stdlib.printLine(l))
+
     match s.run with
     | [] -> ()
     | [command, ...] ->
@@ -1648,15 +1651,15 @@ let help(_state: AppState): String =
     ""
     "  list               every extension, on or off, in its tree"
     "  show <name>        what it adds, asks for and installs"
-    "  on <name>...       turn it on, and what it needs; at a terminal, allow what it asks for"
+    "  on <name>...       turn it on with what it needs, and allow what it asks for"
     "  off <name>...      turn it off, and what needs it; nothing it made is deleted"
-    "  explain <name>     walk through it: a few steps, each command run, then what to peek at"
+    "  explain <name>     walk through it: each step's command, then what to peek at"
     ""
-    "What an extension asks for is allowed for its own commands only, and only by a person at a"
-    "terminal. `dark permissions list` shows what each was allowed."
+    "What an extension asks for is allowed for its own commands only, and only by a"
+    "person at a terminal. `dark permissions list` shows what each was allowed."
     ""
-    "An extension is a value of type Darklang.Cli.Extensions.Extension anywhere in the store."
-    "Save one under Me and it shows up here." ]
+    "An extension is a value of type Darklang.Cli.Extensions.Extension anywhere in"
+    "the store. Save one under Me and it shows up here." ]
   |> Stdlib.String.join("\n")
 
 

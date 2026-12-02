@@ -141,7 +141,7 @@ test displayAdviceHolds = Instance.withInstance(fun i ->
     [ Instance.exitedWith(code, 1, "a list has no Display")
       plain(out)
       |> Stdlib.Test.equal(
-        "error: List<Int64> has no implementation of Darklang.Stdlib.Display. Write `impl Display for List<Int64> = ...`, or run `dark impls Display` to see which types do. `Stdlib.inspect` shows any value")
+        "error: List<Int64> has no implementation of Darklang.Stdlib.Display. Write\n  `impl Display for List<Int64> = ...`, or run `dark impls Display` to\n  see which types do. `Stdlib.inspect` shows any value")
 
       Stdlib.display(Some(3)) |> Stdlib.Test.equal("Some(3)")
 

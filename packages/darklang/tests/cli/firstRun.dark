@@ -145,7 +145,7 @@ Branches: Try an idea on a line of its own, then merge it
     on main. branches:
     no branches -- `dark switch -c <name>` starts one.
 
-2/2  `switch -c idea` starts one and moves you onto it; `merge idea` brings it back.
+2/2  `switch -c idea` starts one; `merge idea` brings it back to main.
 
 Peek at
   1  dark docs scm    branches, merging, conflicts
