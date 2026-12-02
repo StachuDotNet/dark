@@ -610,6 +610,8 @@ module ExecutionError =
       folderRule : Option<string>
       /// For a file, the profile for working in its folder (`<name> <root>`).
       folderProfile : Option<string>
+      /// A deny rule matched, rather than no rule allowing it.
+      explicitlyDenied : bool
       /// The function whose approval was checked; None for the instance policy.
       entry : Option<string>
       callStack : RT.CallStack
@@ -652,6 +654,7 @@ module ExecutionError =
             anyArgsRule = last.anyArgsRule
             folderRule = last.folder |> Option.map fst
             folderProfile = last.folder |> Option.map snd
+            explicitlyDenied = last.explicitlyDenied
             entry = entry
             callStack = [] }
       match last.layer, last.suggestion with
@@ -718,6 +721,7 @@ module ExecutionError =
         "folderRule", (d.folderRule |> Option.map DString |> Dval.option KTString)
         "folderProfile",
         (d.folderProfile |> Option.map DString |> Dval.option KTString)
+        "explicitlyDenied", DBool d.explicitlyDenied
         "entry", (d.entry |> Option.map DString |> Dval.option KTString)
         "callStack", callStackToDT d.callStack ]
     DRecord(typeName, typeName, [], RecordFields.ofList fields)

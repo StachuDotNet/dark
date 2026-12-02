@@ -370,6 +370,9 @@ module ExecutionError =
       /// For a file, the profile for working in its folder (`<name> <root>`).
       folderProfile: Option<String>
 
+      /// A deny rule matched, rather than no rule allowing it.
+      explicitlyDenied: Bool
+
       entry: Option<String>
 
       callStack: List<LanguageTools.RuntimeTypes.ExecutionPoint> }
@@ -554,6 +557,15 @@ module ExecutionError =
           $"permission denied:\n  {denied.resource} is not allowed.\n\n{e.name} asks for it. At a terminal, this allows what it asks for:\n  dark ext on {e.name}"
         | None -> entryDenial(accountID, branchId, name, denied.resource, rule, denied.anyArgsRule)
       | None, Some(rule) -> instanceDenial(denied, rule)
+      | None, None ->
+        let remedy =
+          if denied.explicitlyDenied then
+            "Remove or narrow the matching deny rule. Show the rules:\n  dark permissions list"
+          else
+            "No rule allows it alone. Show the rules:\n  dark permissions list"
+
+        let reason = if denied.explicitlyDenied then "explicitly denied" else "not allowed"
+        $"permission denied by instance policy:\n  {denied.resource} is {reason}.\n\n{remedy}"
       | _ ->
         match denied.error with
         | UncaughtException(message, []) -> message

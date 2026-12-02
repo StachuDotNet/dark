@@ -4130,6 +4130,8 @@ type PermissionDenialRecord =
     anyArgsRule : Option<string>
     /// For a file denial, the rule for its folder and the profile for working there.
     folder : Option<string * string>
+    /// A deny rule matched, rather than no rule allowing it.
+    explicitlyDenied : bool
   }
 
 /// Internally in the runtime, we allow throwing RuntimeErrorExceptions. At the

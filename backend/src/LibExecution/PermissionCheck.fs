@@ -112,7 +112,8 @@ let raiseDenial
           else
             Permission.Suggestion.anyArgsRule suggestion
         folder =
-          if explicitlyDenied then None else Permission.Suggestion.folder suggestion })
+          if explicitlyDenied then None else Permission.Suggestion.folder suggestion
+        explicitlyDenied = explicitlyDenied })
   RuntimeError.UncaughtException(denialMessage resource reason layer suggestion, [])
   |> raiseRTE
 
