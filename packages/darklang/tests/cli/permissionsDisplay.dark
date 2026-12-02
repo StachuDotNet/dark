@@ -134,6 +134,30 @@ module Denials =
     "permission denied by instance policy:\n  reading `/denied/secret.txt` is not allowed.\n\nTo allow:\n  dark permissions allow file read '/denied/secret.txt'\n\nFor everything in its folder:\n  dark permissions allow file read '/denied'\n\nPreview a policy for working in that folder:\n  dark permissions profile read-only '/denied'\n  This replaces the whole instance policy; add --yes to apply it.\n\nAgents:\n  Submit the exact allow command through your runner's approval flow.\n  The current approval mode applies.\n  After it succeeds, retry only if earlier side effects will not be repeated."
 
 
+  // At a terminal a person reads it: the rules, without the profile preview or the advice for
+  // agents.
+  test atATerminalItIsShorter = Instance.withInstance(fun i ->
+    let shown =
+      Cli.Tests.Extensions.atTerminal(
+        i,
+        [ "--no-trace", "eval", readAtRuntime ],
+        "")
+
+    Stdlib.Test.all(
+      [ Instance.says(
+          shown,
+          "dark permissions allow file read '/denied/secret.txt'",
+          "the file")
+
+        Instance.says(
+          shown,
+          "dark permissions allow file read '/denied'",
+          "its folder")
+
+        Instance.doesNotSay(shown, "Preview a policy", "no profile")
+        Instance.doesNotSay(shown, "Agents:", "no advice for agents") ]))
+
+
   // A package fn's denial names the fn and the command that approves it, and leaves
   // the runner hint to instance denials.
   test packageFnDenialNamesTheFnAndItsApproval = Instance.withInstance(fun i ->

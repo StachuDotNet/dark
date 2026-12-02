@@ -606,6 +606,10 @@ module ExecutionError =
       rule : Option<string>
       /// For a process, the rule allowing that program with any arguments.
       anyArgsRule : Option<string>
+      /// For a file, the rule for its folder.
+      folderRule : Option<string>
+      /// For a file, the profile for working in its folder (`<name> <root>`).
+      folderProfile : Option<string>
       /// The function whose approval was checked; None for the instance policy.
       entry : Option<string>
       callStack : RT.CallStack
@@ -646,6 +650,8 @@ module ExecutionError =
             resource = last.resource
             rule = last.suggestion
             anyArgsRule = last.anyArgsRule
+            folderRule = last.folder |> Option.map fst
+            folderProfile = last.folder |> Option.map snd
             entry = entry
             callStack = [] }
       match last.layer, last.suggestion with
@@ -709,6 +715,9 @@ module ExecutionError =
         "resource", DString d.resource
         "rule", (d.rule |> Option.map DString |> Dval.option KTString)
         "anyArgsRule", (d.anyArgsRule |> Option.map DString |> Dval.option KTString)
+        "folderRule", (d.folderRule |> Option.map DString |> Dval.option KTString)
+        "folderProfile",
+        (d.folderProfile |> Option.map DString |> Dval.option KTString)
         "entry", (d.entry |> Option.map DString |> Dval.option KTString)
         "callStack", callStackToDT d.callStack ]
     DRecord(typeName, typeName, [], RecordFields.ofList fields)

@@ -364,6 +364,12 @@ module ExecutionError =
       /// For a process, the rule allowing that program with any arguments.
       anyArgsRule: Option<String>
 
+      /// For a file, the rule for its folder.
+      folderRule: Option<String>
+
+      /// For a file, the profile for working in its folder (`<name> <root>`).
+      folderProfile: Option<String>
+
       entry: Option<String>
 
       callStack: List<LanguageTools.RuntimeTypes.ExecutionPoint> }
@@ -499,6 +505,40 @@ module ExecutionError =
     $"permission denied:\n  {resource} is not allowed.\n\n{why}\n\n{oneRun}{folder}{anyArgs}{wholeHost}{alsoNeeds}"
 
 
+  /// Why the instance policy refused <param resource>, and the rules that would allow <param rule>.
+  /// The profile and the advice for agents are only for a pipe: at a terminal a person reads it.
+  let instanceDenial(denied: PermissionDenied, rule: String): String =
+    let person = Stdlib.Cli.UI.Prompt.canAsk()
+    let remedy =
+      match denied.anyArgsRule, denied.folderRule, denied.folderProfile with
+      | Some(wider), _, _ ->
+        $"To allow:\n  dark permissions allow {rule}\n  This allows this exact command only.\n\n"
+        + $"To allow this program with any arguments:\n  dark permissions allow {wider}\n"
+        + "For a shell, this allows any command run through that shell."
+      | None, Some(folder), Some(profile) ->
+        let preview =
+          if person then
+            ""
+          else
+            $"\n\nPreview a policy for working in that folder:\n  dark permissions profile {profile}\n"
+            + "  This replaces the whole instance policy; add --yes to apply it."
+
+        $"To allow:\n  dark permissions allow {rule}\n\n"
+        + $"For everything in its folder:\n  dark permissions allow {folder}{preview}"
+      | _ -> $"To allow:\n  dark permissions allow {rule}"
+
+    let agents =
+      if person then
+        ""
+      else
+        "\n\nAgents:\n"
+        + "  Submit the exact allow command through your runner's approval flow.\n"
+        + "  The current approval mode applies.\n"
+        + "  After it succeeds, retry only if earlier side effects will not be repeated."
+
+    $"permission denied by instance policy:\n  {denied.resource} is not allowed.\n\n{remedy}{agents}"
+
+
   let toString(accountID: Option<Uuid>, branchId: Uuid, err: ExecutionError): String =
     match err with
     | Parse(pe) -> LanguageTools.Parser.CliScript.ParseError.toString(pe)
@@ -513,6 +553,7 @@ module ExecutionError =
         | Some(e) ->
           $"permission denied:\n  {denied.resource} is not allowed.\n\n{e.name} asks for it. At a terminal, this allows what it asks for:\n  dark ext on {e.name}"
         | None -> entryDenial(accountID, branchId, name, denied.resource, rule, denied.anyArgsRule)
+      | None, Some(rule) -> instanceDenial(denied, rule)
       | _ ->
         match denied.error with
         | UncaughtException(message, []) -> message

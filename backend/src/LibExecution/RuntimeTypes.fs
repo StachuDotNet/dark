@@ -4128,6 +4128,8 @@ type PermissionDenialRecord =
     suggestion : Option<string>
     /// For a process denial, the rule allowing that program with any arguments.
     anyArgsRule : Option<string>
+    /// For a file denial, the rule for its folder and the profile for working there.
+    folder : Option<string * string>
   }
 
 /// Internally in the runtime, we allow throwing RuntimeErrorExceptions. At the

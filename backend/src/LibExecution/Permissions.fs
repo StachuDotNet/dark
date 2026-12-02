@@ -106,6 +106,14 @@ module Suggestion =
     | Suggestion.File _
     | Suggestion.NoRule -> None
 
+  /// For a file denial, the rule for its folder and the profile for working there.
+  let folder (suggestion : Suggestion) : Option<string * string> =
+    match suggestion with
+    | Suggestion.File(_, folderRule, profile) -> Some(folderRule, profile)
+    | Suggestion.Paste _
+    | Suggestion.Process _
+    | Suggestion.NoRule -> None
+
 /// URI normalization shared by requests and literal components of HTTP rules.
 module HttpUrl =
   let escaped (value : string) : string =
