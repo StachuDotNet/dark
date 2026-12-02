@@ -278,7 +278,8 @@ let failed(
     let fixed = Stdlib.String.join([ command, ...args ], " ")
     next(app, line, "eval", true, "", fixed)
   | None ->
-    Stdlib.printErrorLine("Error: " + failureText(app, line, err))
+    // with what the line names in scope, so a suggestion can be checked against their types
+    Stdlib.printErrorLine("Error: " + failureText(app, withNames(app.home, line), err))
     let wider =
       match err with
       | Denied(d) when Stdlib.Option.isNone(d.entry) ->
@@ -332,12 +333,10 @@ let afterFailure(
     | _ -> ""
   // a name that is not there is a slip in the line, not something a trace would explain
   | Runtime(VariableNotFound(name), _, _) ->
-    match Packages.Errors.variableMeant(
-            app.currentBranchId,
-            name,
-            Packages.Errors.argModule(line, name)) with
-    | [meant] when Stdlib.String.contains(line, name + "(") ->
-      Stdlib.String.replaceAll(line, name + "(", meant + "(")
+    match Packages.Errors.variableMeant(app.currentBranchId, name, withNames(app.home, line)) with
+    | [meant] ->
+      let fixed = Packages.Errors.withName(line, name, meant)
+      if fixed == line then "" else fixed
     | _ -> ""
   // `xs.length` at the end of the line is `Stdlib.List.length(xs)`
   | Runtime(Record(FieldAccessNotRecord(vt, field)), _, _) ->

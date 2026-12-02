@@ -361,10 +361,10 @@ val commonModules = [ "String", "List", "Dict", "Option", "Result" ]
 
 
 /// The standard library's fn a name that is no variable probably meant: the one at the top by that
-/// name, then those by that name in a module, the one for <param argModule> (its first argument's
-/// type) alone when it has one, then those spelled near it. `print` is `Stdlib.print`, and
-/// `length("abc")` is `Stdlib.String.length`.
-let variableMeant(branchId: Uuid, name: String, argModule: Option<String>): List<String> =
+/// name, then those by that name in a module, the ones <param source> type-checks with first and
+/// alone when some do, then those spelled near it. `print` is `Stdlib.print`, and
+/// `length("abc")` and `"abc" |> length` are `Stdlib.String.length`.
+let variableMeant(branchId: Uuid, name: String, source: String): List<String> =
   if Stdlib.List.contains(stdlibFns(branchId, []), name) then
     [ "Stdlib." + name ]
   else
@@ -378,17 +378,71 @@ let variableMeant(branchId: Uuid, name: String, argModule: Option<String>): List
         |> Stdlib.List.filter(fun m -> Stdlib.Bool.not(Stdlib.List.contains(commonModules, m))))
 
     let holders =
-      ordered |> Stdlib.List.filter(fun m -> Stdlib.List.contains(stdlibFns(branchId, [ m ]), name))
+      ordered
+      |> Stdlib.List.filter(fun m -> Stdlib.List.contains(stdlibFns(branchId, [ m ]), name))
+      |> Stdlib.List.map(fun m -> $"Stdlib.{m}.{name}")
 
-    match argModule with
-    | Some(m) when Stdlib.List.contains(holders, m) -> [ $"Stdlib.{m}.{name}" ]
-    | _ ->
-      match holders with
-      | [] -> meantIn(branchId, [], name)
-      | _ ->
+    let fitting =
+      if source == "" || Stdlib.List.length(holders) < 2 then
+        []
+      else
         holders
-        |> Stdlib.List.take(3)
-        |> Stdlib.List.map(fun m -> $"Stdlib.{m}.{name}")
+        |> Stdlib.List.filter(fun meant -> typeChecks(branchId, withName(source, name, meant)))
+
+    match fitting, holders with
+    | [], [] -> meantIn(branchId, [], name)
+    | [], _ -> holders |> Stdlib.List.take(3)
+    | _, _ -> fitting |> Stdlib.List.take(3)
+
+
+/// <param source> with <param name> written as <param meant> wherever it stands as a word of its own,
+/// not after a `.`.
+let withName(source: String, name: String, meant: String): String =
+  let isWordChar(c: String): Bool =
+    c == "_" || c == "." || (Stdlib.String.toList(c) |> Stdlib.List.all(Stdlib.Char.isAlphanumeric))
+
+  let pieces = Stdlib.String.split(source, name)
+  match pieces with
+  | [] -> source
+  | [first, ...rest] ->
+    rest
+    |> Stdlib.List.fold((first, first), fun((out, before), piece) ->
+      let prev = Stdlib.String.last(before, 1)
+      let next = Stdlib.String.first(piece, 1)
+      let alone =
+        Stdlib.Bool.not(prev != "" && isWordChar(prev))
+        && Stdlib.Bool.not(next != "" && next != "." && isWordChar(next))
+
+      (out + (if alone then meant else name) + piece, piece))
+    |> Stdlib.Tuple2.first
+
+
+/// Whether <param source> type-checks as the body of a fn: the at-rest checker finds nothing wrong
+/// with it, or nothing it can be sure of.
+let typeChecks(branchId: Uuid, source: String): Bool =
+  match LanguageTools.Parser.Parse.parsePTExprInContext(branchId, "", [], [], [], source) with
+  | Ok(body) ->
+    let fn =
+      LanguageTools.ProgramTypes.PackageFn.PackageFn
+        { hash = LanguageTools.WrittenTypesToProgramTypes.locationPlaceholderHash("Me", [], "line")
+          body = body
+          typeParams = []
+          parameters =
+            [ LanguageTools.ProgramTypes.PackageFn.Parameter
+                { name = "unit"
+                  typ = LanguageTools.ProgramTypes.TypeReference.TUnit
+                  description = "" } ]
+          returnType = LanguageTools.ProgramTypes.TypeReference.TVariable("result")
+          description = ""
+          bounds = [] }
+
+    let report =
+      LanguageTools.AtRestTypeChecker.checkPackageOpsOn(
+        branchId,
+        [ LanguageTools.ProgramTypes.PackageOp.AddFn(fn) ])
+
+    report.verdict != LanguageTools.AtRestTypeChecker.Verdict.Failed
+  | Error(_) -> false
 
 
 /// The standard library module of a value of type <param vt>, for the fns that take one: `List`
@@ -413,31 +467,6 @@ let typeModule(branchId: Uuid, vt: LanguageTools.RuntimeTypes.ValueType): Option
         Some(modules)
       | _ -> None)
     |> Stdlib.List.head
-  | _ -> None
-
-
-/// The module of <param source>'s first argument to <param name>, when <param source> is one call
-/// of it and that argument is written as a literal: `String` for `length("abc")`.
-let argModule(source: String, name: String): Option<String> =
-  let calls(callee: LanguageTools.WrittenTypes.Expr): Bool =
-    match callee with
-    | EVariable(_, n) -> n == name
-    | EFnName(_, q) -> Stdlib.List.isEmpty(q.modules) && q.fn.name == name
-    | _ -> false
-
-  match LanguageTools.Parser.Parse.initialParse(source) with
-  | Ok(SourceFile(file)) ->
-    match file.exprsToEval with
-    | [EApply(_, callee, _, [first, ...])] when calls(callee) ->
-      match first with
-      | EString(_, _, _, _, _) -> Some("String")
-      | EList(_, _, _, _) -> Some("List")
-      | EDict(_, _, _, _, _) -> Some("Dict")
-      | EInt64(_, _, _) -> Some("Int64")
-      | EFloat64(_, _, _, _) -> Some("Float64")
-      | EBool(_, _) -> Some("Bool")
-      | _ -> None
-    | _ -> None
   | _ -> None
 
 

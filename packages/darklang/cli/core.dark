@@ -417,8 +417,7 @@ module ExecutionError =
       match rte with
       | ParseTimeNameResolution(originalName, NotFound) ->
         Packages.Errors.didYouMean(branchId, originalName)
-      | VariableNotFound(name) ->
-        Packages.Errors.variableMeant(branchId, name, Packages.Errors.argModule(source, name))
+      | VariableNotFound(name) -> Packages.Errors.variableMeant(branchId, name, source)
       | Record(FieldAccessNotRecord(vt, field)) ->
         match Packages.Errors.typeModule(branchId, vt) with
         | Some(modules) -> Packages.Errors.meantIn(branchId, modules, field)

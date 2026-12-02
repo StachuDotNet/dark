@@ -351,7 +351,10 @@ test spacedCasesAndLambdasAreOneKeyToFix = Instance.withKernelOnly(fun i ->
 
       Instance.says(shown, "Ok(6)", "enter ran the case it meant")
 
-      Instance.says(shown, "lists them in parentheses", "the lambda's error")
+      Instance.says(
+        shown,
+        "a lambda with several parameters",
+        "the lambda's error")
 
       Instance.says(shown, "\n123\n", "enter ran the lambda it meant") ]))
 
@@ -372,7 +375,7 @@ test aBareStdlibCallIsOneKeyToFix = Instance.withKernelOnly(fun i ->
 
 
 /// A field read off a List or an Option, and a String's fn called without its module, name the fn
-/// they meant, and enter runs it.
+/// they meant, and enter runs it. Which module's fn is the one the line type-checks with.
 val stdlibFieldKeys =
   [ "[ 10, 20, 30 ].length"
     "\\r"
@@ -381,6 +384,11 @@ val stdlibFieldKeys =
     "\\r"
     "\\r"
     "length(\"hello\")"
+    "\\r"
+    "\\r"
+    "let s = \"hello!\""
+    "\\r"
+    "s |> length"
     "\\r"
     "\\r"
     "\\033" ]
@@ -407,7 +415,14 @@ test aFieldOrModuleLessCallIsOneKeyToFix = Instance.withKernelOnly(fun i ->
         "Did you mean `Stdlib.String.length`?",
         "the String fn, by its argument")
 
-      Instance.says(shown, "\n5\n", "enter ran that") ]))
+      Instance.says(shown, "\n5\n", "enter ran that")
+
+      Instance.says(
+        shown,
+        "s |> Stdlib.String.length",
+        "a bound String, by the checker")
+
+      Instance.says(shown, "\n6\n", "enter ran that too") ]))
 
 
 /// A line that reads a file is refused in one line, enter allows that file alone, and enter runs
