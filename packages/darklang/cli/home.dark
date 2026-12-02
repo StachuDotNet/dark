@@ -323,6 +323,7 @@ let afterFailure(
   traceId: Uuid)
   : String =
   match err with
+  | Parse(Fixable(_, corrected)) -> corrected
   | Runtime(ParseTimeNameResolution(missing, NotFound), _, _) ->
     let written = Stdlib.String.join(missing, ".")
     match Packages.Errors.didYouMean(app.currentBranchId, missing) with

@@ -782,6 +782,9 @@ let private callSyntaxTests =
     | other -> failtest $"expected a call for {src}, got: {other}"
   let hint (src : string) =
     (P.parse src).diagnostics |> List.choose (fun d -> d.hint)
+  let corrected (src : string) =
+    (P.parse src).diagnostics
+    |> List.choose (fun d -> d.fix |> Option.map (P.applyFix src))
   testList
     "call-syntax"
     [ testCase "commas separate arguments" (fun _ ->
@@ -831,6 +834,15 @@ let private callSyntaxTests =
           (hint "Me.Hi.greet Ada None")
           [ "write `Me.Hi.greet(\"Ada\", None)` rather than `Me.Hi.greet Ada None`" ]
           "a capitalized word alone is the word, unless it is a case")
+      testCase "a call written with spaces carries its fix" (fun _ ->
+        Expect.equal
+          (corrected "let x = 1\nMe.Hi.greet Ada x |> f")
+          [ "let x = 1\nMe.Hi.greet(\"Ada\", x) |> f" ]
+          "the call as written, in place"
+        Expect.equal
+          (corrected "Me.Hi.greet (a + 1) b")
+          []
+          "none when an argument is more than one token")
       testCase "a constructor's fields go in parentheses" (fun _ ->
         Expect.equal
           (hint "Ok 5")
@@ -1081,6 +1093,7 @@ let private goldenDiagnosticsTests =
       testCase "renderDiagnostics: past ten mistakes, counts the rest" (fun _ ->
         let at row message : P.Diagnostic =
           { code = P.DiagnosticCode.unexpected
+            fix = None
             severity = P.DiagError
             range =
               { start = { Tok.row = row; Tok.column = 0 }

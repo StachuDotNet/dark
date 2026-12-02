@@ -523,7 +523,9 @@ let rejected(
   message: String)
   : Stdlib.Test.Result =
   match cliParse(source) with
-  | Error(Message(m)) -> m |> Stdlib.Test.equal(message)
+  | Error(e) ->
+    LanguageTools.Parser.CliScript.ParseError.toString(e)
+    |> Stdlib.Test.equal(message)
   | Ok(_) -> Stdlib.Test.fail($"{name}: parsed, but should have been rejected")
 
 
