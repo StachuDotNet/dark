@@ -391,19 +391,28 @@ let variableMeant(branchId: Uuid, name: String, argModule: Option<String>): List
         |> Stdlib.List.map(fun m -> $"Stdlib.{m}.{name}")
 
 
-/// The standard library module of a value of type <param vt>, for the fns that take one.
-let typeModule(vt: LanguageTools.RuntimeTypes.ValueType): Option<String> =
+/// The standard library module of a value of type <param vt>, for the fns that take one: `List`
+/// for a List, `Option` for an Option.
+let typeModule(branchId: Uuid, vt: LanguageTools.RuntimeTypes.ValueType): Option<List<String>> =
   match vt with
-  | Known(KTList(_)) -> Some("List")
-  | Known(KTDict(_, _)) -> Some("Dict")
-  | Known(KTString) -> Some("String")
-  | Known(KTChar) -> Some("Char")
-  | Known(KTBytes) -> Some("Bytes")
-  | Known(KTBool) -> Some("Bool")
-  | Known(KTInt64) -> Some("Int64")
-  | Known(KTFloat64) -> Some("Float64")
-  | Known(KTDateTime) -> Some("DateTime")
-  | Known(KTUuid) -> Some("Uuid")
+  | Known(KTList(_)) -> Some([ "List" ])
+  | Known(KTDict(_, _)) -> Some([ "Dict" ])
+  | Known(KTString) -> Some([ "String" ])
+  | Known(KTChar) -> Some([ "Char" ])
+  | Known(KTBytes) -> Some([ "Bytes" ])
+  | Known(KTBool) -> Some([ "Bool" ])
+  | Known(KTInt64) -> Some([ "Int64" ])
+  | Known(KTFloat64) -> Some([ "Float64" ])
+  | Known(KTDateTime) -> Some([ "DateTime" ])
+  | Known(KTUuid) -> Some([ "Uuid" ])
+  | Known(KTCustomType(Package(hash), _)) ->
+    LanguageTools.PackageManager.Type.locations(branchId, PrettyPrinter.RuntimeTypes.ptHash(hash))
+    |> Stdlib.List.filterMap(fun l ->
+      match l.owner, l.modules with
+      | "Darklang", ["Stdlib", ...modules] when Stdlib.Bool.not(Stdlib.List.isEmpty(modules)) ->
+        Some(modules)
+      | _ -> None)
+    |> Stdlib.List.head
   | _ -> None
 
 

@@ -420,8 +420,8 @@ module ExecutionError =
       | VariableNotFound(name) ->
         Packages.Errors.variableMeant(branchId, name, Packages.Errors.argModule(source, name))
       | Record(FieldAccessNotRecord(vt, field)) ->
-        match Packages.Errors.typeModule(vt) with
-        | Some(m) -> Packages.Errors.meantIn(branchId, [ m ], field)
+        match Packages.Errors.typeModule(branchId, vt) with
+        | Some(modules) -> Packages.Errors.meantIn(branchId, modules, field)
         | None -> []
       | _ -> []
 

@@ -313,7 +313,7 @@ module FieldAccess =
     test accessOnInt64Raises =
       let x = 6
       x.fieldName
-      => raises "Attempting to perform field access of an Int64, but this only works with records and tuples"
+      => raises "An Int64 has no fields; only records and tuples do"
 
 
 // A type argument the first field leaves partial is filled in by a later one.

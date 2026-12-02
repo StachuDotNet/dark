@@ -341,9 +341,9 @@ let afterFailure(
     | _ -> ""
   // `xs.length` at the end of the line is `Stdlib.List.length(xs)`
   | Runtime(Record(FieldAccessNotRecord(vt, field)), _, _) ->
-    match Packages.Errors.typeModule(vt) with
-    | Some(m) ->
-      match Packages.Errors.meantIn(app.currentBranchId, [ m ], field) with
+    match Packages.Errors.typeModule(app.currentBranchId, vt) with
+    | Some(modules) ->
+      match Packages.Errors.meantIn(app.currentBranchId, modules, field) with
       | [meant] when Stdlib.String.endsWith(line, "." + field) ->
         let receiver = Stdlib.String.dropLast(line, Stdlib.String.length(field) + 1)
         $"{meant}({receiver})"

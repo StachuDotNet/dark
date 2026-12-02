@@ -374,10 +374,13 @@ test aBareStdlibCallIsOneKeyToFix = Instance.withKernelOnly(fun i ->
       Instance.says(shown, "\nhi\n", "and enter ran it") ]))
 
 
-/// A field read off a List, and a String's fn called without its module, name the fn they meant,
-/// and enter runs it.
+/// A field read off a List or an Option, and a String's fn called without its module, name the fn
+/// they meant, and enter runs it.
 val stdlibFieldKeys =
   [ "[ 10, 20, 30 ].length"
+    "\\r"
+    "\\r"
+    "Some(5).isSome"
     "\\r"
     "\\r"
     "length(\"hello\")"
@@ -389,7 +392,16 @@ val stdlibFieldKeys =
 test aFieldOrModuleLessCallIsOneKeyToFix = Instance.withKernelOnly(fun i ->
   let shown = Cli.Tests.Extensions.pressed(i, [], stdlibFieldKeys)
   Stdlib.Test.all(
-    [ Instance.says(shown, "Did you mean `Stdlib.List.length`?", "the List fn")
+    [ Instance.says(shown, "A List<Int64> has no fields", "said plainly")
+
+      Instance.says(shown, "Did you mean `Stdlib.List.length`?", "the List fn")
+
+      Instance.says(
+        shown,
+        "Did you mean `Stdlib.Option.isSome`?",
+        "the Option fn")
+
+      Instance.says(shown, "\ntrue\n", "enter ran that")
 
       Instance.says(shown, "\n3\n", "enter ran it")
 
