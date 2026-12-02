@@ -140,7 +140,7 @@ module RuntimeError =
           match Stdlib.List.head(prevSegments) with
           | None -> ""
           | Some(prev) -> Stdlib.String.capitalize(Stdlib.English.articleFor(prev)) + " "
-        | FunctionName(fn) -> fnName(branchId, fn)
+        | FunctionName(fn) -> shortFnName(branchId, fn)
         | Description(d) -> d
         | ParamName(p) -> $"`{p}`"
         | InlineParamName(p) -> p  // Inline versions don't have quotes

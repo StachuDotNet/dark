@@ -51,9 +51,9 @@ let resolvePackageHash(
   | None -> LanguageTools.RuntimeTypes.hashToString(hash)
 
 
-/// Like resolvePackageHash, for a type: spelled as code outside any module would write it, so
-/// a Stdlib type reads `Option<Int64>` or `Stdlib.Ordering`, as a newcomer writes it.
-let resolveTypeHash(
+/// Like resolvePackageHash, spelled as code outside any module would write it, so a Stdlib type
+/// reads `Option<Int64>` or `Stdlib.Ordering`, and a fn `Stdlib.List.map`, as a newcomer writes it.
+let resolveShortName(
   ctx: LanguageTools.PackageManager.PickContext,
   locations: List<LanguageTools.ProgramTypes.PackageLocation>,
   hash: LanguageTools.RuntimeTypes.Hash)
@@ -63,7 +63,7 @@ let resolveTypeHash(
   | None -> LanguageTools.RuntimeTypes.hashToString(hash)
 
 
-/// Like resolveTypeHash, but when the hash has several names, the one <param originalName>
+/// Like resolveShortName for a type, but when the hash has several names, the one <param originalName>
 /// was written as. It may be written short (`Stdlib.Uuid.ParseError`), so this picks the name
 /// that ends with it and prints that name, whatever spelling the code used.
 let resolvePackageHashWithOriginalName(
@@ -80,8 +80,8 @@ let resolvePackageHashWithOriginalName(
       == originalName)
 
   match written with
-  | [] -> resolveTypeHash(ctx, locations, hash)
-  | written -> resolveTypeHash(ctx, written, hash)
+  | [] -> resolveShortName(ctx, locations, hash)
+  | written -> resolveShortName(ctx, written, hash)
 
 
 /// A type's name for value output, spelled relative to `opts.currentModule`.
@@ -151,7 +151,7 @@ let caseNameStandsAlone(
 
 module FQTypeName =
   let package(branchId: Uuid, hash: LanguageTools.RuntimeTypes.FQTypeName.Package): String =
-    resolveTypeHash(
+    resolveShortName(
       LanguageTools.PackageManager.PickContext.empty,
       LanguageTools.PackageManager.Type.locations(branchId, ptHash(hash)),
       hash)
@@ -254,6 +254,17 @@ let fnName(branchId: Uuid, t: LanguageTools.RuntimeTypes.FQFnName.FQFnName): Str
         traitHash)
 
     $"{traitName}.{method}"
+
+
+/// <fn fnName>, with a package fn spelled as <fn resolveShortName> spells it: for error messages.
+let shortFnName(branchId: Uuid, t: LanguageTools.RuntimeTypes.FQFnName.FQFnName): String =
+  match t with
+  | Package(hash) ->
+    resolveShortName(
+      LanguageTools.PackageManager.PickContext.empty,
+      LanguageTools.PackageManager.Function.locations(branchId, ptHash(hash)),
+      hash)
+  | _ -> fnName(branchId, t)
 
 
 /// A call frame, using the function's name when it is available.

@@ -52,9 +52,9 @@ test mixedTypeArgListRaises =
 
 test appendOfAMismatchedTupleRaises =
   Stdlib.List.append([ (1, "a") ], (1, 2))
-  => raises "Darklang.Stdlib.List.append's 2nd parameter `value` expects (Int64 * String), but got (Int64 * Int64) ((1, 2))"
+  => raises "Stdlib.List.append's 2nd parameter `value` expects (Int64 * String), but got (Int64 * Int64) ((1, 2))"
 
 
 test prependOfAMismatchedTupleRaises =
   Stdlib.List.prepend([ (1, "a") ], (1, 2))
-  => raises "Darklang.Stdlib.List.prepend's 2nd parameter `value` expects (Int64 * String), but got (Int64 * Int64) ((1, 2))"
+  => raises "Stdlib.List.prepend's 2nd parameter `value` expects (Int64 * String), but got (Int64 * Int64) ((1, 2))"

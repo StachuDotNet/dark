@@ -386,7 +386,7 @@ module UserDefinedAliases =
   // exception
   test rejects1 =
     Stdlib.Json.serialize<StringResult<Int64>>(Result.Error(1))
-    => raises "Darklang.Stdlib.Json.serialize's 1st parameter `value` expects Result<Int64, String>, but got Result<_, Int64> (Error(1))"
+    => raises "Stdlib.Json.serialize's 1st parameter `value` expects Result<Int64, String>, but got Result<_, Int64> (Error(1))"
 
 
 module Package =

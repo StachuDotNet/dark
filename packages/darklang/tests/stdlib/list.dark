@@ -1075,7 +1075,7 @@ test rejectsTuplesWithDifferentArity =
 
 test dropWhileRejectsNonBoolCondition =
   Stdlib.List.dropWhile([ 1, 2, 3, 4 ], fun _ -> 0 - 1)
-  => raises "Darklang.Stdlib.List.dropWhile's 2nd parameter `fn` returned Int64 (-1), but should return Bool"
+  => raises "Stdlib.List.dropWhile's 2nd parameter `fn` returned Int64 (-1), but should return Bool"
 
 
 test filterRejectsOptionCondition =
@@ -1084,17 +1084,17 @@ test filterRejectsOptionCondition =
     | 1 -> None
     | 2 -> false
     | 3 -> true)
-  => raises "Darklang.Stdlib.List.filter's 2nd parameter `f` returned Option<_> (None), but should return Bool"
+  => raises "Stdlib.List.filter's 2nd parameter `f` returned Option<_> (None), but should return Bool"
 
 
 test filterRejectsStringCondition =
   Stdlib.List.filter([ true, false, true ], fun _ -> "a")
-  => raises "Darklang.Stdlib.List.filter's 2nd parameter `f` returned String (\"a\"), but should return Bool"
+  => raises "Stdlib.List.filter's 2nd parameter `f` returned String (\"a\"), but should return Bool"
 
 
 test flattenRejectsScalarElements =
   Stdlib.List.flatten([ 1s32, 2s32, 3s32 ])
-  => raises "Darklang.Stdlib.List.flatten's 1st parameter `list` expects List<List<_>>, but got List<Int32> ([1s32, 2s32, 3s32])"
+  => raises "Stdlib.List.flatten's 1st parameter `list` expects List<List<_>>, but got List<Int32> ([1s32, 2s32, 3s32])"
 
 
 test flattenRejectsDifferentNestingDepths =
@@ -1104,17 +1104,17 @@ test flattenRejectsDifferentNestingDepths =
 
 test setAtRejectsWrongValueType =
   Stdlib.List.setAt([ 1, 2 ], 0, "x")
-  => raises "Darklang.Stdlib.List.setAt's 3rd parameter `value` expects Int64, but got String (\"x\")"
+  => raises "Stdlib.List.setAt's 3rd parameter `value` expects Int64, but got String (\"x\")"
 
 
 test interleaveRejectsMixedElementTypes =
   Stdlib.List.interleave([ "a", "b", "c" ], [ 0 ])
-  => raises "Darklang.Stdlib.List.interleave's 2nd parameter `lB` expects List<String>, but got List<Int64> ([0])"
+  => raises "Stdlib.List.interleave's 2nd parameter `lB` expects List<String>, but got List<Int64> ([0])"
 
 
 test interposeRejectsWrongSeparatorType =
   Stdlib.List.interpose([ "a", "b", "c" ], 0)
-  => raises "Darklang.Stdlib.List.interpose's 2nd parameter `sep` expects String, but got Int64 (0). Try wrapping it with `Stdlib.display`."
+  => raises "Stdlib.List.interpose's 2nd parameter `sep` expects String, but got Int64 (0). Try wrapping it with `Stdlib.display`."
 
 
 test allStopsAtTheFirstFalse =
@@ -1134,7 +1134,7 @@ test findFirstStopsAtTheFirstMatch =
 
 test allRejectsStringCondition =
   Stdlib.List.all([ 1, 2 ], fun _ -> "a")
-  => raises "Darklang.Stdlib.List.all's 2nd parameter `fn` returned String (\"a\"), but should return Bool"
+  => raises "Stdlib.List.all's 2nd parameter `fn` returned String (\"a\"), but should return Bool"
 
 
 test partitionKeepsOrderOverALongList =
@@ -1149,12 +1149,12 @@ test partitionKeepsOrderOverALongList =
 
 test partitionRejectsALaterStringCondition =
   Stdlib.List.partition([ 1, 2 ], fun x -> if x == 2 then "s" else true)
-  => raises "Darklang.Stdlib.List.partition's 2nd parameter `f` returned String (\"s\"), but should return Bool"
+  => raises "Stdlib.List.partition's 2nd parameter `f` returned String (\"s\"), but should return Bool"
 
 
 test partitionRejectsStringCondition =
   Stdlib.List.partition([ true, false, true ], fun _ -> "a")
-  => raises "Darklang.Stdlib.List.partition's 2nd parameter `f` returned String (\"a\"), but should return Bool"
+  => raises "Stdlib.List.partition's 2nd parameter `f` returned String (\"a\"), but should return Bool"
 
 
 test partitionRejectsOptionCondition =
@@ -1163,17 +1163,17 @@ test partitionRejectsOptionCondition =
     | 1 -> None
     | 2 -> false
     | 3 -> true)
-  => raises "Darklang.Stdlib.List.partition's 2nd parameter `f` returned Option<_> (None), but should return Bool"
+  => raises "Stdlib.List.partition's 2nd parameter `f` returned Option<_> (None), but should return Bool"
 
 
 test comparatorRejectsIntResult =
   Stdlib.List.sortWith([ 3, 1, 2 ], fun(_, _) -> 0)
-  => raises "Darklang.Stdlib.List.sortWith's 2nd parameter `fn` returned Int64 (0), but should return Stdlib.Ordering"
+  => raises "Stdlib.List.sortWith's 2nd parameter `fn` returned Int64 (0), but should return Stdlib.Ordering"
 
 
 test comparatorRejectsStringResult =
   Stdlib.List.sortWith([ 1, 2, 3 ], fun(_, _) -> "㧑༷釺")
-  => raises "Darklang.Stdlib.List.sortWith's 2nd parameter `fn` returned String (\"㧑༷釺\"), but should return Stdlib.Ordering"
+  => raises "Stdlib.List.sortWith's 2nd parameter `fn` returned String (\"㧑༷釺\"), but should return Stdlib.Ordering"
 
 
 test sortRefusesFunctions =
@@ -1183,7 +1183,7 @@ test sortRefusesFunctions =
 
 test takeWhileRejectsNonBoolCondition =
   Stdlib.List.takeWhile([ 1, 2, 3, 4 ], fun _ -> 0 - 1)
-  => raises "Darklang.Stdlib.List.takeWhile's 2nd parameter `fn` returned Int64 (-1), but should return Bool"
+  => raises "Stdlib.List.takeWhile's 2nd parameter `fn` returned Int64 (-1), but should return Bool"
 
 
 test uniqueByRejectsMixedElementTypes =

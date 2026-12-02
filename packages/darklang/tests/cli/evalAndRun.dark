@@ -559,7 +559,7 @@ test runtimeErrorsDescribePackageArguments = Instance.withInstance(fun i ->
     [ Instance.exitedWith(code, 1, "a runtime error exits nonzero")
       Stdlib.Cli.Tui.Text.stripSgr(Stdlib.String.trim(out))
       |> Stdlib.Test.equal(
-        "error: Darklang.Stdlib.List.length's 1st parameter `list` expects List<_>, but got String (\"not a list\")")
+        "error: Stdlib.List.length's 1st parameter `list` expects List<_>, but got String (\"not a list\")")
 
       Instance.doesNotSay(out, "Static type check failed", "no static gate") ]))
 

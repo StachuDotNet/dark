@@ -76,7 +76,7 @@ module List =
   module Errors =
     test rejects1 =
       Stdlib.Json.serialize<List<Int64>>((1, 2, "three"))
-      => raises "Darklang.Stdlib.Json.serialize's 1st parameter `value` expects List<Int64>, but got (Int64 * Int64 * String) ((1, 2, \"three\"))"
+      => raises "Stdlib.Json.serialize's 1st parameter `value` expects List<Int64>, but got (Int64 * Int64 * String) ((1, 2, \"three\"))"
 
 
     test parseErrors =
