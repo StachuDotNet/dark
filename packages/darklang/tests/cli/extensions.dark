@@ -136,10 +136,12 @@ let atTerminal(i: Instance.T, args: List<String>, typed: String): String =
 /// Nobody at a terminal can say yes, so turning one on allows nothing.
 test withoutATerminalNothingIsAllowed = withAsker(fun i ->
   let enabled = Instance.said(i, [ "ext", "on", "asker" ])
-  let (code, _) = Instance.ran(i, [ "asker" ])
+  let (code, denied) = Instance.ran(i, [ "asker" ])
   Stdlib.Test.all(
     [ Instance.says(enabled, "asker on", "it is on")
       Instance.says(enabled, "not allowed", "what it asks for is not")
+      Instance.says(denied, "dark ext on asker", "the denial says how to allow it")
+      Instance.doesNotSay(denied, "permissions approve", "not by approving its fn")
       if code != 0 then
         Stdlib.Test.Result.Pass
       else

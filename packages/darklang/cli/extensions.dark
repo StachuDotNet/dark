@@ -389,6 +389,17 @@ let offNote(branchId: Uuid, command: String): String =
   | _ -> ""
 
 
+/// The extension that is on, runs <param fn> for its commands, and asks for something it was not
+/// allowed: a denial there is fixed by `ext on`, not by an approval for the fn.
+let askingFor(branchId: Uuid, fn: String): Option<Extension> =
+  let exts = all(branchId)
+  let on = onNames(exts)
+  Stdlib.List.findFirst(exts, fun e ->
+    Stdlib.List.contains(on, e.name)
+    && (e.handlers == fn || Stdlib.List.any(e.adds, fun c -> c.run == fn))
+    && Stdlib.Bool.not(Stdlib.List.isEmpty(ungranted(e))))
+
+
 /// Run a command an extension adds, the way `dark run <fn>` runs one, with that extension's grants.
 let runAdded(state: AppState, e: Extension, c: Command, args: List<String>): AppState =
   let stale = staleGrants(e)

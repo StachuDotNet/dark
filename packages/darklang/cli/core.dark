@@ -509,7 +509,10 @@ module ExecutionError =
     | Denied(denied) ->
       match denied.entry, denied.rule with
       | Some(name), Some(rule) ->
-        entryDenial(accountID, branchId, name, denied.resource, rule, denied.anyArgsRule)
+        match Extensions.askingFor(branchId, name) with
+        | Some(e) ->
+          $"permission denied:\n  {denied.resource} is not allowed.\n\n{e.name} asks for it. At a terminal, this allows what it asks for:\n  dark ext on {e.name}"
+        | None -> entryDenial(accountID, branchId, name, denied.resource, rule, denied.anyArgsRule)
       | _ ->
         match denied.error with
         | UncaughtException(message, []) -> message
