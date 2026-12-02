@@ -204,10 +204,12 @@ module RuntimeError =
     | _ -> ""
 
 
-  /// <fn displayHint> for a value that went where a String was expected, and nothing otherwise.
+  /// <fn displayHint> for a value that went where a String was expected, `Stdlib.Utf8.encode` for a
+  /// String where Bytes were, and nothing otherwise.
   let stringExpectedHint(expected: ValueType, actual: ValueType): String =
-    match expected with
-    | Known(KTString) -> displayHint(actual)
+    match expected, actual with
+    | Known(KTString), _ -> displayHint(actual)
+    | Known(KTBytes), Known(KTString) -> ". `Stdlib.Utf8.encode` makes Bytes of a String."
     | _ -> ""
 
 

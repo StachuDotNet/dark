@@ -1059,6 +1059,21 @@ test failedRunsNameNoTraceWhenNotRecording = Instance.withInstance(fun i ->
       Instance.doesNotSay(runErr, "dark traces show", "run names no trace") ]))
 
 
+/// A String where Bytes go says how to make Bytes of it.
+test aStringForBytesNamesEncode = Instance.withInstance(fun i ->
+  let (code, out) =
+    Instance.ran(
+      i,
+      [ "eval", "Stdlib.Cli.FileSystem.writeFile(\"out.txt\", \"x\")" ])
+
+  Stdlib.Test.all(
+    [ Instance.exitedWith(code, 1, out)
+      Instance.says(
+        out,
+        "expects Bytes, but got String (\"x\"). `Stdlib.Utf8.encode` makes Bytes of a String.",
+        "the hint") ]))
+
+
 /// A refusal says what was not allowed and how to allow it; its trace would add nothing.
 test aRefusalNamesNoTrace = Cli.Tests.Traces.withTraces(fun i ->
   let read = "Stdlib.Cli.FileSystem.readFileAsString(\"/etc/hostname\")"

@@ -111,6 +111,13 @@ module PostfixUnwrap =
       [ "TypeMismatch: In the function's return value: expected String, got Int64 (wrap it in `Stdlib.display`)" ])
 
 
+  // A String handed where Bytes are expected names the encoding.
+  test stringWhereBytesExpectedNamesEncode =
+    issues("let f(s: String): Bytes = s", "f")
+    |> Stdlib.Test.equal(
+      [ "TypeMismatch: In the function's return value: expected Bytes, got String (`Stdlib.Utf8.encode` makes Bytes of a String)" ])
+
+
   // An operator given an Int64 and a Float64 says both sides must match and how to convert.
   test mixedNumbersNameTheOperatorAndTheConversion =
     Stdlib.Test.all(
