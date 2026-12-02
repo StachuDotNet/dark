@@ -826,7 +826,11 @@ let private callSyntaxTests =
         Expect.equal
           (hint "f 1 2")
           [ "write `f(1, 2)` rather than `f 1 2`" ]
-          "with as many arguments as were written")
+          "with as many arguments as were written"
+        Expect.equal
+          (hint "Me.Hi.greet Ada None")
+          [ "write `Me.Hi.greet(\"Ada\", None)` rather than `Me.Hi.greet Ada None`" ]
+          "a capitalized word alone is the word, unless it is a case")
       testCase "a constructor's fields go in parentheses" (fun _ ->
         Expect.equal
           (hint "Ok 5")

@@ -2428,7 +2428,20 @@ and private parseSpacedApp
         related = []
         hint =
           let shown = writtenOrPlaceholders state (List.map WT.exprRange args)
-          let commaList = String.concat ", " shown
+          // `greet Ada` meant the word: a capitalized name alone is no value unless it is a case
+          let asValue (word : string) =
+            let bare =
+              word <> ""
+              && System.Char.IsUpper word[0]
+              && word
+                 |> Seq.forall (fun c -> System.Char.IsLetterOrDigit c || c = '_')
+            if
+              bare && not (List.contains word [ "None"; "Some"; "Ok"; "Error" ])
+            then
+              $"\"{word}\""
+            else
+              word
+          let commaList = shown |> List.map asValue |> String.concat ", "
           let spaceList = String.concat " " shown
           Some
             $"write `{calleeText}({commaList})` rather than `{calleeText} {spaceList}`" }
