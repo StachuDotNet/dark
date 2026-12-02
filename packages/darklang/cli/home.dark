@@ -153,7 +153,13 @@ let withNames(h: Session, line: String): String =
     else
       ""
 
-  it + bound + line
+  if it == "" && bound == "" then
+    line
+  else
+    // a line that does not parse fails on its own, so its error points into what was typed
+    match LanguageTools.Parser.Parse.diagnostics(line) with
+    | [] -> it + bound + line
+    | _ -> line
 
 
 let isCommand(app: AppState, name: String): Bool =
@@ -238,6 +244,13 @@ let bind(app: AppState, line: String, name: String, rhs: String): AppState =
       | Error(_) -> Repl.Binding { name = name, source = rhs, value = rendered, captured = false }
 
     Stdlib.printLine($"{name} = {binding.value}")
+    if binding.captured then
+      ()
+    else
+      Stdlib.printLine(
+        Stdlib.Cli.UI.Colors.dimText(
+          $"  {name} runs again on each line that uses it: its value has no form as code"))
+
     let h = app.home
     let it = Stdlib.Cli.Tui.Text.stripSgr(rendered)
     next(

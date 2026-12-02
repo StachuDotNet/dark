@@ -301,6 +301,27 @@ test letBindsForTheSession = Instance.withKernelOnly(fun i ->
       Instance.doesNotSay(shown, "ext on tracing", "offers no trace") ]))
 
 
+/// A binding whose value has no form as code says it runs again, and a line that does not parse
+/// points into what was typed, not into the bindings put before it.
+val rerunKeys =
+  [ "let t = Stdlib.DateTime.now()"
+    "\\r"
+    "let xs = [ 1 ]"
+    "\\r"
+    "xs |> )"
+    "\\r"
+    "\\033" ]
+
+
+test aBindingThatRunsAgainSaysSo = Instance.withKernelOnly(fun i ->
+  let shown = Cli.Tests.Extensions.pressed(i, [], rerunKeys)
+  Stdlib.Test.all(
+    [ Instance.says(shown, "t runs again on each line that uses it", "the mark")
+      Instance.doesNotSay(shown, "xs runs again", "not on a value")
+      Instance.says(shown, "1 | xs |> )", "the line as typed")
+      Instance.doesNotSay(shown, "3 | xs", "not shifted") ]))
+
+
 /// A line that reads a file is refused in one line, enter allows that file alone, and enter runs
 /// the line again. Its folder is offered only after that.
 val readKeys =
