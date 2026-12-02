@@ -277,8 +277,8 @@ test aTypoIsOneKeyToFix = Instance.withKernelOnly(fun i ->
       Instance.says(shown, "hi Ada", "and enter ran it") ]))
 
 
-/// A line that reads a file is refused in one line, enter allows its folder, and enter runs the
-/// line again.
+/// A line that reads a file is refused in one line, enter allows that file alone, and enter runs
+/// the line again. Its folder is offered only after that.
 val readKeys =
   [ "Stdlib.Cli.FileSystem.readFileAsString(\"/etc/hostname\")"
     "\\r"
@@ -299,13 +299,18 @@ test aDenialIsOneKeyToAllow = Instance.withKernelOnly(fun i ->
       Instance.doesNotSay(shown, "Agents:", "in one line")
       Instance.says(
         shown,
-        "> permissions allow file read '/etc'",
-        "enter allowed its folder")
+        "> permissions allow file read '/etc/hostname'",
+        "enter allowed the file alone")
 
       Instance.says(shown, "Ok(", "and enter read it")
 
-      Instance.says(listed, "/etc", "the folder is allowed")
-      Instance.doesNotSay(listed, "/etc/hostname", "not the file alone") ]))
+      Instance.says(
+        shown,
+        "permissions allow file read '/etc'",
+        "then its folder is offered")
+
+      Instance.says(listed, "/etc/hostname", "the file is allowed")
+      Instance.doesNotSay(listed, "'/etc'", "and not its folder") ]))
 
 
 /// A newcomer's first five minutes at a terminal, beat by beat: each key is their own code, a

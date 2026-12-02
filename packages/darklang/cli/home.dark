@@ -12,6 +12,9 @@ type Session =
     /// A line refused because its extension was off, offered again once that is on.
     refused: String
 
+    /// The rule for a refused file's folder, offered once the file alone was allowed and the line ran.
+    wider: String
+
     /// The first session's lines still to come, on a store with nothing of yours in it yet.
     steps: List<String>
 
@@ -23,7 +26,8 @@ type Session =
 
 
 let off(): Session =
-  Session { on = false, suggestion = "", refused = "", steps = [], screen = "", it = "" }
+  Session
+    { on = false, suggestion = "", refused = "", wider = "", steps = [], screen = "", it = "" }
 
 
 /// A first session, one line at a time.
@@ -180,7 +184,21 @@ let run(app: AppState, line: String): AppState =
           next(app, line, "eval", true, "", fixed)
         | None ->
           Stdlib.printErrorLine("Error: " + failureText(app, err))
-          next(app, line, "eval", true, "", afterFailure(app, line, err, traceId))
+          let wider =
+            match err with
+            | Denied(d) when Stdlib.Option.isNone(d.entry) ->
+              d.folderRule
+              |> Stdlib.Option.map(fun f -> "permissions allow " + f)
+              |> Stdlib.Option.withDefault("")
+            | _ -> ""
+
+          next(
+            { app with home = { app.home with wider = wider } },
+            line,
+            "eval",
+            true,
+            "",
+            afterFailure(app, line, err, traceId))
 
 
 /// What a failed line says. A denial that one rule covers is one line, since enter offers the rule.
@@ -228,10 +246,8 @@ let afterFailure(
         | None -> "traces show " + id
       | None -> ""
   | Denied(d) ->
-    // a file's folder, since the next line usually reads its neighbour
-    match d.entry, d.folderRule, d.rule with
-    | None, Some(folder), _ -> "permissions allow " + folder
-    | None, None, Some(rule) -> "permissions allow " + rule
+    match d.entry, d.rule with
+    | None, Some(rule) -> "permissions allow " + rule
     | _ -> ""
   | _ -> ""
 
@@ -260,7 +276,8 @@ let failingFn(branchId: Uuid, err: ExecutionError.ExecutionError): Option<String
 
 
 /// What to offer after <param line>: the command a refusal named, the line that was refused once its
-/// extension is on or what it needed is allowed, the next first step, a call of the fn just saved, then a commit of what was saved.
+/// extension is on or what it needed is allowed, then the wider rule for a refused file's folder,
+/// the next first step, a call of the fn just saved, then a commit of what was saved.
 let next(
   app: AppState,
   line: String,
@@ -276,6 +293,10 @@ let next(
     | Off(e) -> e.name
     | _ -> ""
 
+  // the refused line just ran with the narrow rule; the folder is the next option
+  let offerWider =
+    h.wider != "" && h.refused == "" && Stdlib.Bool.not(failed) && Stdlib.Bool.not(unblocks(line))
+
   let (suggestion, refused) =
     if unblocks(fix) then
       // offered again once it is on, or allowed
@@ -286,6 +307,8 @@ let next(
       ($"ext on {offIn}", line)
     else if unblocks(line) && h.refused != "" && Stdlib.Bool.not(failed) then
       (h.refused, "")
+    else if offerWider then
+      (h.wider, "")
     else
       match Stdlib.List.head(steps) with
       | Some(s) -> (s, h.refused)
@@ -293,7 +316,13 @@ let next(
 
   { app with
       exitCode = 0
-      home = { h with suggestion = suggestion, refused = refused, steps = steps, screen = screen } }
+      home =
+        { h with
+            suggestion = suggestion
+            refused = refused
+            wider = if offerWider || failed && fix == "" then "" else h.wider
+            steps = steps
+            screen = screen } }
 
 
 let unblocks(line: String): Bool =
