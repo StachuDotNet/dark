@@ -569,3 +569,21 @@ test anEffectRowByName = Instance.withKernelOnly(fun i ->
       Instance.says(allowed, "file read", "a yes allows it")
       Instance.doesNotSay(removed, "file read", "and off removes it") ]))
 
+
+/// Piped, a walk-through still shows each step's output as a person reads it, not as tab-separated
+/// records.
+test explainPipedShowsThePersonsForm = Instance.withKernelOnly(fun i ->
+  let _ = Instance.output(i, [ "ext", "on", "history" ])
+  let piped =
+    Instance.call(
+      i,
+      Instance.Call
+        { args = [ "ext", "explain", "history" ]
+          stdin = None
+          env = [ ("DARK_OUTPUT", "plain") ]
+          tty = false })
+
+  let out = piped.stdout
+  Stdlib.Test.all(
+    [ Instance.says(out, "On branch main", "the status a person sees")
+      Instance.doesNotSay(out, "branch\tmain", "not its plain records") ]))

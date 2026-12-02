@@ -652,7 +652,10 @@ let captured(app: AppState, command: List<String>): List<String> =
   match command with
   | [] -> []
   | [name, ...args] ->
-    let out = Workbench.captureOutput(fun () -> Registry.executeCommand(name, app, args))
+    // read as prose beside the step, so in the person's form even when this is piped
+    let out =
+      Workbench.captureOutput(fun () -> Registry.executeCommand(name, app, [ "--pretty", ...args ]))
+
     Stdlib.String.splitOnNewline(out)
     |> Stdlib.List.map(fun l -> Stdlib.String.trimEnd(Stdlib.Cli.Tui.Text.stripSgr(l)))
     |> Stdlib.List.filter(fun l -> Stdlib.String.trim(l) != "")
@@ -1311,6 +1314,19 @@ module Tree =
       None
 
 
+  /// <param lines> wrapped at <param width> rather than cut off at the screen's edge.
+  let fitted(width: Int64, lines: List<(Ink * String)>): List<(Ink * String)> =
+    lines
+    |> Stdlib.List.map(fun((ink, l)) ->
+      if Stdlib.String.length(l) <= width then
+        [ (ink, l) ]
+      else
+        let body = Stdlib.String.trimStart(l)
+        let lead = Stdlib.String.dropLast(l, Stdlib.String.length(body))
+        Text.wrap(width, lead, body) |> Stdlib.List.map(fun w -> (ink, w)))
+    |> Stdlib.List.flatten
+
+
   /// The whole screen as lines, at <param width> columns: the tree, a rule, then the selected row.
   let picture(m: Model, width: Int64): List<(Ink * String)> =
     let tree =
@@ -1378,7 +1394,8 @@ module Tree =
             [ (Ink.Plain, "")
               (Ink.Plain, "Allow them, each for its own commands only?   y yes   n not now") ] ])
 
-    Stdlib.List.flatten([ header(m.exts, m.on), tree, [ rule ], detail ])
+    Stdlib.List.flatten(
+      [ fitted(width, header(m.exts, m.on)), tree, [ rule ], fitted(width, detail) ])
 
 
   let body(m: Model, width: Int64): Stdlib.Cli.UI.Node.Node<Msg> =

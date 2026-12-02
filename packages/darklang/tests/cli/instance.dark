@@ -181,7 +181,9 @@ let tryCall(
     Stdlib.List.flatten([ terminal, env(i), c.env ])
     |> Stdlib.List.map(fun((k, v)) -> $"{k}={v}")
 
-  let direct = Stdlib.List.flatten([ envArgs, [ i.cli ], c.args ])
+  // at a terminal, questions are asked whatever the runner's environment says
+  let unset = if c.tty then [ "-u", "CI", "-u", "DARK_NO_INPUT" ] else []
+  let direct = Stdlib.List.flatten([ unset, envArgs, [ i.cli ], c.args ])
   let line =
     Stdlib.List.prepend(direct, "/usr/bin/env")
     |> Stdlib.List.map(Stdlib.Cli.Process.shellQuote)
