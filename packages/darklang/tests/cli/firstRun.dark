@@ -270,6 +270,31 @@ test aTypoIsOneKeyToFix = Instance.withKernelOnly(fun i ->
       Instance.says(shown, "hi Ada", "and enter ran it") ]))
 
 
+/// A line that reads a file is refused in one line, enter allows that file, and enter runs the line
+/// again.
+val readKeys =
+  [ "Stdlib.Cli.FileSystem.readFileAsString(\"/etc/hostname\")"
+    "\\r"
+    "\\r"
+    "\\r"
+    "\\033" ]
+
+
+test aDenialIsOneKeyToAllow = Instance.withKernelOnly(fun i ->
+  let shown = Cli.Tests.Extensions.pressed(i, [], readKeys)
+  let listed = Instance.said(i, [ "permissions", "list" ])
+  Stdlib.Test.all(
+    [ Instance.says(
+        shown,
+        "Error: reading `/etc/hostname` is not allowed.",
+        "the denial")
+
+      Instance.doesNotSay(shown, "Agents:", "in one line")
+      Instance.says(shown, "> permissions allow file read", "enter allowed it")
+      Instance.says(shown, "Ok(", "and enter read it")
+      Instance.says(listed, "/etc/hostname", "that file only") ]))
+
+
 /// A newcomer's first five minutes at a terminal, beat by beat: each key is their own code, a
 /// command they typed, or an enter on the dim suggestion. Saving and calling a fn, a typo and its
 /// fix, `it`, a peek at a signature, a failure and its trace, and history turned on to commit.

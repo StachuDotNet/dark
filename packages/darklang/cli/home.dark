@@ -176,8 +176,16 @@ let run(app: AppState, line: String): AppState =
           let fixed = Stdlib.String.join([ command, ...args ], " ")
           next(app, line, "eval", true, "", fixed)
         | None ->
-          Stdlib.printErrorLine("Error: " + Eval.failureText(app, err))
+          Stdlib.printErrorLine("Error: " + failureText(app, err))
           next(app, line, "eval", true, "", afterFailure(app, line, err, traceId))
+
+
+/// What a failed line says. A denial that one rule covers is one line, since enter offers the rule.
+let failureText(app: AppState, err: ExecutionError.ExecutionError): String =
+  match err with
+  | Denied(d) when Stdlib.Option.isNone(d.entry) && Stdlib.Option.isSome(d.rule) ->
+    $"{d.resource} is not allowed."
+  | _ -> Eval.failureText(app, err)
 
 
 /// The command <param cmd> nearly was, when a line that starts with it failed for want of a
@@ -190,8 +198,8 @@ let commandMeant(app: AppState, cmd: String, err: ExecutionError.ExecutionError)
   | _ -> None
 
 
-/// What to offer after <param line> failed: the line with the name it meant, the run's trace, or
-/// tracing to keep one.
+/// What to offer after <param line> failed: the line with the name it meant, the rule that allows
+/// what was denied, the run's trace, or tracing to keep one.
 let afterFailure(
   app: AppState,
   line: String,
@@ -216,6 +224,10 @@ let afterFailure(
         | Some(fn) -> $"traces show {fn} {id}"
         | None -> "traces show " + id
       | None -> ""
+  | Denied(d) ->
+    match d.entry, d.rule with
+    | None, Some(rule) -> "permissions allow " + rule
+    | _ -> ""
   | _ -> ""
 
 
@@ -243,7 +255,7 @@ let failingFn(branchId: Uuid, err: ExecutionError.ExecutionError): Option<String
 
 
 /// What to offer after <param line>: the command a refusal named, the line that was refused once its
-/// extension is on, the next first step, a call of the fn just saved, then a commit of what was saved.
+/// extension is on or what it needed is allowed, the next first step, a call of the fn just saved, then a commit of what was saved.
 let next(
   app: AppState,
   line: String,
@@ -260,14 +272,14 @@ let next(
     | _ -> ""
 
   let (suggestion, refused) =
-    if turnsOn(fix) then
-      // offered again once the extension is on
+    if unblocks(fix) then
+      // offered again once it is on, or allowed
       (fix, line)
     else if fix != "" then
       (fix, h.refused)
     else if offIn != "" then
       ($"ext on {offIn}", line)
-    else if turnsOn(line) && h.refused != "" && Stdlib.Bool.not(failed) then
+    else if unblocks(line) && h.refused != "" && Stdlib.Bool.not(failed) then
       (h.refused, "")
     else
       match Stdlib.List.head(steps) with
@@ -279,9 +291,10 @@ let next(
       home = { h with suggestion = suggestion, refused = refused, steps = steps, screen = screen } }
 
 
-let turnsOn(line: String): Bool =
+let unblocks(line: String): Bool =
   match words(line) with
   | ["ext", "on", ...] -> true
+  | ["permissions", "allow", ...] -> true
   | _ -> false
 
 
