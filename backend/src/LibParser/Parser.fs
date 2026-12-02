@@ -2213,13 +2213,16 @@ and parseLet (state : ParserState) (i : int) : WT.Expr * int =
     // the value is an offside block, not a single expr, so a multi-statement
     // binding (`let x =\n  doThing ()\n  result`) sequences instead of gluing
     // the following statement onto the first as an application argument.
+    let errorsBefore = state.diagnostics.Count
     let (value, m) = parseBlock state k
     // `in` is optional
     let m = if tok state m = TIn then m + 1 else m
     let (body, p) =
       match tok state m, pat with
       // `let x = 5` alone, as typed to `dark eval`: say what a let is for, once
-      | TEOF, WT.LPVariable(_, name) when not state.abandoned ->
+      | TEOF, WT.LPVariable(_, name) when
+        not state.abandoned && state.diagnostics.Count = errorsBefore
+        ->
         let at = zeroWidthAtEnd (WT.exprRange value)
         state.diagnostics.Add
           { code = DiagnosticCode.expected
