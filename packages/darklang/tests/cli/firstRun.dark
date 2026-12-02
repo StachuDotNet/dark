@@ -359,6 +359,21 @@ test spacedCasesAndLambdasAreOneKeyToFix = Instance.withKernelOnly(fun i ->
       Instance.says(shown, "\n123\n", "enter ran the lambda it meant") ]))
 
 
+/// A call of the standard library's fn without `Stdlib.` names it, and enter runs it.
+val bareStdlibKeys = [ "printLine(\"hi\")", "\\r", "\\r", "\\033" ]
+
+
+test aBareStdlibCallIsOneKeyToFix = Instance.withKernelOnly(fun i ->
+  let shown = Cli.Tests.Extensions.pressed(i, [], bareStdlibKeys)
+  Stdlib.Test.all(
+    [ Instance.says(
+        shown,
+        "Did you mean `Stdlib.printLine`?",
+        "the name it meant")
+
+      Instance.says(shown, "\nhi\n", "and enter ran it") ]))
+
+
 /// A line that reads a file is refused in one line, enter allows that file alone, and enter runs
 /// the line again. Its folder is offered only after that.
 val readKeys =

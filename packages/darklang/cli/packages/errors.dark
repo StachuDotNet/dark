@@ -333,6 +333,19 @@ let didYouMean(branchId: Uuid, originalName: List<String>): List<String> =
       | names -> names
 
 
+/// The standard library's fn a name that is no variable probably meant: the one by that name, or
+/// those spelled near it or that are its word for it. `print` is `Stdlib.print`.
+let variableMeant(branchId: Uuid, name: String): List<String> =
+  let (_, _, _, fns, _, _, _) = Query.allDirectDescendantNames(branchId, [ "Darklang", "Stdlib" ])
+  let names =
+    if Stdlib.List.contains(fns, name) then
+      [ name ]
+    else
+      LanguageTools.Suggest.near(name, fns, Search.wordSynonyms(name)) |> Stdlib.List.take(3)
+
+  names |> Stdlib.List.map(fun n -> "Stdlib." + n)
+
+
 /// Prints every parse diagnostic, so one save shows all there is to fix. Returns true when
 /// parsing failed.
 let reportParseErrors(diagnostics: List<(LanguageTools.Parser.Range * String)>): Bool =

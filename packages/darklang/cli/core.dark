@@ -408,12 +408,16 @@ module ExecutionError =
   /// somewhere else or a name near it exists; the same hint `dark fn` gives
   /// (<fn Packages.Errors.didYouMean>).
   let nameSuggestion(branchId: Uuid, rte: LanguageTools.RuntimeTypes.RuntimeError.Error): String =
-    match rte with
-    | ParseTimeNameResolution(originalName, NotFound) ->
-      match LanguageTools.Suggest.sentence(Packages.Errors.didYouMean(branchId, originalName)) with
-      | "" -> ""
-      | text -> ". " + text
-    | _ -> ""
+    let meant =
+      match rte with
+      | ParseTimeNameResolution(originalName, NotFound) ->
+        Packages.Errors.didYouMean(branchId, originalName)
+      | VariableNotFound(name) -> Packages.Errors.variableMeant(branchId, name)
+      | _ -> []
+
+    match LanguageTools.Suggest.sentence(meant) with
+    | "" -> ""
+    | text -> ". " + text
 
 
   /// Why <param name> was denied <param resource>, and how to allow <param rule>, or, for a

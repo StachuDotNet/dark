@@ -331,7 +331,11 @@ let afterFailure(
       Stdlib.String.replaceAll(line, written, meant)
     | _ -> ""
   // a name that is not there is a slip in the line, not something a trace would explain
-  | Runtime(VariableNotFound(_), _, _) -> ""
+  | Runtime(VariableNotFound(name), _, _) ->
+    match Packages.Errors.variableMeant(app.currentBranchId, name) with
+    | [meant] when Stdlib.String.contains(line, name + "(") ->
+      Stdlib.String.replaceAll(line, name + "(", meant + "(")
+    | _ -> ""
   | Runtime(_, _, _) ->
     if Extensions.isOff(app.currentBranchId, "traces") then
       "ext on tracing"
