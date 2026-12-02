@@ -534,9 +534,8 @@ let turnOn(exts: List<Extension>, name: String): Result<List<Extension>, String>
   match find(exts, name) with
   | None -> Error($"No extension called `{name}`.")
   | Some(_)
-    when Stdlib.Cli.OS.isBrowser()
-         && Stdlib.List.any(withNeeds(exts, name, []), fun n ->
-           Stdlib.List.contains(notInTabExts, n)) ->
+    when Stdlib.List.any(withNeeds(exts, name, []), fun n ->
+           Stdlib.Option.map(find(exts, n), notForTab) == Some(true)) ->
     Error($"{name} is for Dark installed on a machine, not in a browser tab.")
   | Some(_) ->
     let on = onNames(exts)
@@ -836,7 +835,7 @@ let rows(exts: List<Extension>): List<Row> =
 let tag(e: Extension): String =
   if e.fake != "" then
     "not built"
-  else if Stdlib.Cli.OS.isBrowser() && Stdlib.List.contains(notInTabExts, e.name) then
+  else if notForTab(e) then
     "not in a tab"
   else if Stdlib.List.isEmpty(e.asks) then
     ""
@@ -1003,8 +1002,20 @@ let plainRows(exts: List<Extension>): List<String> =
 /// `dark permissions allow <rule>`, and it covers all of your code, not one extension's commands.
 type Effect =
   { name: String
+
     blurb: String
-    rule: LanguageTools.Permissions.Rule }
+
+    rule: LanguageTools.Permissions.Rule
+
+    /// What to look at before turning it on: the docs of what it lets your code do.
+    peeks: List<Peek> }
+
+
+/// A row under the extensions: a rule of the policy, or a group of builtin fns that rule lets your
+/// code call. A group row answers for its rule: turning it on or off turns the rule.
+type EffectRow =
+  | Allows(Effect)
+  | Calls(Effect, prefix: String, count: Int64)
 
 
 /// The rules of the `local-dev` profile, for the folder `dark` runs in, one row each. None in a
@@ -1017,19 +1028,21 @@ let effects(): List<Effect> =
     [ Effect
         { name = "read-here"
           blurb = "Read files in this folder"
-          rule =
-            LanguageTools.Permissions.Rule.FileRead(LanguageTools.Permissions.Scope.Only(here)) }
+          rule = LanguageTools.Permissions.Rule.FileRead(LanguageTools.Permissions.Scope.Only(here))
+          peeks = fileFns }
 
       Effect
         { name = "write-here"
           blurb = "Write files in this folder"
           rule =
-            LanguageTools.Permissions.Rule.FileWrite(LanguageTools.Permissions.Scope.Only(here)) }
+            LanguageTools.Permissions.Rule.FileWrite(LanguageTools.Permissions.Scope.Only(here))
+          peeks = fileFns }
 
       Effect
         { name = "web"
           blurb = "Fetch pages over HTTPS, from any host"
-          rule = Permissions.Profiles.httpsGet }
+          rule = Permissions.Profiles.httpsGet
+          peeks = [ Peek { label = "fetching a page", command = [ "docs", "http-client" ] } ] }
 
       Effect
         { name = "serve"
@@ -1037,13 +1050,47 @@ let effects(): List<Effect> =
           rule =
             LanguageTools.Permissions.Rule.HttpServer(
               LanguageTools.Permissions.Scope.Only("127.0.0.1"),
-              LanguageTools.Permissions.Scope.All) }
+              LanguageTools.Permissions.Scope.All)
+          peeks = [ Peek { label = "serving HTTP", command = [ "docs", "http-server" ] } ] }
 
       Effect
         { name = "store-writes"
           blurb = "Save and change items in the store"
           rule =
-            LanguageTools.Permissions.Rule.Effect(LanguageTools.Permissions.Effect.PackageWrite) } ]
+            LanguageTools.Permissions.Rule.Effect(LanguageTools.Permissions.Effect.PackageWrite)
+          peeks = [ Peek { label = "the store", command = [ "docs", "packages" ] } ] } ]
+
+
+val fileFns =
+  [ Peek { label = "the file fns", command = [ "docs", "signatures", "Stdlib.Cli.File" ] }
+    Peek { label = "the folder fns", command = [ "docs", "signatures", "Stdlib.Cli.Dir" ] } ]
+
+
+/// The groups of builtin fns that need what <param e> allows, and how many of each.
+let groupsOf(builtins: List<LanguageTools.BuiltinFunction>, e: Effect): List<(String * Int64)> =
+  builtins
+  |> Stdlib.List.filter(fun f ->
+    Stdlib.List.any(f.effects, fun x -> LanguageTools.Permissions.ruleCovers(e.rule, x)))
+  |> Stdlib.List.fold(Stdlib.Dict.empty, fun(acc, f) ->
+    let g = Builtins.extractGroup(f.name.name)
+    Stdlib.Dict.set(acc, g, Stdlib.Option.withDefault(Stdlib.Dict.get(acc, g), 0) + 1))
+  |> Stdlib.Dict.toEntries
+
+
+/// Every rule's row, each followed by the builtin groups it lets your code call.
+let effectRows(effects: List<Effect>): List<EffectRow> =
+  let builtins = LanguageTools.allBuiltinFns()
+  effects
+  |> Stdlib.List.map(fun e ->
+    [ EffectRow.Allows(e)
+      ...groupsOf(builtins, e) |> Stdlib.List.map(fun((g, n)) -> EffectRow.Calls(e, g, n)) ])
+  |> Stdlib.List.flatten
+
+
+let effectOfRow(r: EffectRow): Effect =
+  match r with
+  | Allows(e) -> e
+  | Calls(e, _, _) -> e
 
 
 // a row's root is the working folder, already absolute as a saved rule's is, so it is compared as it
@@ -1093,6 +1140,14 @@ let effectLine(e: Effect, width: Int64): String =
     (Stdlib.String.slice(line, 0, width - 1) |> Stdlib.Result.withDefault(line)) + "…"
 
 
+let effectRowLine(r: EffectRow, width: Int64): String =
+  match r with
+  | Allows(e) -> effectLine(e, width)
+  | Calls(_, prefix, n) ->
+    let fns = if n == 1 then "builtin fn" else "builtin fns"
+    $"      {Builtins.getDisplayName(prefix)}: {Stdlib.display(n)} {fns}"
+
+
 let effectFacts(exts: List<Extension>, e: Effect): List<String> =
   let rule = effectRule(e)
   let toggle =
@@ -1115,6 +1170,33 @@ val effectsHeading = "Your own code may"
 
 let findEffect(name: String): Option<Effect> =
   effects() |> Stdlib.List.findFirst(fun e -> e.name == name)
+
+
+/// `dark ext explain <row>`: what the rule allows, the builtin groups it lets your code call, who
+/// asks for it, then what to peek at.
+let effectExplain(exts: List<Extension>, e: Effect): List<String> =
+  let groups =
+    groupsOf(LanguageTools.allBuiltinFns(), e)
+    |> Stdlib.List.map(fun((g, n)) -> $"{Builtins.getDisplayName(g)} ({Stdlib.display(n)})")
+    |> Stdlib.String.join(", ")
+
+  let calls =
+    if groups == "" then
+      []
+    else
+      labelled("  lets call", 13, groups + " builtin fns")
+
+  let peeks =
+    match e.peeks with
+    | [] -> []
+    | ps ->
+      [ ""
+        "Peek at"
+        ...ps
+        |> Stdlib.List.indexedMap(fun(i, p) ->
+          $"  {Stdlib.display(i + 1)}  dark {Stdlib.String.join(p.command, " ")}    {p.label}") ]
+
+  Stdlib.List.flatten([ [ $"{e.name}: {e.blurb}" ], effectFacts(exts, e), calls, peeks ])
 
 
 let effectShow(exts: List<Extension>, e: Effect): List<String> =
@@ -1184,11 +1266,17 @@ module Tree =
       /// What was on before each change here, newest first, for `u`: extensions and effects, by name.
       past: List<List<String>>
 
-      /// The rows under the extensions: what your own code may do.
+      /// The rules under the extensions: what your own code may do.
       effects: List<Effect>
 
-      /// The extension whose walk-through is showing: its peeks run on 1-4.
-      explaining: Option<Extension> }
+      /// Their rows: each rule, then the builtin groups it lets your code call.
+      effectRows: List<EffectRow>
+
+      /// The rule whose builtin groups show under it: the one the cursor is on.
+      opened: String
+
+      /// What the walk-through that is showing offers to peek at, on 1-4.
+      peeking: List<Peek> }
 
 
   let init(app: AppState, exts: List<Extension>): Model =
@@ -1207,20 +1295,22 @@ module Tree =
         asking = []
         past = []
         effects = effects()
-        explaining = None }
+        effectRows = effectRows(effects())
+        opened = ""
+        peeking = [] }
 
 
   /// The walk-through, as `dark ext explain <name>` prints it: the tree runs that command
   /// and shows what it said, so the same words are there without a screen.
   let explainHere(m: Model, e: Extension): Model =
     let said = ran(m.app, [ "ext", "explain", e.name ])
-    { m with note = said, explaining = Some(e) }
+    { m with note = said, peeking = peeksOf(m.exts, e) }
 
 
-  let runPeek(m: Model, e: Extension, k: String): Model =
+  let runPeek(m: Model, k: String): Model =
     match Stdlib.Int64.parse(k) with
     | Ok(n) ->
-      match Stdlib.List.getAt(peeksOf(m.exts, e), n - 1) with
+      match Stdlib.List.getAt(m.peeking, n - 1) with
       | Some(p) -> { m with note = ran(m.app, p.command) }
       | None -> m
     | Error(_) -> m
@@ -1230,8 +1320,21 @@ module Tree =
     Stdlib.List.getAt(rows(m.exts), m.cursor) |> Stdlib.Option.map(fun r -> r.ext)
 
 
+  /// The rows under the extensions as they show: every rule, and the opened one's groups.
+  let shownRows(m: Model): List<EffectRow> =
+    m.effectRows
+    |> Stdlib.List.filter(fun r ->
+      match r with
+      | Allows(_) -> true
+      | Calls(e, _, _) -> e.name == m.opened)
+
+
+  let selectedRow(m: Model): Option<EffectRow> =
+    Stdlib.List.getAt(shownRows(m), m.cursor - Stdlib.List.length(rows(m.exts)))
+
+
   let selectedEffect(m: Model): Option<Effect> =
-    Stdlib.List.getAt(m.effects, m.cursor - Stdlib.List.length(rows(m.exts)))
+    selectedRow(m) |> Stdlib.Option.map(effectOfRow)
 
 
   /// What is on, extensions and effects, as undo compares it.
@@ -1368,8 +1471,24 @@ module Tree =
 
 
   let move(m: Model, by: Int64): Model =
-    let last = Stdlib.List.length(rows(m.exts)) + Stdlib.List.length(m.effects) - 1
-    { m with cursor = Stdlib.max(0, Stdlib.min(last, m.cursor + by)), note = [], explaining = None }
+    let first = Stdlib.List.length(rows(m.exts))
+    let last = first + Stdlib.List.length(shownRows(m)) - 1
+    let moved =
+      { m with cursor = Stdlib.max(0, Stdlib.min(last, m.cursor + by)), note = [], peeking = [] }
+
+    // the rule under the cursor opens; the cursor stays on the same row as the rows around it change
+    match selectedRow(moved) with
+    | None -> { moved with opened = "" }
+    | Some(row) ->
+      let opened = { moved with opened = (effectOfRow(row)).name }
+      let at =
+        shownRows(opened)
+        |> Stdlib.List.indexedMap(fun(i, r) -> (i, r))
+        |> Stdlib.List.findFirst(fun((_, r)) -> r == row)
+        |> Stdlib.Option.map(fun((i, _)) -> first + i)
+        |> Stdlib.Option.withDefault(moved.cursor)
+
+      { opened with cursor = at }
 
 
   let paneHere(m: Model, e: Extension): Option<Pane> =
@@ -1398,17 +1517,24 @@ module Tree =
       rows(m.exts)
       |> Stdlib.List.indexedMap(fun(i, r) ->
         let line = rowLine(r, m.on, width - 4)
-        if i == m.cursor then (Ink.Cursor, "> " + line) else (Ink.Plain, "  " + line))
+        if i == m.cursor then
+          (Ink.Cursor, "> " + line)
+        else if notForTab(r.ext) then
+          (Ink.Dim, "  " + line)
+        else
+          (Ink.Plain, "  " + line))
 
     let first = Stdlib.List.length(rows(m.exts))
     let effectRows =
-      m.effects
-      |> Stdlib.List.indexedMap(fun(i, e) ->
-        let line = effectLine(e, width - 4)
+      shownRows(m)
+      |> Stdlib.List.indexedMap(fun(i, r) ->
+        let line = effectRowLine(r, width - 4)
         if first + i == m.cursor then
           (Ink.Cursor, "> " + line)
         else
-          (Ink.Plain, "  " + line))
+          match r with
+          | Allows(_) -> (Ink.Plain, "  " + line)
+          | Calls(_, _, _) -> (Ink.Dim, "  " + line))
 
     let tree =
       if Stdlib.List.isEmpty(effectRows) then
@@ -1512,7 +1638,14 @@ module Tree =
     match selected(m) with
     | None ->
       match selectedEffect(m) with
-      | Some(e) -> setEffectRow(m, e, answer != "n")
+      | Some(e) ->
+        let set = setEffectRow(m, e, answer != "n")
+        if answer == "e" then
+          { set with
+              note = Stdlib.List.concat(set.note, effectExplain(m.exts, e))
+              peeking = e.peeks }
+        else
+          set
       | None -> m
     | Some(e) ->
       match answer with
@@ -1551,9 +1684,7 @@ module Tree =
         | Some("f") -> Component.Step.Stay(choose(m, "f"))
         | Some("n") -> Component.Step.Stay(choose(m, "n"))
         | Some(k) when Stdlib.List.contains([ "1", "2", "3", "4" ], k) ->
-          match m.explaining with
-          | Some(e) -> Component.Step.Stay(runPeek(m, e, k))
-          | None -> Component.Step.Stay(m)
+          Component.Step.Stay(runPeek(m, k))
         | Some(k) -> Component.Step.Stay(press(m, k))
         | None -> Component.Step.Stay(m)
 
@@ -1606,11 +1737,14 @@ let executeArgs(state: AppState, args: List<String>): AppState =
 
       state
   | ["explain", name] ->
-    match find(exts, name) with
-    | None ->
+    match find(exts, name), findEffect(name) with
+    | None, Some(e) ->
+      Stdlib.printLines(effectExplain(exts, e))
+      state
+    | None, None ->
       printErr($"No extension called `{name}`.")
       failed(state)
-    | Some(e) ->
+    | Some(e), _ ->
       explain(state, exts, e)
       state
   | ["on", ...names] ->
@@ -1618,7 +1752,7 @@ let executeArgs(state: AppState, args: List<String>): AppState =
     |> Stdlib.List.fold(state, fun(st, name) ->
       match findEffect(name) with
       | Some(e) -> if allowEffect(e) then st else failed(st)
-      | None when Stdlib.Cli.OS.isBrowser() && Stdlib.List.contains(notInTabExts, name) ->
+      | None when Stdlib.Option.map(find(exts, name), notForTab) == Some(true) ->
         refuseInTab(st, "ext on " + name)
       | None ->
         match enable(exts, name) with
@@ -1766,6 +1900,24 @@ val notInTab = [ "install", "update", "uninstall", "install-status", "backups" ]
 
 /// Extensions whose commands start programs or listen on a port, which a tab cannot.
 val notInTabExts = [ "compiler", "http-server" ]
+
+
+/// Whether a browser tab could allow <param rule>: it has no files, environment, programs or port.
+let tabCanAllow(rule: LanguageTools.Permissions.Rule): Bool =
+  match rule with
+  | FileRead(_) | FileWrite(_) | EnvRead(_) | EnvWrite(_) | Process(_) | HttpServer(_, _) -> false
+  | _ -> true
+
+
+/// Whether <param e> is out of reach in a browser tab: its commands need a machine, or it asks
+/// for something a tab can't allow. Elsewhere, never.
+let notForTab(e: Extension): Bool =
+  Stdlib.Cli.OS.isBrowser()
+  && (Stdlib.List.contains(notInTabExts, e.name)
+      || Stdlib.List.any(e.asks, fun a ->
+        match LanguageTools.Permissions.parseRuleText(a) with
+        | Some(rules) -> Stdlib.List.any(rules, fun x -> Stdlib.Bool.not(tabCanAllow(x)))
+        | None -> false))
 
 
 let thisInstall(): List<String> =

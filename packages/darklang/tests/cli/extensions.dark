@@ -372,7 +372,13 @@ test toursAndPeeksStillRun = Instance.withInstance(fun i ->
       Stdlib.List.map(e.peeks, fun p -> (e.name, p.command, "")))
     |> Stdlib.List.flatten
 
-  Stdlib.List.concat(steps, peeks)
+  let effectPeeks =
+    Cli.Extensions.effects()
+    |> Stdlib.List.map(fun e ->
+      Stdlib.List.map(e.peeks, fun p -> (e.name, p.command, "")))
+    |> Stdlib.List.flatten
+
+  Stdlib.List.flatten([ steps, peeks, effectPeeks ])
   |> Stdlib.List.filterMap(fun((name, run, expect)) ->
     let (code, out) = Instance.ran(i, run)
     if code == 0 && Stdlib.String.contains(out, expect) then
@@ -531,6 +537,11 @@ test anEffectRowIsARuleOfThePolicy = Instance.withKernelOnly(fun i ->
 
       Instance.says(
         shown,
+        "builtin fns",
+        "and under each, the builtins it lets your code call")
+
+      Instance.says(
+        shown,
         "same as dark permissions allow file read",
         "the command it is")
 
@@ -566,6 +577,47 @@ test anEffectRowByName = Instance.withKernelOnly(fun i ->
 
       Instance.says(allowed, "file read", "a yes allows it")
       Instance.doesNotSay(removed, "file read", "and off removes it") ]))
+
+
+/// `ext explain` on an effect row says what it allows, which builtins that lets your code call, and
+/// what to read first.
+test anEffectRowExplains = Instance.withKernelOnly(fun i ->
+  let walked = Instance.said(i, [ "ext", "explain", "read-here" ])
+  Stdlib.Test.all(
+    [ Instance.says(
+        walked,
+        "read-here: Read files in this folder",
+        "what it is")
+
+      Instance.says(walked, "dark permissions allow file read", "the rule")
+
+      Instance.says(walked, "builtin fns", "the builtins it opens")
+
+      Instance.says(walked, "Peek at", "then what to peek at")
+
+      Instance.says(
+        walked,
+        "dark docs signatures Stdlib.Cli.File",
+        "a peek, as a command") ]))
+
+
+/// A browser tab has no files, environment, programs or port, so an extension that asks for one
+/// is out of reach there.
+test aTabCannotAllowAMachinesThings =
+  Stdlib.Test.all(
+    [ Cli.Extensions.tabCanAllow(
+        LanguageTools.Permissions.Rule.FileRead(
+          LanguageTools.Permissions.Scope.All))
+      |> Stdlib.Test.equal(false)
+
+      Cli.Extensions.tabCanAllow(
+        LanguageTools.Permissions.Rule.Effect(
+          LanguageTools.Permissions.Effect.PackageWrite))
+      |> Stdlib.Test.equal(true)
+
+      // it asks to write a file, but outside a tab nothing is out of reach
+      Cli.Extensions.notForTab(Cli.Extensions.Outliner.extension)
+      |> Stdlib.Test.equal(false) ])
 
 
 /// The guide an agent reads names what your own code may not do yet, and who can allow it.
