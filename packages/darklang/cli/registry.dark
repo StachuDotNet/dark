@@ -474,8 +474,22 @@ module Registry =
           accepts = (fun () -> Accepts.text(0))
           execute =
             (fun(state, args) ->
-               printErr($"Unknown command: {name}.{Accepts.nearHint(near)}")
-               printHint("`dark help` lists the commands.")
+               let entry =
+                 if Stdlib.String.contains(name, ".") then
+                   Run.entry(state.currentBranchId, name)
+                 else
+                   Error(Run.EntryError.NoFn)
+
+               match entry with
+               | Error(NoFn) ->
+                 printErr($"Unknown command: {name}.{Accepts.nearHint(near)}")
+                 printHint("`dark help` lists the commands.")
+               | Error(OtherParameters(_)) ->
+                 printErr($"`{name}` is a function, not a command.")
+                 printHint($"call it with: dark eval '{Run.callText(name, args)}'")
+               | Ok(_) ->
+                 printErr($"`{name}` is a function, not a command.")
+                 printHint("run it with: " + Stdlib.String.join([ "dark", "run", name, ...args ], " "))
                { state with exitCode = 2 })
           help = (fun _state -> $"No help available for command: {name}")
           complete = (fun(_state, _args) -> []) }

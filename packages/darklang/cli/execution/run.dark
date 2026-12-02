@@ -298,6 +298,23 @@ let entry(branchId: Uuid, name: String): Result<Entry, EntryError> =
         Error(EntryError.OtherParameters(shown))
 
 
+/// A call of <param name> with the words typed after it: one that reads as a number as it is, any
+/// other as a String. `name(…)` with none.
+let callText(name: String, args: List<String>): String =
+  let shown =
+    match args with
+    | [] -> "…"
+    | args ->
+      args
+      |> Stdlib.List.map(fun a ->
+        match Stdlib.Int64.parse(a) with
+        | Ok(_) -> a
+        | Error(_) -> Stdlib.Json.checkedSerialize<String>(a) |> Stdlib.Result.withDefault(a))
+      |> Stdlib.String.join(", ")
+
+  $"{name}({shown})"
+
+
 /// Run the package function <param name> the way a script runs: under the same policy, with
 /// <param args> as its argument, and its Int64 result as the exit code. A function that takes
 /// nothing is called with `()`; one with other parameters is refused with its signature.
@@ -314,7 +331,7 @@ let executePackageFn(
     { state with exitCode = 1 }
   | Error(OtherParameters(shown)) ->
     printErr($"{name} takes ({shown}); `run` passes the words as a List<String>.")
-    printHint($"call it with: dark eval '{name}(…)'")
+    printHint($"call it with: dark eval '{callText(name, args)}'")
     { state with exitCode = 1 }
   | Ok(found) ->
     let branchId = state.currentBranchId
