@@ -14,7 +14,7 @@ val extension: Extension =
       settings = []
       installs = ""
       guide =
-        [ "dark test add Me.Hi.greets 'Me.Hi.greet(\"Ada\") |> Stdlib.Test.equal(\"hi Ada\")'"
+        [ "dark test add Me.Hi.ok 'Me.Hi.greet(\"A\") |> Stdlib.Test.equal(\"hi A\")'"
           "dark test run Me" ]
       pane = "Darklang.Cli.Extensions.Testing.pane"
       handlers = "Darklang.Cli.Extensions.Testing.commands"

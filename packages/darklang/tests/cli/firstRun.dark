@@ -220,10 +220,11 @@ This install
 From your extensions
   branches      branch branches switch merge rebase diff log resolve conflicts
   history       status commit commits show discard undo ops constraints ack
-                dark status    dark commit "what changed"    dark commits    dark undo <name>
+                dark status    dark commit "what changed"    dark commits
+                dark undo <name>
   tests         test
-                dark test add Me.Hi.greets 'Me.Hi.greet("Ada") |> Stdlib.Test.equal("hi Ada")'
-                dark test run Me
+    dark test add Me.Hi.ok 'Me.Hi.greet("A") |> Stdlib.Test.equal("hi A")'
+    dark test run Me
   tracing       traces ps
                 dark traces    dark traces show <id>    dark ps
   workbench     workbench clear quit

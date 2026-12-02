@@ -858,7 +858,32 @@ let factLines(exts: List<Extension>, e: Extension, isOn: Bool): List<String> =
       []
 
   Stdlib.List.concat(facts(exts, e), undo)
-  |> Stdlib.List.map(fun((label, value)) -> "  " + Stdlib.String.padEnd(label, ' ', 11) + value)
+  |> Stdlib.List.map(fun((label, value)) -> labelled("  " + label, 13, value))
+  |> Stdlib.List.flatten
+
+
+/// <param label> padded to <param width> columns, then <param text> wrapped at 80 beside it.
+let labelled(label: String, width: Int64, text: String): List<String> =
+  let indent = Stdlib.String.repeat(" ", width)
+  match Text.wrap(80, indent, text) with
+  | [first, ...rest] ->
+    let beside = Stdlib.String.dropFirst(first, width)
+    [ Stdlib.String.padEnd(label, ' ', width) + beside, ...rest ]
+  | [] -> [ label ]
+
+
+val guideIndent = "                "
+
+
+/// <param items> four spaces apart, as many to a line as fit in <param width>.
+let packed(width: Int64, indent: String, items: List<String>): List<String> =
+  items
+  |> Stdlib.List.fold([], fun(lines, item) ->
+    match lines with
+    | [last, ...before] when Stdlib.String.length(last) + 4 + Stdlib.String.length(item) <= width ->
+      [ last + "    " + item, ...before ]
+    | _ -> [ indent + item, ...lines ])
+  |> Stdlib.List.reverse
 
 
 let header(exts: List<Extension>, on: List<String>): List<(Ink * String)> =
@@ -1384,9 +1409,25 @@ let helpText(state: AppState): String =
     onExts
     |> Stdlib.List.filter(fun e -> Stdlib.Bool.not(Stdlib.List.isEmpty(commandNames(e))))
     |> Stdlib.List.map(fun e ->
-      let guide = e.guide |> Stdlib.List.map(fun g -> "                " + g)
-      [ "  " + Stdlib.String.padEnd(e.name, ' ', 14) + Stdlib.String.join(commandNames(e), " ")
-        ...guide ])
+      let items = e.guide |> Stdlib.List.map(fun g -> Stdlib.String.split(g, "    "))
+      // under the commands when every example fits there, else all of them further left
+      let indent =
+        if
+          Stdlib.List.all(Stdlib.List.flatten(items), fun i ->
+            Stdlib.String.length(guideIndent + i) <= 80)
+        then
+          guideIndent
+        else
+          "    "
+
+      let guide =
+        items
+        |> Stdlib.List.map(fun i -> packed(80, indent, i))
+        |> Stdlib.List.flatten
+
+      Stdlib.List.concat(
+        labelled("  " + e.name, 16, Stdlib.String.join(commandNames(e), " ")),
+        guide))
     |> Stdlib.List.flatten
 
   let addedBlock =

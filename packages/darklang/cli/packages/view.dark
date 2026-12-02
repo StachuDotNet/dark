@@ -357,7 +357,15 @@ let entityRows(branchId: Uuid, location: PackageLocation, tests: Tests): List<St
                 |> Stdlib.String.join(", ")
               | [] -> ""
 
-            $"  {padded}  {Stdlib.Cli.UI.Colors.dimText(callText)}"
+            let indent = Stdlib.String.repeat(" ", 4 + width)
+            match Text.wrap(80, indent, callText) with
+            | [first, ...rest] ->
+              let beside = Stdlib.String.dropFirst(first, 4 + width)
+              Stdlib.String.join(
+                [ $"  {padded}  {Stdlib.Cli.UI.Colors.dimText(beside)}"
+                  ...Stdlib.List.map(rest, Stdlib.Cli.UI.Colors.dimText) ],
+                "\n")
+            | [] -> $"  {padded}"
 
         Stdlib.List.flatten(
           [ [ Display.getSectionHeader("impl") ], shown |> Stdlib.List.map(row), [ "" ] ])
