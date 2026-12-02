@@ -852,6 +852,16 @@ let private callSyntaxTests =
           (hint "Stdlib.Result.Result.Error 1")
           [ "write `Error(1)` rather than `Error 1`" ]
           "qualified too")
+      testCase "a constructor written with spaces carries its fix" (fun _ ->
+        Expect.equal (corrected "Ok 5 |> f") [ "Ok(5) |> f" ] "in place"
+        Expect.equal
+          (corrected "Stdlib.Result.Result.Error Ada")
+          [ "Stdlib.Result.Result.Error(\"Ada\")" ]
+          "a qualified case keeps its qualifier, and a word is quoted"
+        Expect.equal
+          (corrected "Ok (1 + 2)")
+          []
+          "none when a field is more than one token")
       testCase "a constructor pattern's fields go in parentheses" (fun _ ->
         Expect.equal
           (hint "match x with | Ok v -> v | _ -> 0")
@@ -882,6 +892,15 @@ let private callSyntaxTests =
           (hint "fun x y -> x")
           [ "write `fun(x, y) ->` rather than `fun x y ->`; a tuple parameter is `fun((a, b)) ->`" ]
           "the old form names the new one")
+      testCase "lambda parameters written with spaces carry their fix" (fun _ ->
+        Expect.equal
+          (corrected "[1] |> Stdlib.List.fold(0, fun acc _ -> acc + 1)")
+          [ "[1] |> Stdlib.List.fold(0, fun(acc, _) -> acc + 1)" ]
+          "in place"
+        Expect.equal
+          (corrected "fun (a, b) c -> a")
+          []
+          "none when a parameter is a pattern")
       testCase
         "a function type with several arguments lists them in parentheses"
         (fun _ ->

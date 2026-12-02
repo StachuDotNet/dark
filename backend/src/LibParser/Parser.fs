@@ -378,6 +378,25 @@ let private literalTextRanges
    { start = contentEnd; end_ = closeEnd })
 // set when a guard abandons the parse: suppresses the cascade of secondary
 // diagnostics from the unwinding frames
+let errFix
+  (state : ParserState)
+  (code : string)
+  (i : int)
+  (m : string)
+  (related : List<TokenRange * string>)
+  (hint : Option<string>)
+  (fix : Option<Fix>)
+  =
+  if not state.abandoned then
+    state.diagnostics.Add
+      { code = code
+        fix = fix
+        severity = DiagError
+        range = rng state i
+        message = m
+        related = related
+        hint = hint }
+
 let errFull
   (state : ParserState)
   (code : string)
@@ -386,15 +405,7 @@ let errFull
   (related : List<TokenRange * string>)
   (hint : Option<string>)
   =
-  if not state.abandoned then
-    state.diagnostics.Add
-      { code = code
-        fix = None
-        severity = DiagError
-        range = rng state i
-        message = m
-        related = related
-        hint = hint }
+  errFix state code i m related hint None
 
 let err (state : ParserState) (code : string) (i : int) (m : string) =
   errFull state code i m [] None
@@ -1078,14 +1089,26 @@ let private writtenOrPlaceholders
     | Some r -> written state r |> Option.defaultValue p
     | None -> p)
 
+/// `greet Ada` meant the word: a capitalized name alone is no value unless it is a case.
+let private asValue (word : string) : string =
+  let bare =
+    word <> ""
+    && System.Char.IsUpper word[0]
+    && word |> Seq.forall (fun c -> System.Char.IsLetterOrDigit c || c = '_')
+  if bare && not (List.contains word [ "None"; "Some"; "Ok"; "Error" ]) then
+    $"\"{word}\""
+  else
+    word
+
 /// The hint for `Ok 5` / `| Ok x`: write `Ok(5)` rather than `Ok 5`.
 let private spacedFieldsHint
   (state : ParserState)
   (caseName : string)
   (fields : List<TokenRange>)
+  (show : string -> string)
   : string =
   let shown = writtenOrPlaceholders state fields
-  let commaList = String.concat ", " shown
+  let commaList = shown |> List.map show |> String.concat ", "
   let spaceList = String.concat " " shown
   $"write `{caseName}({commaList})` rather than `{caseName} {spaceList}`"
 
@@ -1785,6 +1808,7 @@ and parsePatternBaseInner (state : ParserState) (i : int) : WT.MatchPattern * in
                     state
                     final.name
                     (fieldPatsRev |> List.rev |> List.map WT.mpRange)
+                    id
                 ) }
           endR
         | [] -> final.range
@@ -2414,14 +2438,21 @@ and private parseSpacedApp
   // `Ok 5` is not Dark: a constructor's fields go in parentheses, like a call's
   // arguments.
   | WT.EEnum(er, tname, (cr, cn), [], dot) ->
+    let ranges = List.map WT.exprRange args
     state.diagnostics.Add
       { code = DiagnosticCode.unexpected
-        fix = None
+        fix =
+          match ranges |> List.map (written state) with
+          | fields when List.forall Option.isSome fields ->
+            let fields =
+              fields |> List.map (Option.get >> asValue) |> String.concat ", "
+            Some { at = span cr endR; replacement = $"{cn}({fields})" }
+          | _ -> None
         severity = DiagError
         range = span er endR
         message = "a constructor's fields go in parentheses, separated by commas"
         related = []
-        hint = Some(spacedFieldsHint state cn (List.map WT.exprRange args)) }
+        hint = Some(spacedFieldsHint state cn ranges asValue) }
     (WT.EEnum(span er endR, tname, (cr, cn), args, dot), k)
   | _ ->
     let calleeText =
@@ -2434,16 +2465,6 @@ and private parseSpacedApp
       | _ -> None
     let ranges = List.map WT.exprRange args
     let shown = writtenOrPlaceholders state ranges
-    // `greet Ada` meant the word: a capitalized name alone is no value unless it is a case
-    let asValue (word : string) =
-      let bare =
-        word <> ""
-        && System.Char.IsUpper word[0]
-        && word |> Seq.forall (fun c -> System.Char.IsLetterOrDigit c || c = '_')
-      if bare && not (List.contains word [ "None"; "Some"; "Ok"; "Error" ]) then
-        $"\"{word}\""
-      else
-        word
     let name = calleeText |> Option.defaultValue "f"
     let commaList = shown |> List.map asValue |> String.concat ", "
     let call = $"{name}({commaList})"
@@ -3026,7 +3047,20 @@ and parsePrimary (state : ParserState) (i : int) : WT.Expr * int =
           | _ -> p)
       let commaList = String.concat ", " shown
       let spaceList = String.concat " " shown
-      errFull
+      // only when every parameter is a name or `_`, so the fix is the lambda written
+      let lastName =
+        match tok state (i + 1), patsRev with
+        | (TIdent _ | TUnderscore), (WT.LPVariable(r, _) | WT.LPWildcard r) :: _ when
+          patsRev
+          |> List.forall (fun p ->
+            match p with
+            | WT.LPVariable _
+            | WT.LPWildcard _ -> true
+            | _ -> false)
+          ->
+          Some r
+        | _ -> None
+      errFix
         state
         DiagnosticCode.unexpected
         firstExtra
@@ -3034,6 +3068,9 @@ and parsePrimary (state : ParserState) (i : int) : WT.Expr * int =
         []
         (Some
           $"write `fun({commaList}) ->` rather than `fun {spaceList} ->`; a tuple parameter is `fun((a, b)) ->`")
+        (lastName
+         |> Option.map (fun r ->
+           { at = span kwFun r; replacement = $"fun({commaList})" }))
     if patCount = 0 then errExpectedName state k "at least one lambda parameter"
     let (arrow, m) =
       if tok state k = TArrow then

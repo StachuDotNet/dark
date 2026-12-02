@@ -333,6 +333,32 @@ test aSpacedCallIsOneKeyToFix = Instance.withKernelOnly(fun i ->
       Instance.says(shown, "\n3\n", "and enter ran the call it meant") ]))
 
 
+/// A constructor's fields and a lambda's parameters written with spaces are fixed the same way.
+val spacedCaseKeys =
+  [ "Ok 5 |> Stdlib.Result.map(fun x -> x + 1)"
+    "\\r"
+    "\\r"
+    "Stdlib.List.fold([ 1, 2, 3 ], 0, fun acc x -> acc * 10 + x)"
+    "\\r"
+    "\\r"
+    "\\033" ]
+
+
+test spacedCasesAndLambdasAreOneKeyToFix = Instance.withKernelOnly(fun i ->
+  let shown = Cli.Tests.Extensions.pressed(i, [], spacedCaseKeys)
+  Stdlib.Test.all(
+    [ Instance.says(
+        shown,
+        "a constructor's fields go in parentheses",
+        "the case's error")
+
+      Instance.says(shown, "Ok(6)", "enter ran the case it meant")
+
+      Instance.says(shown, "lists them in parentheses", "the lambda's error")
+
+      Instance.says(shown, "\n123\n", "enter ran the lambda it meant") ]))
+
+
 /// A line that reads a file is refused in one line, enter allows that file alone, and enter runs
 /// the line again. Its folder is offered only after that.
 val readKeys =
