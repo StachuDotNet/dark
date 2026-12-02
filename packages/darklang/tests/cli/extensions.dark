@@ -460,3 +460,28 @@ test historyOnAndExplainedInEightKeys = Instance.withKernelOnly(fun i ->
     [ Stdlib.Test.equal(Stdlib.List.length(keysToExplainHistory), 8)
       Instance.says(shown, "History · on", "it is on")
       Instance.says(shown, "(seen)", "and was explained") ]))
+
+
+/// In the tree, one key turns a set on, and what its members ask for is one question.
+test aSetInTheTreeAsksOnce = Instance.withKernelOnly(fun i ->
+  let shown = pressed(i, [ "ext" ], [ "f", "y", "q" ])
+  let approved = Instance.said(i, [ "permissions", "approved" ])
+  Stdlib.Test.all(
+    [ Instance.says(
+        shown,
+        "Allow them, each for its own commands only?",
+        "one question")
+
+      Instance.says(
+        shown,
+        "package-write for history",
+        "naming what each asks for")
+
+      Instance.says(
+        shown,
+        "allowed, each for its own commands only",
+        "one yes for all")
+
+      Instance.says(approved, "History.commands", "history is allowed")
+
+      Instance.says(approved, "Testing.commands", "and tests") ]))

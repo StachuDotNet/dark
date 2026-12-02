@@ -600,6 +600,13 @@ let allowAsked(asking: List<Extension>, name: String, shown: Bool): Unit =
       Stdlib.printLine($"  At a terminal: dark ext on {name}")
 
 
+/// <param name> and what it needs, the ones already on too, that ask for something not yet allowed.
+let stillAsking(exts: List<Extension>, name: String): List<Extension> =
+  withNeeds(exts, name, [])
+  |> Stdlib.List.filterMap(fun n -> find(exts, n))
+  |> Stdlib.List.filter(fun e -> Stdlib.Bool.not(Stdlib.List.isEmpty(ungranted(e))))
+
+
 /// `dark ext on <name>`: what went on and what it adds, then one question about what they ask for.
 let enable(exts: List<Extension>, name: String): Result<Unit, String> =
   match turnOn(exts, name) with
@@ -610,12 +617,9 @@ let enable(exts: List<Extension>, name: String): Result<Unit, String> =
     else
       Stdlib.printLines(onLines(turned))
 
-    // it and everything it needs, the ones that were already on too
-    let asking = withNeeds(exts, name, []) |> Stdlib.List.filterMap(fun n -> find(exts, n))
+    let asking = stillAsking(exts, name)
     let shown =
-      asking
-      |> Stdlib.List.all(fun a ->
-        Stdlib.List.isEmpty(ungranted(a)) || Stdlib.List.any(turned, fun t -> t.name == a.name))
+      asking |> Stdlib.List.all(fun a -> Stdlib.List.any(turned, fun t -> t.name == a.name))
 
     allowAsked(asking, name, shown)
     Ok()
@@ -958,8 +962,8 @@ module Tree =
 
       note: List<String>
 
-      /// An extension that was just turned on and asks for something, waiting for y or n.
-      asking: Option<Extension>
+      /// What was just turned on and asks for something, waiting for one y or n.
+      asking: List<Extension>
 
       /// What was on before each change here, newest first, for `u`.
       past: List<List<String>>
@@ -981,7 +985,7 @@ module Tree =
           |> Stdlib.Option.map(fun((i, _)) -> i)
           |> Stdlib.Option.withDefault(0)
         note = []
-        asking = None
+        asking = []
         past = []
         explaining = None }
 
@@ -1019,17 +1023,17 @@ module Tree =
   /// grants is answered.
   let turnOnRow(m: Model, e: Extension, explainIt: Bool): Model =
     if Stdlib.List.contains(m.on, e.name) then
-      if explainIt then explainHere(m, e) else m
+      let asked = { m with asking = stillAsking(m.exts, e.name) }
+      if explainIt then explainHere(asked, e) else asked
     else
       match turnOn(m.exts, e.name) with
       | Error(msg) -> { m with note = [ msg ] }
       | Ok(turned) ->
-        let asking = [ e, ...turned ] |> Stdlib.List.findFirst(fun t -> ungranted(t) != [])
         let next =
           { m with
               on = onNames(m.exts)
               note = onLines(turned)
-              asking = asking
+              asking = stillAsking(m.exts, e.name)
               past = [ m.on, ...m.past ] }
 
         if explainIt then explainHere(next, e) else next
@@ -1077,17 +1081,20 @@ module Tree =
 
 
   let answer(m: Model, yes: Bool): Model =
-    match m.asking with
-    | None -> m
-    | Some(e) ->
-      let note =
-        if yes then
-          grant(e, ungranted(e))
-          [ $"  {e.name}: allowed, for its own commands only" ]
-        else
-          [ $"  {e.name}: not allowed. Space twice on it asks again." ]
+    // the answer goes above what turning it on said, or its walk-through
+    let said =
+      match yes, m.asking with
+      | _, [] -> []
+      | false, _ -> [ "  not allowed. `f` on it asks again." ]
+      | true, [e] -> [ $"  {e.name}: allowed, for its own commands only" ]
+      | true, _ -> [ "  allowed, each for its own commands only" ]
 
-      { m with asking = None, note = note }
+    if yes then
+      m.asking |> Stdlib.List.iter(fun e -> grant(e, ungranted(e)))
+    else
+      ()
+
+    { m with asking = [], note = Stdlib.List.concat(said, m.note) }
 
 
   let move(m: Model, by: Int64): Model =
@@ -1113,14 +1120,14 @@ module Tree =
     let rule = (Ink.Dim, Stdlib.String.repeat("─", width))
     let detail =
       match m.asking, selected(m) with
-      | Some(e), _ ->
+      | [e], _ ->
         Stdlib.List.flatten(
           [ [ (Ink.Bold, $"{e.title} asks for") ]
             ungranted(e) |> Stdlib.List.map(fun r -> (Ink.Plain, "  " + r))
             [ (Ink.Plain, "")
               (Ink.Plain, "Allow it, for its own commands only?   y yes   n not now") ] ])
-      | None, None -> []
-      | None, Some(e) ->
+      | [], None -> []
+      | [], Some(e) ->
         let isOn = Stdlib.List.contains(m.on, e.name)
         let state = if isOn then "on" else "off"
 
@@ -1138,6 +1145,15 @@ module Tree =
 
         Stdlib.List.flatten(
           [ [ (Ink.Bold, $"{e.title} · {state}"), (Ink.Dim, "  " + e.blurb) ], body, pane ])
+      | asking, _ ->
+        Stdlib.List.flatten(
+          [ [ (Ink.Bold, "They ask for") ]
+            asking
+            |> Stdlib.List.map(fun a ->
+              (Ink.Plain, $"  {Stdlib.String.join(ungranted(a), "; ")} for {a.name}"))
+
+            [ (Ink.Plain, "")
+              (Ink.Plain, "Allow them, each for its own commands only?   y yes   n not now") ] ])
 
     Stdlib.List.flatten([ header(m.exts, m.on), tree, [ rule ], detail ])
 
@@ -1203,12 +1219,11 @@ module Tree =
     _modifiers: Stdlib.Cli.Stdin.Modifiers.Modifiers,
     keyChar: Option<String>)
     : Component.Step<Model> =
-    match m.asking with
-    | Some(_) ->
+    if Stdlib.Bool.not(Stdlib.List.isEmpty(m.asking)) then
       match keyChar with
       | Some("y") -> Component.Step.Stay(answer(m, true))
       | _ -> Component.Step.Stay(answer(m, false))
-    | None ->
+    else
       match key with
       | UpArrow -> Component.Step.Stay(move(m, -1))
       | DownArrow -> Component.Step.Stay(move(m, 1))
