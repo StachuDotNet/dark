@@ -18,4 +18,4 @@ val extension: Extension =
       handlers = ""
       tour = []
       peeks = []
-      fake = "the watcher is not in this build; turning it on only records it" }
+      fake = "the watcher is not in this build yet; turning it on only records that you want it" }

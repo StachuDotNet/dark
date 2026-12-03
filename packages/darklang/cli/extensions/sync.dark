@@ -18,4 +18,4 @@ val extension: Extension =
       handlers = ""
       tour = []
       peeks = []
-      fake = "sync is in later/; turning it on only records it" }
+      fake = "sync is not in this build yet; turning it on only records that you want it" }

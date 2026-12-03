@@ -18,4 +18,5 @@ val extension: Extension =
       handlers = ""
       tour = []
       peeks = []
-      fake = "the agent and LLM packages are in later/; turning it on only records it" }
+      fake =
+        "the agent and model calls are not in this build yet; turning it on only records that you want it" }
