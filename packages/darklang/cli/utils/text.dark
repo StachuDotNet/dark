@@ -32,12 +32,12 @@ let wrap(width: Int64, indent: String, text: String): List<String> =
     Stdlib.List.prepend(rest |> Stdlib.List.map(fun l -> indent + l), indent + first)
 
 
-/// How wide the lines printed to <param fd> may be: the terminal's width, but no narrower than
-/// 60; 80 in a pipe.
+/// How wide the lines printed to <param fd> may be: the terminal's width, between 60 and 100;
+/// 80 in a pipe. Past 100, prose is harder to read, not easier.
 let width(fd: Int64): Int64 =
   if Stdlib.Cli.Sys.isTerminal(fd) then
     let (cols, _rows) = Terminal.getSize()
-    Stdlib.max(60, cols)
+    Stdlib.min(100, Stdlib.max(60, cols))
   else
     80
 
