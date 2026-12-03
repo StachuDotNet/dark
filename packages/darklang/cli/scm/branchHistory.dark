@@ -191,7 +191,7 @@ let executeLogCmd(state: AppState, args: List<String>): AppState =
       Output.answer(
         state,
         (fun () -> Commits.executeList(state, 20, Commits.Housekeeping.Hide)),
-        fun () -> Commits.commitRows(20))
+        fun () -> Commits.commitRows(20, Commits.Housekeeping.Hide))
     // By NAME, because `executeLog` echoes back whatever it was handed and everything else the CLI
     // prints about a branch is its name. `resolveRef` turns it straight back into this id.
     | id -> logOf(state, SCM.PackageOps.branchName(id))

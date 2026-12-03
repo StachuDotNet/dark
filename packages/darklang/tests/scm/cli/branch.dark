@@ -176,12 +176,14 @@ test archivingABranchThrowsAwayItsUnmergedWork =
         "archived branch \"doomed\"",
         "`commits --all` shows it")
 
+      same(commits(dark), [ "main work" ], "`commits --json` hides it too")
+
       same(
-        commits(dark),
+        commitMessages(dark, [ "commits", "--all", "--json" ]),
         [ "archived branch \"doomed\""
           "archived branch \"kid\""
           "main work" ],
-        "`commits --json` lists it even without --all") ])
+        "`commits --all --json` lists it") ])
 
 
 // A merged branch's name is free again: `switch -c` starts a fresh branch with it.
