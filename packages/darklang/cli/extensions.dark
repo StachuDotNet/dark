@@ -800,12 +800,12 @@ let ran(app: AppState, command: List<String>): List<String> =
       |> Stdlib.List.fold([], fun(acc, l) ->
         match acc, l with
         | [], "" -> acc
-        | ["", ..._], "" -> acc
+        | ["", ...], "" -> acc
         | _, _ -> Stdlib.List.prepend(acc, l))
       |> (fun rev ->
-        match rev with
-        | ["", ...rest] -> rest
-        | _ -> rev)
+            match rev with
+            | ["", ...rest] -> rest
+            | _ -> rev)
       |> Stdlib.List.reverse
       |> Stdlib.List.take(24)
 
@@ -953,6 +953,22 @@ let packed(width: Int64, indent: String, items: List<String>): List<String> =
       [ last + "    " + item, ...before ]
     | _ -> [ indent + item, ...lines ])
   |> Stdlib.List.reverse
+
+
+/// A line of commands and what they do, as it fits in <param width>: past it, the parts (three
+/// spaces or more apart) are packed onto lines of their own, indented under the first.
+let fitted(width: Int64, line: String): List<String> =
+  if Stdlib.String.length(line) <= width then
+    [ line ]
+  else
+    let parts =
+      Stdlib.String.split(Stdlib.String.trim(line), "   ")
+      |> Stdlib.List.map(fun p -> Stdlib.String.trim(p))
+      |> Stdlib.List.filter(fun p -> p != "")
+
+    match packed(width, "    ", parts) with
+    | [first, ...rest] -> [ "  " + Stdlib.String.trimStart(first), ...rest ]
+    | [] -> [ line ]
 
 
 let header(exts: List<Extension>, on: List<String>): List<(Ink * String)> =
@@ -1621,7 +1637,10 @@ module Tree =
       Stdlib.Cli.UI.Chrome.frame(
         "extensions",
         "",
-        "↑↓ move   e explain   f familiar   n no   space on/off   u undo   q done")
+        if size.width < 80 then
+          "↑↓ move  e explain  f familiar  n no  u undo  q done"
+        else
+          "↑↓ move   e explain   f familiar   n no   space on/off   u undo   q done")
 
     Stdlib.Cli.UI.Chrome.view(frame, size, fun region ->
       Stdlib.Cli.UI.Node.toRows(body(m, region.cols), region.cols, "")
@@ -1948,11 +1967,14 @@ let helpText(state: AppState): String =
   let onCount = Stdlib.List.length(onExts)
   let total = Stdlib.List.length(exts)
   let where = if Stdlib.Cli.OS.isBrowser() then "in this tab" else "on this machine"
+  let lead =
+    Text.wrap(
+      Text.width(1),
+      "",
+      $"Darklang: a small language that keeps your code in one store, {where}. Write a script, or save functions and run them by name. Everything else is an extension you turn on when you want it.")
+
   let intro =
-    [ $"Darklang: a small language that keeps your code in one store, {where}."
-      "Write a script, or save functions and run them by name. Everything else is an"
-      "extension you turn on when you want it."
-      ""
+    [ ""
       "Run code"
       "  dark run hello.dark                  a script file"
       "  dark eval '1 + 2'                    one expression"
@@ -2015,4 +2037,9 @@ let helpText(state: AppState): String =
           Text.wrap(Text.width(1), "", "Off: " + Stdlib.String.join(offNames, ", "))
           [ "`dark ext show <name>` says what one adds." ] ])
 
-  Stdlib.String.join(Stdlib.List.flatten([ intro, addedBlock, offBlock ]), "\n")
+  let fit =
+    intro
+    |> Stdlib.List.map(fun l -> fitted(Text.width(1), l))
+    |> Stdlib.List.flatten
+
+  Stdlib.String.join(Stdlib.List.flatten([ lead, fit, addedBlock, offBlock ]), "\n")

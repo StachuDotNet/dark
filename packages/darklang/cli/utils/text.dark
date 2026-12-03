@@ -42,6 +42,32 @@ let width(fd: Int64): Int64 =
     80
 
 
+/// Help written at 80 columns, for a terminal narrower than that: a prose line long enough to
+/// have been broken for 80 runs on into the next prose line, and each paragraph wraps at
+/// <param width>. Indented lines (usage, examples) stay as written.
+let reflowed(width: Int64, text: String): String =
+  if width >= 80 then
+    text
+  else
+    let prose = fun l -> l != "" && Stdlib.Bool.not(Stdlib.String.startsWith(l, " "))
+    Stdlib.String.splitOnNewline(text)
+    |> Stdlib.List.fold([], fun(paragraphs, l) ->
+      match paragraphs with
+      | [[last, ...rest], ...before]
+        when prose(l) && prose(last) && Stdlib.String.length(last) >= 60 ->
+        [ [ l, last, ...rest ], ...before ]
+      | _ -> [ [ l ], ...paragraphs ])
+    |> Stdlib.List.reverse
+    |> Stdlib.List.map(fun reversed ->
+      let joined = Stdlib.String.join(Stdlib.List.reverse(reversed), " ")
+      if prose(joined) && Stdlib.String.length(joined) > width then
+        wrap(width, "", joined)
+      else
+        [ joined ])
+    |> Stdlib.List.flatten
+    |> Stdlib.String.join("\n")
+
+
 /// Print <param text> wrapped at <fn width>, indented by <param indent>, in <param colour>.
 let printWrapped(colour: String -> String, indent: String, text: String): Unit =
   wrap(width(1), indent, text) |> Stdlib.List.iter(fun l -> Stdlib.printLine(colour(l)))

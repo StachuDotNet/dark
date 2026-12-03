@@ -61,7 +61,7 @@ let start(app: AppState): AppState =
   Stdlib.printLine(styled(Extensions.helpText(app)))
   Stdlib.printLine("")
   Text.wrap(
-    80,
+    Text.width(1),
     "",
     "Type an expression or a command. Enter on an empty line runs the dim suggestion; tab takes it to edit; esc leaves.")
   |> Stdlib.List.iter(fun l -> Stdlib.printLine(Stdlib.Cli.UI.Colors.dimText(l)))

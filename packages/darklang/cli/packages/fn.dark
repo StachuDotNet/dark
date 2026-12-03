@@ -197,8 +197,7 @@ let help(_state: AppState): String =
     "  dark fn Me.Demo.twice '(x: Int64): Int64 = x * 2' --description \"Doubles x.\""
     ""
     "A leading `/` makes a name absolute (`/Me.Demo.double`); without one it is"
-    "relative to the module `nav` put you in."
-    "" ]
+    "relative to the module `nav` put you in." ]
   |> Stdlib.String.join("\n")
 
 

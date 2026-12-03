@@ -605,7 +605,7 @@ module Registry =
 
 
   let executeCommandHelp(name: String, state: AppState): AppState =
-    Stdlib.printLine(commandHelpText(name, state))
+    Stdlib.printLine(Text.reflowed(Text.width(1), commandHelpText(name, state)))
     state
 
 
