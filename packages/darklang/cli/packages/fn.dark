@@ -194,7 +194,7 @@ let help(_state: AppState): String =
     ""
     "--description <text> documents the function. A `///` above a parameter"
     "documents that parameter, and one above a full `let` documents the function:"
-    "  dark fn Me.Demo.twice '(x: Int64): Int64 = x * 2' --description \"Twice <param x>.\""
+    "  dark fn Me.Demo.twice '(x: Int64): Int64 = x * 2' --description \"Doubles x.\""
     ""
     "A leading `/` makes a name absolute (`/Me.Demo.double`); without one it is"
     "relative to the module `nav` put you in."

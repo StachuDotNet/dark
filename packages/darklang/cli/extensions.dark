@@ -793,10 +793,20 @@ let ran(app: AppState, command: List<String>): List<String> =
   | [] -> []
   | [name, ...args] ->
     let out = Workbench.captureOutput(fun () -> Registry.executeCommand(name, app, args))
+    // one blank line at most, so a walk-through's steps stay apart
     let printed =
       Stdlib.String.splitOnNewline(out)
       |> Stdlib.List.map(fun l -> Stdlib.String.trimEnd(Stdlib.Cli.Tui.Text.stripSgr(l)))
-      |> Stdlib.List.filter(fun l -> Stdlib.String.trim(l) != "")
+      |> Stdlib.List.fold([], fun(acc, l) ->
+        match acc, l with
+        | [], "" -> acc
+        | ["", ..._], "" -> acc
+        | _, _ -> Stdlib.List.prepend(acc, l))
+      |> (fun rev ->
+        match rev with
+        | ["", ...rest] -> rest
+        | _ -> rev)
+      |> Stdlib.List.reverse
       |> Stdlib.List.take(24)
 
     [ "$ dark " + Stdlib.String.join(command, " "), ...printed ]
@@ -1519,7 +1529,7 @@ module Tree =
         let line = rowLine(r, m.on, width - 4)
         if i == m.cursor then
           (Ink.Cursor, "> " + line)
-        else if notForTab(r.ext) then
+        else if r.ext.fake != "" || notForTab(r.ext) then
           (Ink.Dim, "  " + line)
         else
           (Ink.Plain, "  " + line))
@@ -1820,8 +1830,10 @@ let forAI(): String =
     match off with
     | [] -> []
     | off ->
-      [ "  off here: " + Stdlib.String.join(off, ", ")
-        "  ext on agent   history, tests and tools, for working in the store" ]
+      [ [ "  off here:" ]
+        Text.wrap(Text.width(1), "    ", Stdlib.String.join(off, ", "))
+        [ "  ext on agent   history, tests and tools, for working in the store" ] ]
+      |> Stdlib.List.flatten
 
   let effectLines =
     match effects() |> Stdlib.List.filter(fun e -> Stdlib.Bool.not(effectOn(e))) with
@@ -1832,7 +1844,8 @@ let forAI(): String =
         |> Stdlib.List.map(fun e -> e.name)
         |> Stdlib.String.join(", ")
 
-      [ "  your code may not yet (a person at a terminal runs `ext on <name>`):", "    " + names ]
+      [ "  your code may not yet (a person at a terminal runs `ext on <name>`):"
+        ...Text.wrap(Text.width(1), "    ", names) ]
 
   match Stdlib.List.concat(offLines, effectLines) with
   | [] -> ""
