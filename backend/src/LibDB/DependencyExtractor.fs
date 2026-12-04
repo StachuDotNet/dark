@@ -44,7 +44,12 @@ type private Work =
   | PipeExpr of PT.PipeExpr
 
 // Runs on every op of a reload: a Stack keeps deep ASTs off the call stack, no list cell per node.
-let private extract (roots : List<Work>) : List<Dependency> =
+// <param onBuiltin> hears each builtin called by name, which is not a dependency: a builtin has
+// no hash, it is whatever the kernel registers under that name.
+let private extractWith
+  (onBuiltin : PT.FQFnName.Builtin -> unit)
+  (roots : List<Work>)
+  : List<Dependency> =
   let work = System.Collections.Generic.Stack<Work>()
   let mutable dependencies : List<Dependency> = []
 
@@ -56,6 +61,11 @@ let private extract (roots : List<Work>) : List<Dependency> =
 
   let pushExprsInOrder (exprs : List<PT.Expr>) : unit =
     exprs |> List.rev |> List.iter (Expr >> work.Push)
+
+  let addBuiltin (nr : PT.NameResolution<PT.FQFnName.FQFnName>) : unit =
+    match nr.resolved with
+    | Ok { name = PT.FQFnName.Builtin b } -> onBuiltin b
+    | _ -> ()
 
   let addNameResolution
     (nr : PT.NameResolution<'a>)
@@ -194,6 +204,7 @@ let private extract (roots : List<Work>) : List<Dependency> =
 
       | PT.EPipeFnCall(_, nr, typeArgs, args, _) ->
         addNameResolution nr PT.ItemKind.Fn PackageItem.fnPackageHash
+        addBuiltin nr
         pushExprsInOrder args
         pushTypesInOrder typeArgs
 
@@ -272,6 +283,7 @@ let private extract (roots : List<Work>) : List<Dependency> =
       | PT.EFnName(_, nr, boundImpls, typeArgs) ->
         pushTypesInOrder typeArgs
         addNameResolution nr PT.ItemKind.Fn PackageItem.fnPackageHash
+        addBuiltin nr
         // What this call worked out for the callee's bounds is a fn this item now depends on:
         // that edge is what offers a newer implementation through `propagate` rather than
         // letting it change under the call.
@@ -329,6 +341,18 @@ let private extract (roots : List<Work>) : List<Dependency> =
         work.Push(Expr first)
 
   List.rev dependencies
+
+let private extract (roots : List<Work>) : List<Dependency> =
+  extractWith (ignore<PT.FQFnName.Builtin>) roots
+
+
+/// The builtins <param body> calls by name. An infix operator is not among them: it is
+/// dispatched at run time.
+let builtinsCalledBy (body : PT.Expr) : Set<PT.FQFnName.Builtin> =
+  let found = System.Collections.Generic.HashSet<PT.FQFnName.Builtin>()
+  extractWith (found.Add >> ignore<bool>) [ Expr body ]
+  |> ignore<List<Dependency>>
+  Set.ofSeq found
 
 
 /// A bound `'a: Show<X>` references the trait and its type args.

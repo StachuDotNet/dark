@@ -350,6 +350,32 @@ module HandleCommand =
     | None -> ()
     Ok()
 
+  /// Whether this kernel and the store's package code agree, both ways: every kernel ref is
+  /// bound in the store, and every builtin the store's code calls is in this kernel.
+  let checkRefs () : Result<unit, string> =
+    let builtins =
+      (Builtins.all ()).fns.Keys
+      |> Seq.map (fun b ->
+        LibExecution.ProgramTypes.FQFnName.builtIn b.name b.version)
+      |> Set.ofSeq
+    let report = LibDB.KernelRefs.check (LibExecution.PackageRefs.named ()) builtins
+    let problems =
+      [ if report.refs = 0 then
+          "there are no kernel refs to check: build first (`scripts/dev/build`)"
+        if report.builtinsCalled = 0 then
+          "the store's code calls no builtins at all, so nothing was checked: reload packages"
+        for (name, hash) in report.unboundRefs do
+          $"the kernel looks up {name} ({hash}), and nothing in the store binds it"
+        for (builtin, caller) in report.missingBuiltins do
+          $"{caller} calls the builtin {builtin}, which this kernel does not have" ]
+    if List.isEmpty problems then
+      print
+        $"All {report.refs} kernel refs are bound in the store, and all \
+          {report.builtinsCalled} builtins its code calls are in this kernel."
+      Ok()
+    else
+      Error(String.concat "\n" problems)
+
   /// Scan `package_values.rt_dval` for referenced blob hashes and
   /// delete any `package_blobs` rows that aren't referenced.
   /// What is reachable, from the entry points a person actually drives.
@@ -787,6 +813,11 @@ let main (args : string[]) : int =
         $"Exporting seed to {outputPath}"
         (HandleCommand.exportSeed outputPath commit)
 
+    | [ "refs"; "check" ] ->
+      handleCommand
+        "checking the kernel against the store's package code"
+        (HandleCommand.checkRefs ())
+
     | [ "reachability" ] ->
       handleCommand
         "reporting what is reachable from the CLI's entry points"
@@ -836,6 +867,7 @@ let main (args : string[]) : int =
       print "  migrations list"
       print "  export-seed <output-path> [<commit>]"
       print "  pm-sweep-blobs"
+      print "  refs check"
       print "  reachability"
       print "  raise-sites [--write <baseline>]"
       print "  bool-flag-sites [--write <baseline>]"

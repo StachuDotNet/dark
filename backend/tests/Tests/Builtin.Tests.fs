@@ -494,6 +494,38 @@ let everyBuiltinPackagesCallExists =
   }
 
 
+/// The same question asked of the store rather than of `packages/`, by name and version, and the
+/// other way round too: every package item the kernel looks up by name is bound in the store.
+/// What `scripts/run-local-exec refs check` reports.
+let kernelAndStoreAgree =
+  test
+    "every kernel ref is bound, and every builtin the store's code calls is registered" {
+    let builtins =
+      allBuiltinSets ()
+      |> List.collect (fun b ->
+        b.fns.Keys
+        |> Seq.map (fun n -> PT.FQFnName.builtIn n.name n.version)
+        |> List.ofSeq)
+      |> Set.ofList
+    let report = LibDB.KernelRefs.check (LibExecution.PackageRefs.named ()) builtins
+    Expect.isGreaterThan report.refs 100 "the kernel refs were read"
+    Expect.isGreaterThan report.builtinsCalled 100 "the store's code was read"
+    Expect.equal report.unboundRefs [] "every kernel ref is bound in the store"
+    Expect.equal
+      report.missingBuiltins
+      []
+      "every builtin the store's code calls is registered"
+
+    let without = Set.remove (PT.FQFnName.builtIn "httpClientRequest" 0) builtins
+    Expect.contains
+      ((LibDB.KernelRefs.check (LibExecution.PackageRefs.named ()) without)
+        .missingBuiltins
+       |> List.map fst)
+      "httpClientRequest"
+      "and a builtin the kernel lacks is reported"
+  }
+
+
 // Keep the handwritten Dark effect table aligned with Effects.all.
 let darkEffectTableMatchesRuntime =
   test "Dark effect table matches runtime effects" {
@@ -878,5 +910,6 @@ let tests =
       descriptionsAreJoined
       movedParamsHaveSupportedTypes
       everyBuiltinPackagesCallExists
+      kernelAndStoreAgree
       debugPrintsWhatTheBuiltinPrinted
       raisingBuiltinsDeclareRaise ]
