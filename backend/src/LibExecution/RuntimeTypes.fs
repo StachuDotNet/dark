@@ -5648,14 +5648,12 @@ module InterpreterStatsSink =
       all.Add s
 
 
-/// Lightweight interpreter performance counters.
-/// Incremented during execution, read/reset via builtins.
-/// Per-builtin timing uses a dictionary keyed by name; overhead is ~1 Stopwatch
-/// call per builtin invocation, only when detailedTiming is true.
+/// Lightweight interpreter performance counters, incremented during execution. The host reads
+/// them for the CLI's telemetry exit dump.
 type InterpreterStats =
   {
     /// When false, all counting is skipped (zero overhead in hot loop)
-    mutable enabled : bool
+    enabled : bool
     mutable instructionCount : int64
     mutable builtinCallCount : int64
     mutable packageCallCount : int64
@@ -5665,17 +5663,6 @@ type InterpreterStats =
     /// `traitDispatchMissCount` of them ran selection rather than a remembered one.
     mutable traitDispatchCount : int64
     mutable traitDispatchMissCount : int64
-
-    /// When true, per-builtin cumulative timing is collected (requires enabled)
-    mutable detailedTiming : bool
-    /// Cumulative microseconds per builtin name
-    builtinTiming : Dictionary<string, int64>
-    /// Call count per builtin name
-    builtinCounts : Dictionary<string, int64>
-    /// Cumulative microseconds per package fn hash
-    packageFnTiming : Dictionary<string, int64>
-    /// Call count per package fn hash
-    packageFnCounts : Dictionary<string, int64>
 
     /// Bytes allocated while executing each opcode, indexed by the `Instruction` DU tag, plus how many of
     /// each ran. Neither instruction count nor call count predicts wall time well, because the interpreter
@@ -5697,13 +5684,11 @@ type InterpreterStats =
     /// execution and over-counts (it reports more than the process allocates in total).
     mutable builtinBodyAlloc : int64
 
-    /// Bytes allocated per builtin name. Unlike `builtinTiming` this doesn't need `detailedTiming`: an
-    /// allocation read is ~4 ns where a Stopwatch read is ~1.27 us on an HPET host, so it's affordable
-    /// on every call.
+    /// Bytes allocated per builtin name. An allocation read is ~4 ns, so it's affordable on every
+    /// call.
     builtinAlloc : Dictionary<string, int64>
 
     /// Calls per builtin name, so the allocation above can be read per call rather than in aggregate.
-    /// Like `builtinAlloc` and unlike `builtinCounts`, this doesn't need `detailedTiming`.
     builtinCallsByName : Dictionary<string, int64>
 
     /// Bytes allocated in named *synchronous* regions of the Apply path, indexed by `ApplyStage`.
@@ -5761,14 +5746,6 @@ type InterpreterStats =
       packageFnLoadCount = 0L
       traitDispatchCount = 0L
       traitDispatchMissCount = 0L
-      // Off even when counting is on: per-call timing costs a `Stopwatch.GetTimestamp()` each way, which
-      // on some hosts is dearer than the call it is timing. Turn it on deliberately, per run, via
-      // `Builtin.interpreterStatsEnableDetailedTiming`.
-      detailedTiming = false
-      builtinTiming = Dictionary()
-      builtinCounts = Dictionary()
-      packageFnTiming = Dictionary()
-      packageFnCounts = Dictionary()
       allocByOpcode = Array.zeroCreate 32
       countByOpcode = Array.zeroCreate 32
       registersAllocated = 0L
@@ -5811,9 +5788,7 @@ type InterpreterStats =
   /// gets, and can run on a pooled VM.
   static member ForChunk(parent : InterpreterStats) : Option<InterpreterStats> =
     if parent.enabled then
-      let s = InterpreterStats.fresh (true, true, ValueNone)
-      s.detailedTiming <- parent.detailedTiming
-      Some s
+      Some(InterpreterStats.fresh (true, true, ValueNone))
     else
       None
 
@@ -5827,9 +5802,7 @@ type InterpreterStats =
   /// when [parent] is not counting.
   static member ForProcess(parent : InterpreterStats) : Option<InterpreterStats> =
     if parent.enabled then
-      let s = InterpreterStats.fresh (true, true, ValueSome parent)
-      s.detailedTiming <- parent.detailedTiming
-      Some s
+      Some(InterpreterStats.fresh (true, true, ValueSome parent))
     else
       None
 
@@ -5856,10 +5829,6 @@ type InterpreterStats =
       this.traitDispatchCount <- this.traitDispatchCount + chunk.traitDispatchCount
       this.traitDispatchMissCount <-
         this.traitDispatchMissCount + chunk.traitDispatchMissCount
-      addInto this.builtinTiming chunk.builtinTiming
-      addInto this.builtinCounts chunk.builtinCounts
-      addInto this.packageFnTiming chunk.packageFnTiming
-      addInto this.packageFnCounts chunk.packageFnCounts
       addArray this.allocByOpcode chunk.allocByOpcode
       addArray this.countByOpcode chunk.countByOpcode
       this.registersAllocated <- this.registersAllocated + chunk.registersAllocated
@@ -5907,52 +5876,6 @@ type InterpreterStats =
     match this.joinInto with
     | ValueSome into -> into.finishedProcesses.Push this
     | ValueNone -> ()
-
-  member this.reset() =
-    this.instructionCount <- 0L
-    this.builtinCallCount <- 0L
-    this.packageCallCount <- 0L
-    this.framePushCount <- 0L
-    this.packageFnLoadCount <- 0L
-    this.traitDispatchCount <- 0L
-    this.traitDispatchMissCount <- 0L
-    this.builtinTiming.Clear()
-    this.builtinCounts.Clear()
-    this.packageFnTiming.Clear()
-    this.packageFnCounts.Clear()
-    this.registersAllocated <- 0L
-    this.builtinBodyAlloc <- 0L
-    this.builtinAlloc.Clear()
-    this.builtinCallsByName.Clear()
-    this.tstSizeSum <- 0L
-    this.tstSizeMax <- 0L
-    System.Array.Clear(this.allocByStage, 0, this.allocByStage.Length)
-    System.Array.Clear(this.countByStage, 0, this.countByStage.Length)
-    System.Array.Clear(this.allocByOpcode, 0, this.allocByOpcode.Length)
-    System.Array.Clear(this.countByOpcode, 0, this.countByOpcode.Length)
-
-  member private this.addTiming
-    (timingDict : Dictionary<string, int64>)
-    (countDict : Dictionary<string, int64>)
-    (name : string)
-    (elapsedTicks : int64)
-    =
-    // Raw ticks, not microseconds. The reporting boundary (`interpreterStatsGet`) documents that these
-    // accumulators hold ticks and converts once there; dividing here both contradicted that -- so the
-    // report multiplied ticks-per-ns by a value already in microseconds and under-reported by 1000x on a
-    // 1 GHz clocksource -- and put a division in the hot path that the comment there says it avoids.
-    match timingDict.TryGetValue(name) with
-    | true, v -> timingDict[name] <- v + elapsedTicks
-    | false, _ -> timingDict[name] <- elapsedTicks
-    match countDict.TryGetValue(name) with
-    | true, v -> countDict[name] <- v + 1L
-    | false, _ -> countDict[name] <- 1L
-
-  member this.recordBuiltin(name : string, elapsedTicks : int64) =
-    this.addTiming this.builtinTiming this.builtinCounts name elapsedTicks
-
-  member this.recordPackageFn(hash : string, elapsedTicks : int64) =
-    this.addTiming this.packageFnTiming this.packageFnCounts hash elapsedTicks
 
 /// Source of `VMState.runId`. Global, so atomic, but taken once per VM run rather than per frame.
 module VMRuns =
@@ -6086,16 +6009,6 @@ type VMState =
 
     mutable finalResult : Dval voption
 
-    /// When each frame was pushed, so a package fn can be timed on the way out.
-    ///
-    /// Lives on the VM, not on `InterpreterStats`, and that is load-bearing. Frame ids come from
-    /// `nextFrameId`, which counts *per VM*, so two VMs both emit 1, 2, 3... With telemetry off --
-    /// the default -- every VM shares one `InterpreterStats`, so keying this off it meant a lambda
-    /// applied by a builtin (which runs on a pooled VM) collided with the calling VM's ids: one
-    /// overwrote the other, the return path's `Remove` dropped the survivor, and the profile
-    /// silently under-reported functions called from inside a `map`/`filter`/`fold` lambda.
-    framePushTimestamps : Dictionary<uuid, int64>
-
     /// Scratch space for the bindings a match pattern produces, reused across every `match` the VM
     /// evaluates. Returning a `List<Register * Dval>` instead costs a tuple and a cons per bound
     /// variable on every pattern *tried*, including every one that fails.
@@ -6181,7 +6094,6 @@ type VMState =
       nestedCallStack = []
       finalResult = ValueNone
       matchBindings = ResizeArray()
-      framePushTimestamps = Dictionary()
       framePool = ResizeArray() }
 
   /// Re-point a finished VM at a new tiny program, instead of building another one.
@@ -6277,7 +6189,6 @@ type VMState =
     vm.nestedCallStack <- []
     vm.finalResult <- ValueNone
     vm.matchBindings.Clear()
-    vm.framePushTimestamps.Clear()
     // `framePool` is deliberately *not* cleared. It holds frames that have already been returned,
     // keyed by register count, for the next push to reuse -- so clearing it here threw away the
     // pool on every application and made each one allocate its lambda's frame afresh.

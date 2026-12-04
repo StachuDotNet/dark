@@ -759,13 +759,11 @@ let inline private recordStage (vm : VMState) (stage : int) (before : int64) : u
     vm.stats.countByStage[stage] <- vm.stats.countByStage[stage] + 1L
     if d > 0L then vm.stats.allocByStage[stage] <- vm.stats.allocByStage[stage] + d
 
-/// Frame identity is internal to a VM: the callback checks (`isLive`) and `framePushTimestamps` key on it,
+/// Frame identity is internal to a VM: the callback checks (`isLive`) key on it,
 /// and the tracer's `storeFrameEntry` ignores the argument entirely. It never reaches storage or the wire.
 ///
 /// "Internal to a VM" is the whole invariant: ids repeat across VMs, so anything keyed on one has to
-/// live on the VM. `framePushTimestamps` used to sit on `InterpreterStats`, which every VM shares
-/// when telemetry is off, so a pooled lambda VM's ids collided with its caller's and the per-fn
-/// profile silently lost entries.
+/// live on the VM.
 ///
 /// So it doesn't need to be random. `Guid.NewGuid()` draws from the cryptographic RNG, and a frame push
 /// happens tens of thousands of times in a single command.
@@ -1635,7 +1633,6 @@ let private finishBuiltin
   (allArgs : Dval[])
   (ord : int64)
   (traceSw : int64)
-  (sw : int64)
   (bodyAllocBefore : int64)
   (result : Dval)
   : Dval =
@@ -1650,12 +1647,6 @@ let private finishBuiltin
       let mutable prev = 0L
       vm.stats.builtinAlloc.TryGetValue(n, &prev) |> ignore<bool>
       vm.stats.builtinAlloc[n] <- prev + d
-  // `sw = 0L` means the bracket never opened: timing was off when this call started and the call
-  // itself turned it on (`interpreterStatsEnableDetailedTiming` is the case). Subtracting from zero
-  // would record the raw tick count as a duration.
-  if vm.stats.enabled && vm.stats.detailedTiming && sw <> 0L then
-    let elapsed = System.Diagnostics.Stopwatch.GetTimestamp() - sw
-    vm.stats.recordBuiltin (fn.name.name, elapsed)
 
   let biResAlloc = allocNow vm
   match
@@ -1861,15 +1852,8 @@ let private invokeBuiltinAuthorized
     match typeArgs with
     | [] -> []
     | _ -> typeArgs |> List.map (TypeReference.resolveTypeVariables tst)
-  let sw =
-    if vm.stats.enabled then
-      vm.stats.builtinCallCount <- vm.stats.builtinCallCount + 1L
-      if vm.stats.detailedTiming then
-        System.Diagnostics.Stopwatch.GetTimestamp()
-      else
-        0L
-    else
-      0L
+  if vm.stats.enabled then
+    vm.stats.builtinCallCount <- vm.stats.builtinCallCount + 1L
   if not plainPure then
     // A spread child computes, and reads the store if it is a chunk that can. Anything else that
     // would take an effect ordinal stops it here, before the permission check (so no denial is
@@ -1955,7 +1939,7 @@ let private invokeBuiltinAuthorized
     // and the stale-file warning are all about a RESUME, where the person is taking a run
     // forward. Looking at code should be silent and should never refuse.
     if not fromView then ReplayPolicy.beforeServing fn ord allArgs
-    finishBuiltin exeState vm fn tst allArgs ord traceSw sw bodyAllocBefore result
+    finishBuiltin exeState vm fn tst allArgs ord traceSw bodyAllocBefore result
   // `PerformOnce`: the log deliberately has no answer for this one (a read whose result was
   // redacted out of it), so it is performed for real and the replay goes on. `PerformOnwards`:
   // the log ran out, and this process is live from here.
@@ -2019,7 +2003,6 @@ let private invokeBuiltinAuthorized
               allArgs
               ord
               traceSw
-              sw
               bodyAllocBefore
               result
       }
@@ -2030,7 +2013,7 @@ let private invokeBuiltinAuthorized
       vm.pendingFinish <- finishFor exeState fn ord traceSw allArgs
       result
     | result ->
-      finishBuiltin exeState vm fn tst allArgs ord traceSw sw bodyAllocBefore result
+      finishBuiltin exeState vm fn tst allArgs ord traceSw bodyAllocBefore result
 
 
 /// Run a builtin call: the permission question first, when the person may be asked.
@@ -3040,7 +3023,6 @@ let private noteRunInPlace
 /// Deep recursion that is not a tail call still pushes a frame per level.
 let inline private runsInPlace
   (exeState : ExecutionState)
-  (vm : VMState)
   (frame : CallFrame)
   (putResultIn : Register)
   : bool =
@@ -3055,7 +3037,6 @@ let inline private runsInPlace
   && frame.parent.IsSome
   && frame.expectedLambdaReturn.IsNone
   && not exeState.tracing.collectExprValues
-  && not (vm.stats.enabled && vm.stats.detailedTiming)
 
 /// <param frame>'s registers, access, symbol table and bounds, set for running its own fn again
 /// with <param allArgs> (`refillForTailCall`).
@@ -3151,9 +3132,6 @@ let private packageFrame
     vm.stats.framePushCount <- vm.stats.framePushCount + 1L
     vm.stats.registersAllocated <-
       vm.stats.registersAllocated + int64 fn.body.registerCount
-    if vm.stats.detailedTiming then
-      vm.framePushTimestamps[newFrameId] <-
-        System.Diagnostics.Stopwatch.GetTimestamp()
   if exeState.tracing.collectFrames then
     exeState.tracing.storeFrameEntry
       newFrameId
@@ -4337,7 +4315,7 @@ let private lambdaRunsInPlace
   (match frame.executionPoint with
    | Lambda(_, id, _) -> id = appLambda.exprId
    | _ -> false)
-  && runsInPlace exeState vm frame putResultIn
+  && runsInPlace exeState frame putResultIn
   && (liveExpectation vm appLambda.expectedReturn).IsNone
   && frame.registers.Length = foundLambda.instructions.registerCount
   && obj.ReferenceEquals(
@@ -4804,7 +4782,7 @@ let private tryCallKnown
       if
         obj.ReferenceEquals(callData.instrData, currentFrame.instrData)
         && not (generic && FreeTVars.returnHasAny fn)
-        && runsInPlace exeState vm currentFrame putResultIn
+        && runsInPlace exeState currentFrame putResultIn
       then
         refill
           exeState
@@ -5154,7 +5132,7 @@ let private applyPackageFn
           if
             obj.ReferenceEquals(callData.instrData, currentFrame.instrData)
             && not (FreeTVars.returnHasAny callData.fn)
-            && runsInPlace exeState vm currentFrame putResultIn
+            && runsInPlace exeState currentFrame putResultIn
           then
             { ctx with inPlace = true }
           else
@@ -5870,17 +5848,6 @@ let inline private popFrame
       | Function(FQFnName.Package hash) -> exeState.tracing.leaveFunction hash
       | _ -> ()
 
-    // Record per-package-fn timing on frame return
-    if vm.stats.enabled && vm.stats.detailedTiming then
-      match vm.framePushTimestamps.TryGetValue(currentFrame.id) with
-      | true, pushTs ->
-        let elapsed = System.Diagnostics.Stopwatch.GetTimestamp() - pushTs
-        match currentFrame.executionPoint with
-        | Function(FQFnName.Package(Hash h)) -> vm.stats.recordPackageFn (h, elapsed)
-        | _ -> ()
-        vm.framePushTimestamps.Remove(currentFrame.id) |> ignore<bool>
-      | false, _ -> ()
-
     let framePopAlloc = allocNow vm
     vm.currentFrame <- parentFrame
 
@@ -5997,9 +5964,8 @@ let private runFrames (exeState : ExecutionState) (vm : VMState) : FrameStep =
   // the instruction that has not run, and it reports `FrameBudget`.
   let mutable budget = vm.budget
 
-  // Read once rather than per instruction. A builtin can turn the counters on (`Instrumentation`),
-  // so they are read again after every `Apply` and `LoadValue`, the instructions that run code.
-  let mutable statsOn = vm.stats.enabled
+  // Read once rather than per instruction.
+  let statsOn = vm.stats.enabled
   let collecting = exeState.tracing.collectExprValues
 
   // Every turn of a frame costs one unit of budget, not only its instructions: entering it here,
@@ -6092,7 +6058,6 @@ let private runFrames (exeState : ExecutionState) (vm : VMState) : FrameStep =
       | LoadValue(createTo, name) ->
         if statsOn then vm.stats.instructionCount <- vm.stats.instructionCount + 1L
         Registers.set registers createTo (loadValue exeState currentFrame name)
-        statsOn <- vm.stats.enabled
         counter <- counter + 1
 
       // An operator call: this `LoadVal` and the `Apply` after it, answered from the registers.
@@ -6224,7 +6189,6 @@ let private runFrames (exeState : ExecutionState) (vm : VMState) : FrameStep =
               thingToCallReg
               typeArgs
               newArgRegs
-        statsOn <- vm.stats.enabled
 
         if statsOn then
           let tag = Opcode.index inst
@@ -6963,11 +6927,10 @@ let private returnFromFrame
   // A frame a builtin asked for a lambda in: its continuation runs first, before the pop, so that
   // if it asks for the same lambda again this frame can run it again (`tryRunAgain`). It runs as
   // it would after the pop: under the builtin's access, with the parent current, so an error it
-  // raises names the stack without this frame. Detailed timing wants a push per call, so it
-  // keeps the old order.
+  // raises names the stack without this frame.
   let earlyOut =
     match currentFrame.appliedLambda with
-    | ValueSome _ when not (vm.stats.enabled && vm.stats.detailedTiming) ->
+    | ValueSome _ ->
       vm.activeAccess <- currentFrame.requestAccess
       match currentFrame.parent with
       | ValueSome(parent, _, _) -> vm.currentFrame <- parent
