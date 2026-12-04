@@ -137,6 +137,43 @@ let sortGroups(
   Stdlib.List.concat(knownInOrder, unknown)
 
 
+/// The group of builtins that reach no effect under `--by-effect`.
+val noEffect = "(no effect)"
+
+
+/// Builtins grouped by the effects they may reach, widest first, with <val noEffect> last. A
+/// builtin reaching two effects is in both groups.
+let groupsByEffect(
+  fns: List<LanguageTools.BuiltinFunction>)
+  : List<(String * List<LanguageTools.BuiltinFunction>)> =
+  let grouped =
+    fns
+    |> Stdlib.List.fold(Stdlib.Dict.empty, fun(acc, fn) ->
+      let groups =
+        match fn.effects with
+        | [] -> [ noEffect ]
+        | effects -> effects |> Stdlib.List.map(LanguageTools.Permissions.effectName)
+
+      Stdlib.List.fold(groups, acc, fun(acc, group) ->
+        let existing = Stdlib.Dict.get(acc, group) |> Stdlib.Option.withDefault([])
+        Stdlib.Dict.set(acc, group, Stdlib.List.append(existing, fn))))
+    |> Stdlib.Dict.toEntries
+
+  let (none, some) = grouped |> Stdlib.List.partition(fun((group, _)) -> group == noEffect)
+  let widestFirst = some |> Stdlib.List.sortBy(fun((_, fns)) -> 0 - Stdlib.List.length(fns))
+  Stdlib.List.concat(widestFirst, none)
+
+
+/// How many different builtins <param groups> hold: under `--by-effect` one can be in several.
+let countDistinct(groups: List<(String * List<LanguageTools.BuiltinFunction>)>): Int64 =
+  groups
+  |> Stdlib.List.map(fun((_, fns)) ->
+    fns |> Stdlib.List.map(fun fn -> fn.name.name + versionSuffix(fn.name.version)))
+  |> Stdlib.List.flatten
+  |> Stdlib.List.unique
+  |> Stdlib.List.length
+
+
 /// The builtin values whose name contains <param filter>, or all of them without one.
 let matchingValues(filter: Option<String>): List<LanguageTools.BuiltinValue> =
   let all = LanguageTools.allBuiltinValues()
@@ -150,8 +187,9 @@ let execute(state: AppState, args: List<String>): AppState =
   let allBuiltins = LanguageTools.allBuiltinFns()
   let withSigs = Stdlib.List.any(args, fun arg -> arg == "--with-sigs")
   let withPurity = Stdlib.List.any(args, fun arg -> arg == "--with-purity")
+  let byEffect = Stdlib.List.any(args, fun arg -> arg == "--by-effect")
   let filterArgs =
-    args |> Stdlib.List.filter(fun arg -> arg != "--with-sigs" && arg != "--with-purity")
+    args |> Stdlib.List.filter(fun arg -> Stdlib.Bool.not(Stdlib.String.startsWith(arg, "--")))
 
   let filter =
     match filterArgs with
@@ -159,19 +197,26 @@ let execute(state: AppState, args: List<String>): AppState =
     | [pattern] -> Some(pattern)
     | _ -> None
 
-  let grouped =
-    allBuiltins
-    |> Stdlib.List.fold(Stdlib.Dict.empty, fun(acc, fn) ->
-      let group = extractGroup(fn.name.name)
-      let existing =
-        match Stdlib.Dict.get(acc, group) with
-        | Some(list) -> list
-        | None -> []
+  let sortedGroups =
+    if byEffect then
+      groupsByEffect(allBuiltins)
+    else
+      allBuiltins
+      |> Stdlib.List.fold(Stdlib.Dict.empty, fun(acc, fn) ->
+        let group = extractGroup(fn.name.name)
+        let existing =
+          match Stdlib.Dict.get(acc, group) with
+          | Some(list) -> list
+          | None -> []
 
-      Stdlib.Dict.set(acc, group, Stdlib.List.append(existing, fn)))
+        Stdlib.Dict.set(acc, group, Stdlib.List.append(existing, fn)))
+      |> Stdlib.Dict.toEntries
+      |> sortGroups
 
-  let allGroups = Stdlib.Dict.toEntries(grouped)
-  let sortedGroups = sortGroups(allGroups)
+  let heading(group: String): String =
+    let name = if byEffect then group else getDisplayName(group)
+    Stdlib.Cli.UI.Colors.colorize(Stdlib.Cli.UI.Colors.bold, name)
+
   let filteredGroups =
     match filter with
     | None -> sortedGroups
@@ -193,10 +238,7 @@ let execute(state: AppState, args: List<String>): AppState =
       let group = Stdlib.Tuple2.first(pair)
       let fns = Stdlib.Tuple2.second(pair)
       Stdlib.printLine("")
-
-      Stdlib.printLine(
-        Stdlib.Cli.UI.Colors.colorize(Stdlib.Cli.UI.Colors.bold, getDisplayName(group)))
-
+      Stdlib.printLine(heading(group))
       fns
       |> Stdlib.List.iter(fun fn ->
         let branchId = SCM.Branch.mainBranchId
@@ -225,9 +267,7 @@ let execute(state: AppState, args: List<String>): AppState =
         |> Stdlib.String.join(", ")
 
       Stdlib.printLine("")
-
-      Stdlib.printLine(
-        $"{Stdlib.Cli.UI.Colors.colorize(Stdlib.Cli.UI.Colors.bold, getDisplayName(group))}: {names}"))
+      Stdlib.printLine($"{heading(group)}: {names}"))
 
   let values = matchingValues(filter)
   let valuesHeading = Stdlib.Cli.UI.Colors.colorize(Stdlib.Cli.UI.Colors.bold, "Values")
@@ -249,17 +289,21 @@ let execute(state: AppState, args: List<String>): AppState =
     Stdlib.printLine("")
     Stdlib.printLine($"{valuesHeading}: {names}")
 
-  let totalCount =
-    filteredGroups
-    |> Stdlib.List.map(fun pair -> Stdlib.List.length(Stdlib.Tuple2.second(pair)))
-    |> Stdlib.List.fold(0, fun(acc, n) -> acc + n)
-
-  let fnCount = Stdlib.display(totalCount)
+  let fnCount = Stdlib.display(countDistinct(filteredGroups))
   let valueCount = Stdlib.List.length(values)
   let valueText = Stdlib.display(valueCount) + (if valueCount == 1 then " value" else " values")
   let summary =
     match filter with
-    | None -> $"Total: {fnCount} builtin functions, {valueText}"
+    | None ->
+      if byEffect then
+        let reaching =
+          filteredGroups
+          |> Stdlib.List.filter(fun((group, _)) -> group != noEffect)
+          |> countDistinct
+
+        $"Total: {fnCount} builtin functions, {Stdlib.display(reaching)} of them with an effect; {valueText}"
+      else
+        $"Total: {fnCount} builtin functions, {valueText}"
     | Some(pattern) -> $"Showing {fnCount} functions and {valueText} matching '{pattern}'"
 
   Stdlib.printErrorLine("")
@@ -271,11 +315,13 @@ let execute(state: AppState, args: List<String>): AppState =
 
 
 let help(_state: AppState): String =
-  [ "Usage: builtins [--with-sigs] [--with-purity] [filter]"
+  [ "Usage: builtins [--by-effect] [--with-sigs] [--with-purity] [filter]"
     ""
     "Lists all builtin functions grouped by category, then the builtin values."
     ""
     "Options:"
+    "  --by-effect    Group by the effects each fn may reach, most fns first. A fn"
+    "                 reaching two effects is under both; one reaching none is last"
     "  --with-sigs    Show full function signatures with parameter types"
     "  --with-purity  Tag each fn with [pure] / [impure]"
     ""
@@ -286,6 +332,8 @@ let help(_state: AppState): String =
     "  builtins                                - List all builtins (compact)"
     "  builtins --with-sigs                    - List all builtins with signatures"
     "  builtins --with-purity                  - Compact + purity tag"
+    "  builtins --by-effect                    - Which builtins reach each effect"
+    "  builtins --by-effect file               - Just the file effects"
     "  builtins --with-sigs --with-purity http - HTTP fns, sigs + purity"
     "  builtins json                           - Filter by 'json'" ]
   |> Stdlib.String.join("\n")

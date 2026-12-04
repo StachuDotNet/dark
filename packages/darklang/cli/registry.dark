@@ -244,11 +244,16 @@ module Registry =
       Accepts.nothing())
 
 
-  let acceptsBuiltins(): Accepts.Accepts = Accepts.upTo(1, [ "--with-sigs", "--with-purity" ])
+  let acceptsBuiltins(): Accepts.Accepts =
+    Accepts.upTo(1, [ "--with-sigs", "--with-purity", "--by-effect" ])
 
-  let acceptsFindValues(): Accepts.Accepts = Accepts.between(1, 2, [])
 
-  let acceptsImpls(): Accepts.Accepts = Accepts.between(1, 1, [ "--json" ])
+  let acceptsFindValues(): Accepts.Accepts =
+    Accepts.between(1, 2, [])
+
+
+  let acceptsImpls(): Accepts.Accepts =
+    Accepts.between(1, 1, [ "--json" ])
 
 
   let acceptsServe(): Accepts.Accepts =

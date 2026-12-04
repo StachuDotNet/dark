@@ -80,3 +80,27 @@ test builtinValuesAreListedAndFiltered =
   let matching = has(Some("bytes"))
   let other = has(Some("json"))
   (unfiltered, matching, other) |> Stdlib.Test.equal((true, true, false))
+
+
+// `--by-effect` puts a builtin under every effect it reaches, and counts it once.
+test byEffectGroupsEachFnUnderEveryEffect =
+  let all = LanguageTools.allBuiltinFns()
+  let groups = Cli.Builtins.groupsByEffect(all)
+  let namesIn(group: String): List<String> =
+    groups
+    |> Stdlib.List.findFirst(fun((g, _)) -> g == group)
+    |> Stdlib.Option.map(fun((_, fns)) ->
+      fns |> Stdlib.List.map(fun f -> f.name.name))
+    |> Stdlib.Option.withDefault([])
+
+  let lastGroup =
+    groups
+    |> Stdlib.List.last
+    |> Stdlib.Option.map(fun((g, _)) -> g)
+
+  (
+    Stdlib.List.contains(namesIn("http"), "httpClientRequest"),
+    Stdlib.List.contains(namesIn(Cli.Builtins.noEffect), "base64Encode"),
+    lastGroup,
+    Cli.Builtins.countDistinct(groups) == Stdlib.List.length(all))
+  |> Stdlib.Test.equal((true, true, Some(Cli.Builtins.noEffect), true))
