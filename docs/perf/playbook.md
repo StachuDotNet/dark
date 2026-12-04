@@ -252,8 +252,8 @@ Same for workloads. Anything under `scripts/perf/workloads/` that builds a CLI v
 against the views as they are today, so it falls behind the moment they change, and a file nothing
 runs falls behind silently. Two rules keep that in check:
 
-- **One workload per subject, not one per question.** `view.dark` reports time, allocation and the
-  per-fn profile from a single setup, because three files sharing a copy of that setup is three
+- **One workload per subject, not one per question.** `view.dark` reports time and allocation from a
+  single setup, because three files sharing a copy of that setup is three
   things to fix when `viewAtSize` changes. Same for `route.dark`.
 - **Anything that asserts goes in `packages/darklang/tests/`, as a package test.** An
   assertion nobody runs is worse than no assertion: it reads like coverage and isn't. Everything at
@@ -273,10 +273,6 @@ though its allocation column repeats to 0.1 KB.
 
 ## Instruments lie in specific ways
 
-- `view.dark`'s profile section enables stats, and the builtin path then reads the allocation
-  counter twice per call. Per-call figures from it are upper bounds; take absolute numbers from
-  `optime`, which runs with stats off.
-- `fnprofile` reports the minimum per call across however many runs you feed it. Feed it three.
 - A profiler that keeps one call stack per VM double-counts anything run through `guard`, because
   `guard` runs its callback on a fresh VM (`executeApplicable1`): the caller is charged its
   callee's bytes as well as the callee. Charge per thread, to whatever frame is running when the bytes are allocated, keep

@@ -257,7 +257,6 @@ Everything perf lives in `scripts/perf/` (tools) and `docs/perf/` (writing):
     scripts/perf/http        a real server under concurrent load
     scripts/perf/keystroke   one keypress in the interactive CLI, end to end (needs a TTY)
     scripts/perf/alloc-profile   allocation by type name
-    scripts/perf/fnprofile   per-package-fn time, ranked, hashes resolved to names
     scripts/perf/crosslang   the reference workload in node and python
     scripts/perf/view-telemetry.py  where a run's time went
 
