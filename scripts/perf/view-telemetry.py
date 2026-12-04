@@ -8,7 +8,6 @@ Usage:
   ssh rm2 cat /path/to/telemetry.jsonl | ./scripts/view-telemetry.py -
 """
 import json, sys, os
-from collections import defaultdict
 
 def load(path):
     if path == "-":
@@ -70,49 +69,6 @@ def show_interactive(events):
     print(f"  {'update':<25s} {stats(updates)}")
     print(f"  {'loopWork':<25s} {stats(loops)}")
     print()
-
-    interp_data = []
-    for l in loops:
-        ctx = l.get("ctx", {})
-        if "interp" in ctx:
-            try:
-                interp_data.append(json.loads(ctx["interp"]))
-            except:
-                pass
-
-    if interp_data:
-        avg_instrs = sum(d["instructions"] for d in interp_data) // len(interp_data)
-        avg_frames = sum(d["framePushes"] for d in interp_data) // len(interp_data)
-        avg_builtin = sum(d["builtinCalls"] for d in interp_data) // len(interp_data)
-        avg_pkg = sum(d["packageCalls"] for d in interp_data) // len(interp_data)
-
-        print(f"  Interpreter (avg per keystroke):")
-        print(f"    Instructions: {avg_instrs:,}")
-        print(f"    Frames:       {avg_frames:,}")
-        print(f"    Builtin calls:{avg_builtin:,}")
-        print(f"    Package calls:{avg_pkg:,}")
-        print()
-
-        # Per-builtin timing
-        if any("builtinTiming" in d for d in interp_data):
-            agg = defaultdict(lambda: {"us": 0, "n": 0})
-            count = 0
-            for d in interp_data:
-                bt = d.get("builtinTiming", {})
-                if bt:
-                    count += 1
-                    for name, stats in bt.items():
-                        agg[name]["us"] += stats["us"]
-                        agg[name]["n"] += stats["n"]
-
-            if count > 0:
-                print(f"  Top builtins by cumulative time:")
-                top = sorted(agg.items(), key=lambda x: x[1]["us"], reverse=True)[:10]
-                for name, s in top:
-                    avg_us = s["us"] // count
-                    avg_n = s["n"] // count
-                    print(f"    {name:<30s} {avg_us:>7,}us  ({avg_n:>4}x)")
-                print()
 
 def show_commands(events):
     """Show command execution times."""
