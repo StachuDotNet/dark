@@ -1856,7 +1856,8 @@ let forAI(): String =
     | off ->
       [ [ "  off here:" ]
         Text.wrap(Text.width(1), "    ", Stdlib.String.join(off, ", "))
-        [ "  ext on agent   history, tests and tools, for working in the store" ] ]
+        [ "  ext on agent   history, tests and tools, for working in the store"
+          "  ext new <name> a command of your own, as an extension under Me" ] ]
       |> Stdlib.List.flatten
 
   let effectLines =

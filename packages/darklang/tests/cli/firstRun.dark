@@ -540,6 +540,18 @@ val readKeys =
     "\\033" ]
 
 
+/// Your own extension is three enters from `ext new`: it is turned on, then its command runs.
+val newExtensionKeys = [ "ext new hello", "\\r", "\\r", "\\r", "\\033" ]
+
+
+test yourOwnExtensionIsEntersAway = Instance.withKernelOnly(fun i ->
+  let shown = Cli.Tests.Extensions.pressed(i, [], newExtensionKeys)
+  Stdlib.Test.all(
+    [ Instance.says(shown, "Defined 2 declarations in Me.Hello", "it was saved")
+      Instance.says(shown, "hello on", "enter turned it on")
+      Instance.says(shown, "hello, ", "and enter ran its command") ]))
+
+
 test aDenialIsOneKeyToAllow = Instance.withKernelOnly(fun i ->
   let shown = Cli.Tests.Extensions.pressed(i, [], readKeys)
   let listed = Instance.said(i, [ "permissions", "list" ])

@@ -168,9 +168,13 @@ let withNames(h: Session, line: String): String =
     | _ -> line
 
 
+/// A command the CLI has, or one an extension adds, on or off.
 let isCommand(app: AppState, name: String): Bool =
   Stdlib.List.any(app.allCommandsCache, fun c ->
     c.name == name || Stdlib.List.contains(c.aliases, name))
+  || Extensions.isNewName(name)
+     && Extensions.home(app.currentBranchId, name, Extensions.Known.Unregistered)
+        != Extensions.Home.Free
 
 
 /// Run one line: a command when its first word is one, an expression otherwise.
@@ -467,8 +471,9 @@ let next(
       let saved = afterSave(app, line, cmd, failed)
       match Stdlib.List.head(steps) with
       | Some(s)
-        when Stdlib.Bool.not(Stdlib.String.endsWith(saved, "("))
-             || Stdlib.String.startsWith(s, saved) ->
+        when Stdlib.Bool.not(cmd == "ext" && saved != "")
+             && (Stdlib.Bool.not(Stdlib.String.endsWith(saved, "("))
+                 || Stdlib.String.startsWith(s, saved)) ->
         (s, h.refused)
       | _ -> (saved, h.refused)
 
@@ -528,7 +533,7 @@ let unblocks(line: String): Bool =
 
 
 /// After a fn is saved, its name and `(`, to finish and call; after any other save, a commit, once
-/// history is on.
+/// history is on. After `ext new`, `ext on` it, and then its command.
 let afterSave(app: AppState, line: String, cmd: String, failed: Bool): String =
   if failed then
     ""
@@ -536,6 +541,14 @@ let afterSave(app: AppState, line: String, cmd: String, failed: Bool): String =
     match cmd, words(line) with
     | "fn", [_, name, ...] -> name + "("
     | "ext", ["ext", "new", name] -> $"ext on {name}"
+    | "ext", ["ext", "on", name] ->
+      // the first command one of yours adds
+      match Extensions.find(Extensions.all(app.currentBranchId), name) with
+      | Some(e) ->
+        match e.adds with
+        | [c, ...] -> c.name
+        | [] -> ""
+      | None -> ""
     | _ when Stdlib.List.contains([ "val", "type", "trait", "impl", "import" ], cmd) ->
       if Extensions.isOff(app.currentBranchId, "commit") then "" else "commit -y"
     | "eval", _ when Stdlib.String.contains(line, "(") ->
