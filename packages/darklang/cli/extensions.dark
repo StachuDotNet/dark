@@ -1,0 +1,2045 @@
+/// Everything past the kernel is an extension: a package value of type `Extension`, found in the
+/// store by its type. The ones below and one a user saves under `Me` are found the same way.
+module Darklang.Cli.Extensions
+
+/// A command an extension adds. `run` names a fn that takes the words after the command and
+/// returns the exit code; it runs the way `dark run <fn> <words>` does, under the same policy.
+type Command =
+  { name: String
+    description: String
+    run: String }
+
+
+type Extension =
+  { /// What you type: `dark ext on <name>`.
+    name: String
+
+    title: String
+
+    blurb: String
+
+    /// The extension it sits under in the tree, and so needs; "" at the top.
+    under: String
+
+    /// Other extensions it needs.
+    needs: List<String>
+
+    /// Commands the CLI already has, which `dark help` lists while it is on.
+    commands: List<String>
+
+    /// Commands it adds.
+    adds: List<Command>
+
+    /// Permission rules it asks for, in `--allow` form.
+    asks: List<String>
+
+    /// Config it sets while on, and unsets when turned off.
+    settings: List<(String * String)>
+
+    /// What turning it on downloads or builds; "" for nothing.
+    installs: String
+
+    /// Lines `dark help` shows under it while it is on: how its commands go together.
+    guide: List<String>
+
+    /// A fn `(PaneInput) -> Pane` the extensions app shows for it; "" for none.
+    pane: String
+
+    /// A fn `() -> List<Registry.CommandHandler>`: commands with their own flags, help and
+    /// completion, for an extension that needs more than `adds`. "" for none.
+    handlers: String
+
+    /// What `explain` walks through: a few steps, each a line or two and a command to try.
+    tour: List<Step>
+
+    /// Docs, signatures and examples worth a look while learning it: commands, run with one key.
+    peeks: List<Peek>
+
+    /// What this prototype does not do for it yet; "" when it is all real.
+    fake: String }
+
+
+/// One step of a tour: what to know, a command to try (run for you, so you see it), and words
+/// its output says, which the tour test checks so a tour can't drift from what the command does.
+type Step =
+  { say: String
+    run: List<String>
+    expect: String }
+
+
+/// Something to look at: a docs page, a signature, an example. A command, so a test can run it.
+type Peek =
+  { label: String
+    command: List<String> }
+
+
+/// What the kernel hands a pane. A pane is ordinary code: it reads what it is given, and what any
+/// code may read by default (the store, traces), never config or the policy.
+type PaneInput =
+  { on: Bool
+
+    /// The value each config key it sets has now, "" when unset.
+    settings: List<(String * String)>
+
+    /// What it was allowed.
+    granted: List<String> }
+
+
+/// A key the person can press on a pane, and the command it runs: the same as typing it. A pane
+/// does nothing itself; it proposes, and the person's key press is the yes.
+type Action =
+  { key: String
+    label: String
+    command: List<String> }
+
+
+type Pane =
+  { lines: List<String>
+    actions: List<Action> }
+
+
+// --- finding them ---
+
+let found(
+  branchId: Uuid,
+  hash: LanguageTools.ProgramTypes.Hash)
+  : List<LanguageTools.PackageManager.Value.Found<Extension>> =
+  LanguageTools.PackageManager.Value.findByType(branchId, "", hash)
+
+
+/// Every extension in the store, ours and yours, one per name.
+let all(branchId: Uuid): List<Extension> =
+  match Packages.FindValues.resolveTypeHash(
+          branchId,
+          Packages.PackageLocation.Module([]),
+          "Darklang.Cli.Extensions.Extension") with
+  | Ok(hash) ->
+    found(branchId, hash)
+    |> Stdlib.List.map(fun f -> f.value)
+    |> Stdlib.List.sortBy(fun e -> e.name)
+    |> Stdlib.List.fold([], fun(kept, e) ->
+      if Stdlib.List.any(kept, fun k -> k.name == e.name) then
+        kept
+      else
+        Stdlib.List.append(kept, e))
+  | Error(_) -> []
+
+
+/// The fn bound at <param name> now, by a store lookup: no eval, so no trace, on every start.
+let fnNamed(branchId: Uuid, name: String): Result<'a -> 'b, String> =
+  match LanguageTools.Live.locationOfName(name) with
+  | None -> Error($"Not a package function name: {name}")
+  | Some(loc) ->
+    match LanguageTools.PackageManager.Function.find(branchId, loc) with
+    | None -> Error($"No function named {name}")
+    | Some(hash) -> LanguageTools.Live.applicableAt(hash, name)
+
+
+/// Every command the extensions in the store bring, on or off: dispatch refuses the ones that are
+/// off by name, and help for them still shows.
+let handlers(branchId: Uuid): List<Registry.CommandHandler> =
+  all(branchId)
+  |> Stdlib.List.filter(fun e -> e.handlers != "")
+  |> Stdlib.List.map(fun e -> handlersOf(branchId, e))
+  |> Stdlib.List.flatten
+
+
+/// Each goes through `Live.apply`, which makes the fn the root of the call: its commands run as
+/// that code, under the policy and what the extension was allowed, and a broken one fails alone.
+/// The dev store (`*`, everything on) calls ours directly, as CLI code with the CLI's access.
+let handlersOf(branchId: Uuid, e: Extension): List<Registry.CommandHandler> =
+  match fnNamed(branchId, e.handlers) with
+  | Ok(f) ->
+    if Stdlib.String.startsWith(e.handlers, "Darklang.") && everythingOn() then
+      f()
+    else
+      LanguageTools.Live.apply(f, ()) |> Stdlib.Result.withDefault([])
+  | Error(_) -> []
+
+
+let find(exts: List<Extension>, name: String): Option<Extension> =
+  Stdlib.List.findFirst(exts, fun e -> e.name == name)
+
+
+/// A set: an extension that only turns others on.
+let isSet(e: Extension): Bool =
+  Stdlib.List.isEmpty(e.commands) && Stdlib.List.isEmpty(e.adds) && e.fake == "" && e.needs != []
+
+
+// --- what is on, and what each was allowed ---
+// Both keys are the person's (`personOnly` in LibDB/Config.fs): code Dark runs can't change them.
+
+val onSetting = "extensions.on"
+
+val grantsKey = "extensions.granted"
+
+
+/// What config says is on. `*` is every extension, found or still to be: the dev store and the
+/// test instances start that way.
+let chosen(): List<String> =
+  match LanguageTools.LocalStore.configGet(onSetting) with
+  | Some(s) -> Stdlib.String.split(s, ",") |> Stdlib.List.filter(fun n -> n != "")
+  | None -> []
+
+
+let everythingOn(): Bool =
+  chosen() == [ "*" ]
+
+
+let onNames(exts: List<Extension>): List<String> =
+  if everythingOn() then Stdlib.List.map(exts, fun e -> e.name) else chosen()
+
+
+let saveOn(names: List<String>): Unit =
+  let _ =
+    if Stdlib.List.isEmpty(names) then
+      LanguageTools.LocalStore.configUnset(onSetting)
+    else
+      LanguageTools.LocalStore.configSet(onSetting, Stdlib.String.join(names, ","))
+
+  ()
+
+
+/// The code an extension's grants are for: its command fns as they are bound now. When this
+/// moves, what it was allowed no longer applies, and turning it on asks again.
+let codeVersion(e: Extension): String =
+  let branchId = resolveStartingBranch()
+  e.adds
+  |> Stdlib.List.map(fun c ->
+    match LanguageTools.Live.locationOfName(c.run) with
+    | Some(loc) ->
+      match LanguageTools.PackageManager.Function.find(branchId, loc) with
+      | Some(h) -> Stdlib.String.first(LanguageTools.ProgramTypes.hashToString(h), 12)
+      | None -> "-"
+    | None -> "-")
+  |> Stdlib.String.join(",")
+
+
+/// Every rule an extension was allowed, as `(extension, rule, code version)`.
+let grantRows(): List<(String * String * String)> =
+  match LanguageTools.LocalStore.configGet(grantsKey) with
+  | None -> []
+  | Some(s) ->
+    Stdlib.String.splitOnNewline(s)
+    |> Stdlib.List.filterMap(fun line ->
+      match Stdlib.String.split(line, "\t") with
+      | [name, rule, version] -> Some((name, rule, version))
+      | _ -> None)
+
+
+let saveGrants(rows: List<(String * String * String)>): Unit =
+  let _ =
+    if Stdlib.List.isEmpty(rows) then
+      LanguageTools.LocalStore.configUnset(grantsKey)
+    else
+      let value =
+        rows
+        |> Stdlib.List.map(fun((name, rule, version)) -> name + "\t" + rule + "\t" + version)
+        |> Stdlib.String.join("\n")
+
+      LanguageTools.LocalStore.configSet(grantsKey, value)
+
+  ()
+
+
+/// What <param e> was allowed, for the code it has now.
+let granted(e: Extension): List<String> =
+  let version = codeVersion(e)
+  grantRows()
+  |> Stdlib.List.filter(fun((n, _, v)) -> n == e.name && v == version)
+  |> Stdlib.List.map(fun((_, rule, _)) -> rule)
+
+
+/// What <param e> was allowed for code it no longer has.
+let staleGrants(e: Extension): List<String> =
+  let version = codeVersion(e)
+  grantRows()
+  |> Stdlib.List.filter(fun((n, _, v)) -> n == e.name && v != version)
+  |> Stdlib.List.map(fun((_, rule, _)) -> rule)
+
+
+/// What <param e> asks for and has not been allowed. Nothing for one that is not built yet:
+/// there is nothing to allow it for.
+let ungranted(e: Extension): List<String> =
+  let given = granted(e)
+  if e.fake != "" then
+    []
+  else
+    e.asks |> Stdlib.List.filter(fun a -> Stdlib.Bool.not(Stdlib.List.contains(given, a)))
+
+
+let grant(e: Extension, rules: List<String>): Unit =
+  let version = codeVersion(e)
+  let others = grantRows() |> Stdlib.List.filter(fun((n, _, v)) -> n != e.name || v == version)
+  saveGrants(Stdlib.List.concat(others, Stdlib.List.map(rules, fun r -> (e.name, r, version))))
+  approveHandlers(e)
+
+
+/// The commands an extension brings run as its handlers fn (`handlersOf`), so what it was allowed
+/// is also an approval of that fn, by name.
+let approveHandlers(e: Extension): Unit =
+  match Permissions.Command.latestVersion(resolveStartingBranch(), e.handlers) with
+  | Some(hash) when e.handlers != "" ->
+    let (expected, _) = Permissions.Command.approvalSnapshot(None)
+    match Permissions.Command.approveVersionFor(
+            None,
+            e.handlers,
+            expected,
+            hash,
+            Some(grantsFor(e)),
+            Permissions.Command.Incomplete.Acknowledge,
+            Permissions.Command.ContractChange.Acknowledge) with
+    | Ok(_) -> ()
+    | Error(failure) -> printErr(Permissions.Command.approvalFailureText(failure))
+  | _ -> ()
+
+
+let unapproveHandlers(e: Extension): Unit =
+  if e.handlers != "" && Permissions.Command.approvedVersionOf(None, e.handlers) != None then
+    let (expected, _) = Permissions.Command.approvalSnapshot(None)
+    Permissions.Command.removeNamedApprovalFor(None, expected, e.handlers)
+  else
+    ()
+
+
+let revoke(name: String): List<String> =
+  let rows = grantRows()
+  saveGrants(rows |> Stdlib.List.filter(fun((n, _, _)) -> n != name))
+  rows
+  |> Stdlib.List.filter(fun((n, _, _)) -> n == name)
+  |> Stdlib.List.map(fun((_, rule, _)) -> rule)
+
+
+/// The run grants an extension's own commands run with: what it was allowed, for this code.
+let grantsFor(e: Extension): LanguageTools.Permissions.Policy =
+  let rules =
+    granted(e)
+    |> Stdlib.List.filterMap(fun r -> LanguageTools.Permissions.parseRuleText(r))
+    |> Stdlib.List.flatten
+
+  LanguageTools.Permissions.Policy { allow = rules, deny = [] }
+
+
+// --- which ones were explained ---
+
+val explainedKey = "extensions.explained"
+
+
+let explained(): List<String> =
+  match LanguageTools.LocalStore.configGet(explainedKey) with
+  | Some(s) -> Stdlib.String.split(s, ",") |> Stdlib.List.filter(fun n -> n != "")
+  | None -> []
+
+
+let markExplained(name: String): Unit =
+  let seen = explained()
+  if Stdlib.List.contains(seen, name) then
+    ()
+  else
+    let _ =
+      LanguageTools.LocalStore.configSet(explainedKey, Stdlib.String.join([ name, ...seen ], ","))
+
+    ()
+
+
+/// <param name> and everything it needs, the needed ones first.
+let withNeeds(exts: List<Extension>, name: String, seen: List<String>): List<String> =
+  if Stdlib.List.contains(seen, name) then
+    seen
+  else
+    match find(exts, name) with
+    | None -> seen
+    | Some(e) ->
+      let direct = if e.under == "" then e.needs else [ e.under, ...e.needs ]
+      let before = Stdlib.List.fold(direct, seen, fun(acc, d) -> withNeeds(exts, d, acc))
+      Stdlib.List.append(before, name)
+
+
+/// The extensions that are on and need <param name>, directly or not.
+let neededBy(exts: List<Extension>, on: List<String>, name: String): List<String> =
+  on |> Stdlib.List.filter(fun n -> n != name && Stdlib.List.contains(withNeeds(exts, n, []), name))
+
+
+let commandNames(e: Extension): List<String> =
+  Stdlib.List.concat(e.commands, Stdlib.List.map(e.adds, fun c -> c.name))
+
+
+// --- where a command lives ---
+
+type Home =
+  /// The kernel's, or nobody's: dispatch goes on as usual.
+  | Free
+
+  /// A command an extension that is on adds.
+  | Runs(Extension, Command)
+
+  /// A command of an extension that is off.
+  | Off(Extension)
+
+
+/// Whether the CLI has a command by the name <fn home> is asked about.
+type Known =
+  | Registered
+  | Unregistered
+
+
+/// Where <param name> lives. <param known> is whether the CLI has a command by that name; one an
+/// extension adds never shadows it.
+let home(branchId: Uuid, name: String, known: Known): Home =
+  if known == Known.Registered && (Stdlib.List.contains(kernel, name) || everythingOn()) then
+    Home.Free
+  else
+    let exts = all(branchId)
+    let on = onNames(exts)
+    let claims = exts |> Stdlib.List.filter(fun e -> Stdlib.List.contains(commandNames(e), name))
+    match Stdlib.List.findFirst(claims, fun e -> Stdlib.List.contains(on, e.name)) with
+    | Some(e) ->
+      match Stdlib.List.findFirst(e.adds, fun c -> c.name == name) with
+      | Some(c) when known == Known.Unregistered -> Home.Runs(e, c)
+      | _ -> Home.Free
+    | None ->
+      match Stdlib.List.head(claims) with
+      | Some(e) -> Home.Off(e)
+      | None -> Home.Free
+
+
+/// Whether the extension that brings <param command> is off.
+let isOff(branchId: Uuid, command: String): Bool =
+  match home(branchId, command, Known.Registered) with
+  | Off(_) -> true
+  | _ -> false
+
+
+let refuseOff(state: AppState, command: String, e: Extension): AppState =
+  printErr($"`{command}` comes with {e.name}, which is off.")
+  printHint($"dark ext on {e.name}")
+  failed(state)
+
+
+let refuseInTab(state: AppState, command: String): AppState =
+  printErr($"`{command}` is for Dark installed on a machine, not in a browser tab.")
+  printHint("darklang.com has the one-line installer")
+  failed(state)
+
+
+/// The extension that brings <param command>, when it is on and was not allowed all it asks for.
+let notAllowed(branchId: Uuid, command: String): Option<Extension> =
+  if everythingOn() then
+    None
+  else
+    let exts = all(branchId)
+    let on = onNames(exts)
+    Stdlib.List.findFirst(exts, fun e ->
+      Stdlib.List.contains(on, e.name)
+      && Stdlib.List.contains(commandNames(e), command)
+      && Stdlib.Bool.not(Stdlib.List.isEmpty(ungranted(e))))
+
+
+let sayNotAllowed(e: Extension): Unit =
+  printHint(
+    $"{e.name} asks for {Stdlib.String.join(ungranted(e), "; ")}; at a terminal, `dark ext on {e.name}` allows it")
+
+
+/// What `dark <command> --help` adds for a command whose extension is off.
+let offNote(branchId: Uuid, command: String): String =
+  match home(branchId, command, Known.Registered) with
+  | Off(e) -> $"\n\nComes with {e.name}, which is off: `dark ext on {e.name}`."
+  | _ -> ""
+
+
+/// The extension that is on, runs <param fn> for its commands, and asks for something it was not
+/// allowed: a denial there is fixed by `ext on`, not by an approval for the fn.
+let askingFor(branchId: Uuid, fn: String): Option<Extension> =
+  let exts = all(branchId)
+  let on = onNames(exts)
+  Stdlib.List.findFirst(exts, fun e ->
+    Stdlib.List.contains(on, e.name)
+    && (e.handlers == fn || Stdlib.List.any(e.adds, fun c -> c.run == fn))
+    && Stdlib.Bool.not(Stdlib.List.isEmpty(ungranted(e))))
+
+
+/// Run a command an extension adds, the way `dark run <fn>` runs one, with that extension's grants.
+let runAdded(state: AppState, e: Extension, c: Command, args: List<String>): AppState =
+  let stale = staleGrants(e)
+  let _ =
+    if Stdlib.List.isEmpty(stale) || Stdlib.Bool.not(Stdlib.List.isEmpty(granted(e))) then
+      ()
+    else
+      printHint(
+        $"{e.name} changed since you allowed {Stdlib.String.join(stale, "; ")}, so it runs without. `dark ext on {e.name}` at a terminal asks again.")
+
+  Run.executeOptions(
+    state,
+    [],
+    [ c.run, ...args ],
+    Run.Options { allowHarmful = false, sandbox = false, grants = grantsFor(e) },
+    Run.Stats.WithoutStats)
+
+
+// --- turning on and off ---
+
+let describe(e: Extension): List<String> =
+  let names = commandNames(e)
+  let given = granted(e)
+  let asks =
+    e.asks
+    |> Stdlib.List.map(fun a -> if Stdlib.List.contains(given, a) then a + " (allowed)" else a)
+
+  [ if Stdlib.List.isEmpty(names) then
+      ""
+    else
+      "adds " + Stdlib.String.join(names, ", ")
+
+    if Stdlib.List.isEmpty(asks) then
+      ""
+    else
+      "asks for " + Stdlib.String.join(asks, "; ")
+
+    if e.installs == "" then "" else "installs " + e.installs
+
+    if e.fake == "" then "" else "prototype: " + e.fake ]
+  |> Stdlib.List.filter(fun s -> s != "")
+
+
+/// Which way an extension, or a rule of what your code may do, is switched.
+type Switch =
+  | TurnOn
+  | TurnOff
+
+
+let applySettings(e: Extension, switch: Switch): Unit =
+  let turningOn = switch == Switch.TurnOn
+  e.settings
+  |> Stdlib.List.iter(fun pair ->
+    let (key, value) = pair
+    // recording is read once at start, so this session takes it up at once, as `traces record` does
+    let _ =
+      if key == "trace.record" then
+        Tracing.Store.setRecording(turningOn && value == "on")
+      else
+        ()
+
+    let _ =
+      if turningOn then
+        LanguageTools.LocalStore.configSet(key, value)
+      else
+        LanguageTools.LocalStore.configUnset(key)
+
+    ())
+
+
+/// Turn <param name> on, with what it needs: the ones that were off, in the order they went on.
+/// What they ask for is not allowed here; see <fn allowAsked>.
+let turnOn(exts: List<Extension>, name: String): Result<List<Extension>, String> =
+  match find(exts, name) with
+  | None -> Error($"No extension called `{name}`.")
+  | Some(_)
+    when Stdlib.List.any(withNeeds(exts, name, []), fun n ->
+           Stdlib.Option.map(find(exts, n), notForTab) == Some(true)) ->
+    Error($"{name} is for Dark installed on a machine, not in a browser tab.")
+  | Some(_) ->
+    let on = onNames(exts)
+    let turning =
+      withNeeds(exts, name, [])
+      |> Stdlib.List.filter(fun n -> Stdlib.Bool.not(Stdlib.List.contains(on, n)))
+      |> Stdlib.List.filterMap(fun n -> find(exts, n))
+
+    turning |> Stdlib.List.iter(fun e -> applySettings(e, Switch.TurnOn))
+    saveOn(Stdlib.List.concat(on, Stdlib.List.map(turning, fun e -> e.name)))
+    Ok(turning)
+
+
+let onLines(turned: List<Extension>): List<String> =
+  turned
+  |> Stdlib.List.map(fun e ->
+    let details = describe(e) |> Stdlib.List.map(fun d -> "    " + d)
+    [ $"  {e.name} on", ...details ])
+  |> Stdlib.List.flatten
+
+
+/// Turn <param name> off, with what needs it, and forget what each was allowed. Nothing they made
+/// is deleted.
+let turnOff(exts: List<Extension>, name: String): Result<List<String>, String> =
+  let on = onNames(exts)
+  if Stdlib.Bool.not(Stdlib.List.contains(on, name)) then
+    match find(exts, name) with
+    | None -> Error($"No extension called `{name}`.")
+    | Some(_) -> Ok([ $"{name} is already off." ])
+  else
+    let turning = [ name, ...neededBy(exts, on, name) ]
+    turning
+    |> Stdlib.List.filterMap(fun n -> find(exts, n))
+    |> Stdlib.List.iter(fun e ->
+      applySettings(e, Switch.TurnOff)
+      unapproveHandlers(e))
+
+    saveOn(on |> Stdlib.List.filter(fun n -> Stdlib.Bool.not(Stdlib.List.contains(turning, n))))
+    let lines =
+      turning
+      |> Stdlib.List.map(fun n ->
+        let taken = revoke(n) |> Stdlib.List.map(fun rule -> $"    no longer allowed: {rule}")
+        [ $"  {n} off", ...taken ])
+      |> Stdlib.List.flatten
+
+    Ok(lines)
+
+
+/// Ask the person once to allow what <param asking> ask for and were not given. Only a person at a
+/// terminal can say yes, so an agent turning extensions on never widens what it may do. <param shown>
+/// is whether the lines just printed said what each asks for; <param name> is what was turned on.
+let allowAsked(asking: List<Extension>, name: String, shown: Bool): Unit =
+  let missing =
+    asking
+    |> Stdlib.List.map(fun e -> (e, ungranted(e)))
+    |> Stdlib.List.filter(fun((_, rules)) -> Stdlib.Bool.not(Stdlib.List.isEmpty(rules)))
+
+  let what =
+    missing
+    |> Stdlib.List.map(fun((e, rules)) -> $"{Stdlib.String.join(rules, "; ")} for {e.name}")
+    |> Stdlib.String.join(", ")
+
+  match missing with
+  | [] -> ()
+  | _ ->
+    if Stdlib.Cli.UI.Prompt.canAsk() then
+      // what each asks for was just said, by the lines that turned it on
+      let question =
+        match shown, missing with
+        | true, [_] -> "  Allow it? [y/N]: "
+        | true, _ -> "  Allow them? [y/N]: "
+        | false, _ -> $"  Allow {what}? [y/N]: "
+
+      if Prompt.confirmExplicit(Confirm.Ask, question) then
+        missing |> Stdlib.List.iter(fun((e, rules)) -> grant(e, rules))
+        match missing with
+        | [_] -> Stdlib.printLine("  allowed, for its own commands only")
+        | _ -> Stdlib.printLine("  allowed, each for its own commands only")
+      else
+        Stdlib.printLine($"  not allowed. `dark ext on {name}` asks again.")
+    else
+      Text.wrap(
+        Text.width(1),
+        "  ",
+        $"not allowed: {what}, since only a person at a terminal can allow it.")
+      |> Stdlib.List.iter(fun l -> Stdlib.printLine(l))
+
+      Stdlib.printLine($"  At a terminal: dark ext on {name}")
+
+
+/// <param name> and what it needs, the ones already on too, that ask for something not yet allowed.
+let stillAsking(exts: List<Extension>, name: String): List<Extension> =
+  withNeeds(exts, name, [])
+  |> Stdlib.List.filterMap(fun n -> find(exts, n))
+  |> Stdlib.List.filter(fun e -> Stdlib.Bool.not(Stdlib.List.isEmpty(ungranted(e))))
+
+
+/// `dark ext on <name>`: what went on and what it adds, then one question about what they ask for.
+let enable(exts: List<Extension>, name: String): Result<Unit, String> =
+  match turnOn(exts, name) with
+  | Error(e) -> Error(e)
+  | Ok(turned) ->
+    if Stdlib.List.isEmpty(turned) then
+      Stdlib.printLine($"{name} is already on.")
+    else
+      Stdlib.printLines(onLines(turned))
+
+    let asking = stillAsking(exts, name)
+    let shown =
+      asking |> Stdlib.List.all(fun a -> Stdlib.List.any(turned, fun t -> t.name == a.name))
+
+    allowAsked(asking, name, shown)
+    Ok()
+
+
+// --- tours and peeks ---
+
+/// The steps `explain` walks through. A set has none of its own: it shows the first step of each
+/// extension it turns on.
+let tourOf(exts: List<Extension>, e: Extension): List<Step> =
+  if isSet(e) then
+    e.needs
+    |> Stdlib.List.filterMap(fun n -> find(exts, n))
+    |> Stdlib.List.filterMap(fun m -> Stdlib.List.head(m.tour))
+  else
+    e.tour
+
+
+let peeksOf(exts: List<Extension>, e: Extension): List<Peek> =
+  if isSet(e) then
+    e.needs
+    |> Stdlib.List.filterMap(fun n -> find(exts, n))
+    |> Stdlib.List.filterMap(fun m -> Stdlib.List.head(m.peeks))
+  else
+    e.peeks
+
+
+/// Run a command as typed and keep what it printed, as lines: what a tour step or a peek shows.
+let captured(app: AppState, command: List<String>): List<String> =
+  match command with
+  | [] -> []
+  | [name, ...args] ->
+    // read as prose beside the step, so in the person's form even when this is piped
+    let out =
+      Workbench.captureOutput(fun () -> Registry.executeCommand(name, app, [ "--pretty", ...args ]))
+
+    Stdlib.String.splitOnNewline(out)
+    |> Stdlib.List.map(fun l -> Stdlib.String.trimEnd(Stdlib.Cli.Tui.Text.stripSgr(l)))
+    |> Stdlib.List.filter(fun l -> Stdlib.String.trim(l) != "")
+    |> Stdlib.List.take(10)
+
+
+let typed(command: List<String>): String =
+  "$ dark " + Stdlib.String.join(command, " ")
+
+
+let peekLines(peeks: List<Peek>): List<String> =
+  peeks
+  |> Stdlib.List.indexedMap(fun(i, p) ->
+    let n = Stdlib.display(i + 1)
+    let cmd = Stdlib.String.join(p.command, " ")
+    $"  {n}  {p.label}  (dark {cmd})")
+
+
+/// `dark ext explain <name>`: every step, its command run so you see what it does, then
+/// what to peek at. Where nothing can be pressed (a pipe, an agent), this is the whole tour.
+let explain(app: AppState, exts: List<Extension>, e: Extension): Unit =
+  let steps = tourOf(exts, e)
+  let total = Stdlib.display(Stdlib.List.length(steps))
+  Text.wrap(Text.width(1), "", $"{e.title}: {e.blurb}")
+  |> Stdlib.List.iter(fun l -> Stdlib.printLine(l))
+
+  steps
+  |> Stdlib.List.indexedMap(fun(i, s) -> (i, s))
+  |> Stdlib.List.iter(fun((i, s)) ->
+    Stdlib.printLine("")
+    labelled($"{Stdlib.display(i + 1)}/{total}", 5, s.say)
+    |> Stdlib.List.iter(fun l -> Stdlib.printLine(l))
+
+    match s.run with
+    | [] -> ()
+    | [command, ...] ->
+      Stdlib.printLine("  " + typed(s.run))
+      match home(app.currentBranchId, command, Known.Registered) with
+      | Off(owner) ->
+        Stdlib.printLine($"    runs once {owner.name} is on: dark ext on {owner.name}")
+      | _ -> captured(app, s.run) |> Stdlib.List.iter(fun l -> Stdlib.printLine("    " + l)))
+
+  match peeksOf(exts, e) with
+  | [] -> ()
+  | peeks ->
+    Stdlib.printLine("")
+    Stdlib.printLine("Peek at")
+    peeks
+    |> Stdlib.List.indexedMap(fun(i, p) -> (i, p))
+    |> Stdlib.List.iter(fun((i, p)) ->
+      Stdlib.printLine(
+        $"  {Stdlib.display(i + 1)}  dark "
+        + Stdlib.String.join(p.command, " ")
+        + "    "
+        + p.label))
+
+  markExplained(e.name)
+
+
+// --- panes ---
+
+let settingNow(key: String): String =
+  LanguageTools.LocalStore.configGet(key) |> Stdlib.Option.withDefault("")
+
+
+let paneInput(e: Extension, on: List<String>): PaneInput =
+  PaneInput
+    { on = Stdlib.List.contains(on, e.name)
+      settings = e.settings |> Stdlib.List.map(fun((key, _)) -> (key, settingNow(key)))
+      granted = granted(e) }
+
+
+/// Run <param e>'s pane by name, as any code is called: ours and yours alike. A pane that fails
+/// says why, in its place.
+let runPane(branchId: Uuid, e: Extension, input: PaneInput): Result<Pane, String> =
+  match fnNamed(branchId, e.pane) with
+  | Error(msg) -> Error(msg)
+  | Ok(f) ->
+    LanguageTools.Live.apply(f, input) |> Stdlib.Result.mapError(LanguageTools.Live.failureText)
+
+
+let paneOf(branchId: Uuid, e: Extension, on: List<String>): Option<Pane> =
+  if e.pane == "" then
+    None
+  else
+    match runPane(branchId, e, paneInput(e, on)) with
+    | Ok(p) -> Some(p)
+    | Error(msg) -> Some(Pane { lines = [ $"its pane failed: {msg}" ], actions = [] })
+
+
+let paneLines(p: Pane): List<String> =
+  let actions =
+    p.actions
+    |> Stdlib.List.map(fun a ->
+      let cmd = Stdlib.String.join(a.command, " ")
+      $"{a.key}  {a.label}  (dark {cmd})")
+
+  Stdlib.List.concat(p.lines, actions)
+
+
+/// What a pane's key runs: the command it names, as if the person typed it. What it printed comes
+/// back as lines, since the extensions app owns the screen.
+let runAction(app: AppState, a: Action): List<String> =
+  ran(app, a.command)
+
+
+let ran(app: AppState, command: List<String>): List<String> =
+  match command with
+  | [] -> []
+  | [name, ...args] ->
+    let out = Workbench.captureOutput(fun () -> Registry.executeCommand(name, app, args))
+    // one blank line at most, so a walk-through's steps stay apart
+    let printed =
+      Stdlib.String.splitOnNewline(out)
+      |> Stdlib.List.map(fun l -> Stdlib.String.trimEnd(Stdlib.Cli.Tui.Text.stripSgr(l)))
+      |> Stdlib.List.fold([], fun(acc, l) ->
+        match acc, l with
+        | [], "" -> acc
+        | ["", ...], "" -> acc
+        | _, _ -> Stdlib.List.prepend(acc, l))
+      |> (fun rev ->
+            match rev with
+            | ["", ...rest] -> rest
+            | _ -> rev)
+      |> Stdlib.List.reverse
+      |> Stdlib.List.take(24)
+
+    [ "$ dark " + Stdlib.String.join(command, " "), ...printed ]
+
+
+/// The value of <param key> a pane was handed, "" when it was not.
+let setting(input: PaneInput, key: String): String =
+  input.settings
+  |> Stdlib.List.findFirst(fun((k, _)) -> k == key)
+  |> Stdlib.Option.map(fun((_, v)) -> v)
+  |> Stdlib.Option.withDefault("")
+
+
+// --- the tree ---
+
+type Row =
+  { ext: Extension
+    depth: Int64 }
+
+
+let rowsBelow(exts: List<Extension>, parent: String, depth: Int64): List<Row> =
+  exts
+  |> Stdlib.List.filter(fun e -> e.under == parent)
+  |> Stdlib.List.sortBy(fun e -> (if isSet(e) then "0" else "1") + e.name)
+  |> Stdlib.List.map(fun e ->
+    [ Row { ext = e, depth = depth }, ...rowsBelow(exts, e.name, depth + 1) ])
+  |> Stdlib.List.flatten
+
+
+/// Sets first, then the rest by name, each followed by what sits under it.
+let rows(exts: List<Extension>): List<Row> =
+  rowsBelow(exts, "", 0)
+
+
+/// The word at the end of a row: what to know before turning it on.
+let tag(e: Extension): String =
+  if e.fake != "" then
+    "not built"
+  else if notForTab(e) then
+    "not in a tab"
+  else if Stdlib.List.isEmpty(e.asks) then
+    ""
+  else if Stdlib.List.isEmpty(ungranted(e)) then
+    "allowed"
+  else
+    "asks"
+
+
+let rowLine(r: Row, on: List<String>, width: Int64): String =
+  let mark = if Stdlib.List.contains(on, r.ext.name) then "[x]" else "[ ]"
+  let indent = Stdlib.String.checkedRepeat("  ", r.depth) |> Stdlib.Result.withDefault("")
+  let name = Stdlib.String.padEnd(indent + r.ext.name, ' ', 16)
+  let blurb =
+    if isSet(r.ext) then
+      "turns on " + Stdlib.String.join(r.ext.needs, ", ")
+    else
+      r.ext.blurb
+
+  let t = tag(r.ext)
+  let prefix = $"{mark} {name} "
+  let room =
+    width - Stdlib.String.length(prefix) - (if t == "" then 0 else Stdlib.String.length(t) + 2)
+
+  let fitted =
+    if Stdlib.String.length(blurb) <= room then
+      blurb
+    else
+      let cut =
+        Stdlib.String.slice(blurb, 0, Stdlib.max(0, room - 1)) |> Stdlib.Result.withDefault(blurb)
+
+      cut + "…"
+
+  if t == "" then
+    prefix + fitted
+  else
+    Stdlib.String.padEnd(prefix + fitted, ' ', width - Stdlib.String.length(t)) + t
+
+
+/// How a line of the picture is drawn. The same lines print through a pipe without the styles.
+type Ink =
+  | Plain
+  | Dim
+  | Bold
+  | Cursor
+
+
+/// What one extension adds, needs, asks for and sets, and how to undo it, as label and value.
+let facts(exts: List<Extension>, e: Extension): List<(String * String)> =
+  let needs = withNeeds(exts, e.name, []) |> Stdlib.List.filter(fun n -> n != e.name)
+  let given = granted(e)
+  let asks =
+    e.asks
+    |> Stdlib.List.map(fun a -> if Stdlib.List.contains(given, a) then a + " (allowed)" else a)
+
+  let sets = e.settings |> Stdlib.List.map(fun((k, v)) -> $"{k} {v}")
+  [ ("adds", Stdlib.String.join(commandNames(e), " "))
+    ("needs", Stdlib.String.join(needs, ", "))
+    ("asks for", Stdlib.String.join(asks, "; "))
+    ("sets", Stdlib.String.join(sets, ", "))
+    ("installs", e.installs)
+    (
+      "tour",
+      if Stdlib.List.isEmpty(e.tour) then
+        ""
+      else
+        $"dark ext explain {e.name}"
+        + (if Stdlib.List.contains(explained(), e.name) then " (seen)" else ""))
+
+    ("not built", e.fake) ]
+  |> Stdlib.List.filter(fun((_, v)) -> v != "")
+
+
+let factLines(exts: List<Extension>, e: Extension, isOn: Bool): List<String> =
+  let undo =
+    if isOn then
+      [ ("undo", $"dark ext off {e.name}; nothing it made is deleted") ]
+    else
+      []
+
+  Stdlib.List.concat(facts(exts, e), undo)
+  |> Stdlib.List.map(fun((label, value)) -> labelled("  " + label, 13, value))
+  |> Stdlib.List.flatten
+
+
+/// <param label> padded to <param width> columns, then <param text> wrapped beside it at <fn Text.width>.
+let labelled(label: String, width: Int64, text: String): List<String> =
+  let indent = Stdlib.String.checkedRepeat(" ", width) |> Stdlib.Result.withDefault("")
+  match Text.wrap(Text.width(1), indent, text) with
+  | [first, ...rest] ->
+    let beside = Stdlib.String.dropFirst(first, width)
+    [ Stdlib.String.padEnd(label, ' ', width) + beside, ...rest ]
+  | [] -> [ label ]
+
+
+val guideIndent = "                "
+
+
+/// <param items> four spaces apart, as many to a line as fit in <param width>.
+let packed(width: Int64, indent: String, items: List<String>): List<String> =
+  items
+  |> Stdlib.List.fold([], fun(lines, item) ->
+    match lines with
+    | [last, ...before] when Stdlib.String.length(last) + 4 + Stdlib.String.length(item) <= width ->
+      [ last + "    " + item, ...before ]
+    | _ -> [ indent + item, ...lines ])
+  |> Stdlib.List.reverse
+
+
+/// A line of commands and what they do, as it fits in <param width>: past it, the parts (three
+/// spaces or more apart) are packed onto lines of their own, indented under the first.
+let fitted(width: Int64, line: String): List<String> =
+  if Stdlib.String.length(line) <= width then
+    [ line ]
+  else
+    let parts =
+      Stdlib.String.split(Stdlib.String.trim(line), "   ")
+      |> Stdlib.List.map(fun p -> Stdlib.String.trim(p))
+      |> Stdlib.List.filter(fun p -> p != "")
+
+    match packed(width, "    ", parts) with
+    | [first, ...rest] -> [ "  " + Stdlib.String.trimStart(first), ...rest ]
+    | [] -> [ line ]
+
+
+let header(exts: List<Extension>, on: List<String>): List<(Ink * String)> =
+  let count =
+    exts
+    |> Stdlib.List.filter(fun e -> Stdlib.List.contains(on, e.name))
+    |> Stdlib.List.length
+
+  let total = Stdlib.List.length(exts)
+  [ (Ink.Bold, $"Turn on what you want ({count} of {total} on)")
+    (Ink.Dim, "Each one adds commands to `dark help`. Turning one off deletes nothing.")
+    (Ink.Plain, "") ]
+
+
+/// The tree without a cursor: what `dark ext` prints when there is no screen to draw on.
+let listing(exts: List<Extension>): List<String> =
+  let on = onNames(exts)
+  let lines = rows(exts) |> Stdlib.List.map(fun r -> "  " + rowLine(r, on, Text.width(1) - 2))
+  let effectLines = effects() |> Stdlib.List.map(fun e -> "  " + effectLine(e, Text.width(1) - 2))
+  let effectBlock =
+    if Stdlib.List.isEmpty(effectLines) then
+      []
+    else
+      [ "", effectsHeading, ...effectLines ]
+
+  Stdlib.List.flatten(
+    [ header(exts, on) |> Stdlib.List.map(fun((_, l)) -> l)
+      lines
+      effectBlock
+      [ ""
+        "`dark ext show <name>` says what one adds."
+        "`dark ext on <name>` turns it on; `off` turns it off." ] ])
+
+
+let plainRows(exts: List<Extension>): List<String> =
+  let on = onNames(exts)
+  let extRows =
+    rows(exts)
+    |> Stdlib.List.map(fun r ->
+      let state = if Stdlib.List.contains(on, r.ext.name) then "on" else "off"
+      let parent = if r.ext.under == "" then "-" else r.ext.under
+      let t = if tag(r.ext) == "" then "-" else tag(r.ext)
+      $"{r.ext.name}\t{state}\t{parent}\t{t}\t{r.ext.blurb}")
+
+  let effectRows =
+    effects()
+    |> Stdlib.List.map(fun e ->
+      let state = if effectOn(e) then "on" else "off"
+      $"{e.name}\t{state}\t-\tyour code\t{e.blurb}")
+
+  Stdlib.List.concat(extRows, effectRows)
+
+
+// --- what your own code may do ---
+
+/// One rule of the instance policy, as a row of the tree. Turning it on is the same as
+/// `dark permissions allow <rule>`, and it covers all of your code, not one extension's commands.
+type Effect =
+  { name: String
+
+    blurb: String
+
+    rule: LanguageTools.Permissions.Rule
+
+    /// What to look at before turning it on: the docs of what it lets your code do.
+    peeks: List<Peek> }
+
+
+/// A row under the extensions: a rule of the policy, or a group of builtin fns that rule lets your
+/// code call. A group row answers for its rule: turning it on or off turns the rule.
+type EffectRow =
+  | Allows(Effect)
+  | Calls(Effect, prefix: String, count: Int64)
+
+
+/// The rules of the `local-dev` profile, for the folder `dark` runs in, one row each. None in a
+/// browser tab, whose policy already allows all that a tab can do.
+let effects(): List<Effect> =
+  if Stdlib.Cli.OS.isBrowser() then
+    []
+  else
+    let here = Stdlib.Cli.Dir.current() |> Stdlib.Result.withDefault(".")
+    [ Effect
+        { name = "read-here"
+          blurb = "Read files in this folder"
+          rule = LanguageTools.Permissions.Rule.FileRead(LanguageTools.Permissions.Scope.Only(here))
+          peeks = fileFns }
+
+      Effect
+        { name = "write-here"
+          blurb = "Write files in this folder"
+          rule =
+            LanguageTools.Permissions.Rule.FileWrite(LanguageTools.Permissions.Scope.Only(here))
+          peeks = fileFns }
+
+      Effect
+        { name = "web"
+          blurb = "Fetch pages over HTTPS, from any host"
+          rule = Permissions.Profiles.httpsGet
+          peeks = [ Peek { label = "fetching a page", command = [ "docs", "http-client" ] } ] }
+
+      Effect
+        { name = "serve"
+          blurb = "Serve HTTP to this machine only"
+          rule =
+            LanguageTools.Permissions.Rule.HttpServer(
+              LanguageTools.Permissions.Scope.Only("127.0.0.1"),
+              LanguageTools.Permissions.Scope.All)
+          peeks = [ Peek { label = "serving HTTP", command = [ "docs", "http-server" ] } ] }
+
+      Effect
+        { name = "store-writes"
+          blurb = "Save and change items in the store"
+          rule =
+            LanguageTools.Permissions.Rule.Effect(LanguageTools.Permissions.Effect.PackageWrite)
+          peeks = [ Peek { label = "the store", command = [ "docs", "packages" ] } ] } ]
+
+
+val fileFns =
+  [ Peek { label = "the file fns", command = [ "docs", "signatures", "Stdlib.Cli.File" ] }
+    Peek { label = "the folder fns", command = [ "docs", "signatures", "Stdlib.Cli.Dir" ] } ]
+
+
+/// The groups of builtin fns that need what <param e> allows, and how many of each.
+let groupsOf(builtins: List<LanguageTools.BuiltinFunction>, e: Effect): List<(String * Int64)> =
+  builtins
+  |> Stdlib.List.filter(fun f ->
+    Stdlib.List.any(f.effects, fun x -> LanguageTools.Permissions.ruleCovers(e.rule, x)))
+  |> Stdlib.List.fold(Stdlib.Dict.empty, fun(acc, f) ->
+    let g = Builtins.extractGroup(f.name.name)
+    Stdlib.Dict.set(acc, g, Stdlib.Option.withDefault(Stdlib.Dict.get(acc, g), 0) + 1))
+  |> Stdlib.Dict.toEntries
+
+
+/// Every rule's row, each followed by the builtin groups it lets your code call.
+let effectRows(effects: List<Effect>): List<EffectRow> =
+  let builtins = LanguageTools.allBuiltinFns()
+  effects
+  |> Stdlib.List.map(fun e ->
+    [ EffectRow.Allows(e)
+      ...groupsOf(builtins, e) |> Stdlib.List.map(fun((g, n)) -> EffectRow.Calls(e, g, n)) ])
+  |> Stdlib.List.flatten
+
+
+let effectOfRow(r: EffectRow): Effect =
+  match r with
+  | Allows(e) -> e
+  | Calls(e, _, _) -> e
+
+
+// a row's root is the working folder, already absolute as a saved rule's is, so it is compared as it
+// is: normalizing it is the host's alone, and `docs for-ai` runs this as guest code in tests
+let effectOn(e: Effect): Bool =
+  Stdlib.List.contains((Permissions.Command.currentPolicy()).allow, e.rule)
+
+
+let effectRule(e: Effect): String =
+  LanguageTools.Permissions.renderRule(e.rule)
+
+
+/// Allow or remove <param e>'s rule, and what that did, as `permissions` would say it.
+let setEffect(e: Effect, switch: Switch): List<String> =
+  let rule = effectRule(e)
+  if switch == Switch.TurnOn then
+    Permissions.Command.editInstancePolicy([ e.rule ], [], [])
+    [ $"  {e.name} on: your code may now do it", $"    same as dark permissions allow {rule}" ]
+  else
+    Permissions.Command.editInstancePolicy([], [], [ e.rule ])
+    [ $"  {e.name} off", $"    same as dark permissions remove {rule}" ]
+
+
+/// Extensions that ask for what <param e> allows: they get it for their own commands only, whether
+/// or not the row is on.
+let askedBy(exts: List<Extension>, e: Effect): List<String> =
+  let kind =
+    Stdlib.String.split(effectRule(e), " ")
+    |> Stdlib.List.take(2)
+    |> Stdlib.String.join(" ")
+
+  exts
+  |> Stdlib.List.filterMap(fun x ->
+    match Stdlib.List.filter(x.asks, fun a -> Stdlib.String.startsWith(a, kind)) with
+    | [] -> None
+    | asks ->
+      let state = if Stdlib.List.isEmpty(ungranted(x)) then "allowed" else "not allowed yet"
+      Some($"{x.name}: {Stdlib.String.join(asks, "; ")}, for its own commands ({state})"))
+
+
+let effectLine(e: Effect, width: Int64): String =
+  let mark = if effectOn(e) then "[x]" else "[ ]"
+  let line = $"{mark} {Stdlib.String.padEnd(e.name, ' ', 16)} {e.blurb}"
+  if Stdlib.String.length(line) <= width then
+    line
+  else
+    (Stdlib.String.slice(line, 0, width - 1) |> Stdlib.Result.withDefault(line)) + "…"
+
+
+let effectRowLine(r: EffectRow, width: Int64): String =
+  match r with
+  | Allows(e) -> effectLine(e, width)
+  | Calls(_, prefix, n) ->
+    let fns = if n == 1 then "builtin fn" else "builtin fns"
+    $"      {Builtins.getDisplayName(prefix)}: {Stdlib.display(n)} {fns}"
+
+
+let effectFacts(exts: List<Extension>, e: Effect): List<String> =
+  let rule = effectRule(e)
+  let toggle =
+    if effectOn(e) then
+      ("undo", $"dark permissions remove {rule}")
+    else
+      ("same as", $"dark permissions allow {rule}")
+
+  [ toggle, ("asked by", Stdlib.String.join(askedBy(exts, e), "\n")) ]
+  |> Stdlib.List.filter(fun((_, v)) -> v != "")
+  |> Stdlib.List.map(fun((label, value)) ->
+    Stdlib.String.splitOnNewline(value)
+    |> Stdlib.List.indexedMap(fun(i, v) -> labelled((if i == 0 then "  " + label else ""), 13, v))
+    |> Stdlib.List.flatten)
+  |> Stdlib.List.flatten
+
+
+val effectsHeading = "Your own code may"
+
+
+let findEffect(name: String): Option<Effect> =
+  effects() |> Stdlib.List.findFirst(fun e -> e.name == name)
+
+
+/// `dark ext explain <row>`: what the rule allows, the builtin groups it lets your code call, who
+/// asks for it, then what to peek at.
+let effectExplain(exts: List<Extension>, e: Effect): List<String> =
+  let groups =
+    groupsOf(LanguageTools.allBuiltinFns(), e)
+    |> Stdlib.List.map(fun((g, n)) -> $"{Builtins.getDisplayName(g)} ({Stdlib.display(n)})")
+    |> Stdlib.String.join(", ")
+
+  let calls =
+    if groups == "" then
+      []
+    else
+      labelled("  lets call", 13, groups + " builtin fns")
+
+  let peeks =
+    match e.peeks with
+    | [] -> []
+    | ps ->
+      [ ""
+        "Peek at"
+        ...ps
+        |> Stdlib.List.indexedMap(fun(i, p) ->
+          $"  {Stdlib.display(i + 1)}  dark {Stdlib.String.join(p.command, " ")}    {p.label}") ]
+
+  Stdlib.List.flatten([ [ $"{e.name}: {e.blurb}" ], effectFacts(exts, e), calls, peeks ])
+
+
+let effectShow(exts: List<Extension>, e: Effect): List<String> =
+  let state = if effectOn(e) then "on" else "off"
+  [ $"{e.name} · {state}", "  " + e.blurb, ...effectFacts(exts, e) ]
+
+
+/// `dark ext on <row>`: the same as `permissions allow <rule>`, for all of your code, so only a
+/// person at a terminal can say yes.
+let allowEffect(e: Effect): Bool =
+  if effectOn(e) then
+    Stdlib.printLine($"{e.name} is already on.")
+    true
+  else if Stdlib.Cli.UI.Prompt.canAsk() then
+    let question = $"  Let all your code {Stdlib.String.toLowercase(e.blurb)}? [y/N]: "
+    Stdlib.printLine($"  same as dark permissions allow {effectRule(e)}")
+    if Prompt.confirmExplicit(Confirm.Ask, question) then
+      Stdlib.printLines(setEffect(e, Switch.TurnOn))
+      true
+    else
+      Stdlib.printLine("  not allowed.")
+      true
+  else
+    Text.wrap(
+      Text.width(1),
+      "  ",
+      $"{e.name}: not allowed, since only a person at a terminal can allow it.")
+    |> Stdlib.List.iter(fun l -> Stdlib.printLine(l))
+
+    Stdlib.printLine($"  At a terminal: dark ext on {e.name}")
+    false
+
+
+/// The tree at a terminal. It runs as CLI code, as the workbench does: it writes config and asks for
+/// grants. What each extension shows of itself is its pane, which runs as that extension's code.
+module Tree =
+  /// What `e` and `f` do after a row is on: walk through it, or not.
+  type After =
+    | AndExplain
+    | Quietly
+
+
+  /// The answer to what a row asks for.
+  type Answer =
+    | Allow
+    | Refuse
+
+
+  type Msg =
+    | Nothing
+
+
+  type Model =
+    { app: AppState
+
+      exts: List<Extension>
+
+      on: List<String>
+
+      cursor: Int64
+
+      note: List<String>
+
+      /// What was just turned on and asks for something, waiting for one y or n.
+      asking: List<Extension>
+
+      /// What was on before each change here, newest first, for `u`: extensions and effects, by name.
+      past: List<List<String>>
+
+      /// The rules under the extensions: what your own code may do.
+      effects: List<Effect>
+
+      /// Their rows: each rule, then the builtin groups it lets your code call.
+      effectRows: List<EffectRow>
+
+      /// The rule whose builtin groups show under it: the one the cursor is on.
+      opened: String
+
+      /// What the walk-through that is showing offers to peek at, on 1-4.
+      peeking: List<Peek> }
+
+
+  let init(app: AppState, exts: List<Extension>): Model =
+    Model
+      { app = app
+        exts = exts
+        on = onNames(exts)
+        // The usual set is where a newcomer starts: enter on it turns it on and explains it.
+        cursor =
+          rows(exts)
+          |> Stdlib.List.indexedMap(fun(i, r) -> (i, r.ext.name))
+          |> Stdlib.List.findFirst(fun((_, n)) -> n == "recommended")
+          |> Stdlib.Option.map(fun((i, _)) -> i)
+          |> Stdlib.Option.withDefault(0)
+        note = []
+        asking = []
+        past = []
+        effects = effects()
+        effectRows = effectRows(effects())
+        opened = ""
+        peeking = [] }
+
+
+  /// The walk-through, as `dark ext explain <name>` prints it: the tree runs that command
+  /// and shows what it said, so the same words are there without a screen.
+  let explainHere(m: Model, e: Extension): Model =
+    let said = ran(m.app, [ "ext", "explain", e.name ])
+    { m with note = said, peeking = peeksOf(m.exts, e) }
+
+
+  let runPeek(m: Model, k: String): Model =
+    match Stdlib.Int64.parse(k) with
+    | Ok(n) ->
+      match Stdlib.List.getAt(m.peeking, n - 1) with
+      | Some(p) -> { m with note = ran(m.app, p.command) }
+      | None -> m
+    | Error(_) -> m
+
+
+  let selected(m: Model): Option<Extension> =
+    Stdlib.List.getAt(rows(m.exts), m.cursor) |> Stdlib.Option.map(fun r -> r.ext)
+
+
+  /// The rows under the extensions as they show: every rule, and the opened one's groups.
+  let shownRows(m: Model): List<EffectRow> =
+    m.effectRows
+    |> Stdlib.List.filter(fun r ->
+      match r with
+      | Allows(_) -> true
+      | Calls(e, _, _) -> e.name == m.opened)
+
+
+  let selectedRow(m: Model): Option<EffectRow> =
+    Stdlib.List.getAt(shownRows(m), m.cursor - Stdlib.List.length(rows(m.exts)))
+
+
+  let selectedEffect(m: Model): Option<Effect> =
+    selectedRow(m) |> Stdlib.Option.map(effectOfRow)
+
+
+  /// What is on, extensions and effects, as undo compares it.
+  let names(m: Model): List<String> =
+    Stdlib.List.concat(
+      m.on,
+      m.effects
+      |> Stdlib.List.filter(fun e -> effectOn(e))
+      |> Stdlib.List.map(fun e -> e.name))
+
+
+  let setEffectRow(m: Model, e: Effect, on: Bool): Model =
+    if effectOn(e) == on then
+      m
+    else
+      let before = names(m)
+      { m with
+          note = setEffect(e, if on then Switch.TurnOn else Switch.TurnOff)
+          past = [ before, ...m.past ] }
+
+
+  let turnOffRow(m: Model, e: Extension): Model =
+    let note =
+      match turnOff(m.exts, e.name) with
+      | Ok(lines) -> lines
+      | Error(msg) -> [ msg ]
+
+    { m with on = onNames(m.exts), note = note, past = [ names(m), ...m.past ] }
+
+
+  /// Turn the selected row on; <param after> may walk through it, once any question about grants
+  /// is answered.
+  let turnOnRow(m: Model, e: Extension, after: After): Model =
+    let explainIt = after == After.AndExplain
+    if Stdlib.List.contains(m.on, e.name) then
+      let asked = { m with asking = stillAsking(m.exts, e.name) }
+      if explainIt then explainHere(asked, e) else asked
+    else
+      match turnOn(m.exts, e.name) with
+      | Error(msg) -> { m with note = [ msg ] }
+      | Ok(turned) ->
+        let next =
+          { m with
+              on = onNames(m.exts)
+              note = onLines(turned)
+              asking = stillAsking(m.exts, e.name)
+              past = [ names(m), ...m.past ] }
+
+        if explainIt then explainHere(next, e) else next
+
+
+  let toggle(m: Model): Model =
+    match selected(m) with
+    | None ->
+      match selectedEffect(m) with
+      | Some(e) -> setEffectRow(m, e, Stdlib.Bool.not(effectOn(e)))
+      | None -> m
+    | Some(e) ->
+      if Stdlib.List.contains(m.on, e.name) then
+        turnOffRow(m, e)
+      else
+        turnOnRow(m, e, After.Quietly)
+
+
+  /// Back to what was on before the last change: what went on goes off, and what went off comes
+  /// back on. A grant that went with it is asked for again.
+  let undo(m: Model): Model =
+    match m.past with
+    | [] -> { m with note = [ "Nothing to undo." ] }
+    | [before, ...older] ->
+      let now = names(m)
+      let offNow =
+        now |> Stdlib.List.filter(fun n -> Stdlib.Bool.not(Stdlib.List.contains(before, n)))
+
+      let onNow =
+        before |> Stdlib.List.filter(fun n -> Stdlib.Bool.not(Stdlib.List.contains(now, n)))
+
+      let effectLines =
+        m.effects
+        |> Stdlib.List.filter(fun e ->
+          Stdlib.List.contains(offNow, e.name) || Stdlib.List.contains(onNow, e.name))
+        |> Stdlib.List.map(fun e ->
+          setEffect(
+            e,
+            if Stdlib.List.contains(onNow, e.name) then Switch.TurnOn else Switch.TurnOff))
+        |> Stdlib.List.flatten
+
+      let effectNames = m.effects |> Stdlib.List.map(fun e -> e.name)
+      let offNow =
+        offNow |> Stdlib.List.filter(fun n -> Stdlib.Bool.not(Stdlib.List.contains(effectNames, n)))
+
+      let onNow =
+        onNow |> Stdlib.List.filter(fun n -> Stdlib.Bool.not(Stdlib.List.contains(effectNames, n)))
+
+      let offLines =
+        offNow
+        |> Stdlib.List.map(fun n -> turnOff(m.exts, n) |> Stdlib.Result.withDefault([]))
+        |> Stdlib.List.flatten
+
+      let onLines =
+        onNow
+        |> Stdlib.List.map(fun n ->
+          match turnOn(m.exts, n) with
+          | Ok(turned) -> Stdlib.List.map(turned, fun t -> $"  {t.name} on")
+          | Error(msg) -> [ msg ])
+        |> Stdlib.List.flatten
+
+      { m with
+          on = onNames(m.exts)
+          note = [ "Undone:", ...Stdlib.List.flatten([ offLines, onLines, effectLines ]) ]
+          asking =
+            onNow
+            |> Stdlib.List.filterMap(fun n -> find(m.exts, n))
+            |> Stdlib.List.filter(fun e -> Stdlib.Bool.not(Stdlib.List.isEmpty(ungranted(e))))
+          past = older }
+
+
+  let answer(m: Model, given: Answer): Model =
+    let yes = given == Answer.Allow
+    // the answer goes above what turning it on said, or its walk-through
+    let said =
+      match yes, m.asking with
+      | _, [] -> []
+      | false, _ -> [ "  not allowed. `f` on it asks again." ]
+      | true, [e] -> [ $"  {e.name}: allowed, for its own commands only" ]
+      | true, _ -> [ "  allowed, each for its own commands only" ]
+
+    if yes then
+      m.asking |> Stdlib.List.iter(fun e -> grant(e, ungranted(e)))
+    else
+      ()
+
+    { m with asking = [], note = Stdlib.List.concat(said, m.note) }
+
+
+  let move(m: Model, by: Int64): Model =
+    let first = Stdlib.List.length(rows(m.exts))
+    let last = first + Stdlib.List.length(shownRows(m)) - 1
+    let moved =
+      { m with cursor = Stdlib.max(0, Stdlib.min(last, m.cursor + by)), note = [], peeking = [] }
+
+    // the rule under the cursor opens; the cursor stays on the same row as the rows around it change
+    match selectedRow(moved) with
+    | None -> { moved with opened = "" }
+    | Some(row) ->
+      let opened = { moved with opened = (effectOfRow(row)).name }
+      let at =
+        shownRows(opened)
+        |> Stdlib.List.indexedMap(fun(i, r) -> (i, r))
+        |> Stdlib.List.findFirst(fun((_, r)) -> r == row)
+        |> Stdlib.Option.map(fun((i, _)) -> first + i)
+        |> Stdlib.Option.withDefault(moved.cursor)
+
+      { opened with cursor = at }
+
+
+  let paneHere(m: Model, e: Extension): Option<Pane> =
+    if Stdlib.List.contains(m.on, e.name) then
+      paneOf(m.app.currentBranchId, e, m.on)
+    else
+      None
+
+
+  /// <param lines> wrapped at <param width> rather than cut off at the screen's edge.
+  let fitted(width: Int64, lines: List<(Ink * String)>): List<(Ink * String)> =
+    lines
+    |> Stdlib.List.map(fun((ink, l)) ->
+      if Stdlib.String.length(l) <= width then
+        [ (ink, l) ]
+      else
+        let body = Stdlib.String.trimStart(l)
+        let lead = Stdlib.String.dropLast(l, Stdlib.String.length(body))
+        Text.wrap(width, lead, body) |> Stdlib.List.map(fun w -> (ink, w)))
+    |> Stdlib.List.flatten
+
+
+  /// The whole screen as lines, at <param width> columns: the tree, a rule, then the selected row.
+  let picture(m: Model, width: Int64): List<(Ink * String)> =
+    let tree =
+      rows(m.exts)
+      |> Stdlib.List.indexedMap(fun(i, r) ->
+        let line = rowLine(r, m.on, width - 4)
+        if i == m.cursor then
+          (Ink.Cursor, "> " + line)
+        else if r.ext.fake != "" || notForTab(r.ext) then
+          (Ink.Dim, "  " + line)
+        else
+          (Ink.Plain, "  " + line))
+
+    let first = Stdlib.List.length(rows(m.exts))
+    let effectRows =
+      shownRows(m)
+      |> Stdlib.List.indexedMap(fun(i, r) ->
+        let line = effectRowLine(r, width - 4)
+        if first + i == m.cursor then
+          (Ink.Cursor, "> " + line)
+        else
+          match r with
+          | Allows(_) -> (Ink.Plain, "  " + line)
+          | Calls(_, _, _) -> (Ink.Dim, "  " + line))
+
+    let tree =
+      if Stdlib.List.isEmpty(effectRows) then
+        tree
+      else
+        Stdlib.List.flatten([ tree, [ (Ink.Plain, ""), (Ink.Bold, effectsHeading) ], effectRows ])
+
+    let rule = (Ink.Dim, Stdlib.String.checkedRepeat("─", width) |> Stdlib.Result.withDefault(""))
+    let detail =
+      match m.asking, selected(m) with
+      | [e], _ ->
+        Stdlib.List.flatten(
+          [ [ (Ink.Bold, $"{e.title} asks for") ]
+            ungranted(e) |> Stdlib.List.map(fun r -> (Ink.Plain, "  " + r))
+            [ (Ink.Plain, "")
+              (Ink.Plain, "Allow it, for its own commands only?   y yes   n not now") ] ])
+      | [], None ->
+        match selectedEffect(m) with
+        | Some(e) ->
+          let state = if effectOn(e) then "on" else "off"
+          let body = if Stdlib.List.isEmpty(m.note) then effectFacts(m.exts, e) else m.note
+          Stdlib.List.flatten(
+            [ [ (Ink.Bold, $"{e.name} · {state}"), (Ink.Dim, "  " + e.blurb) ]
+              body |> Stdlib.List.map(fun l -> (Ink.Plain, l)) ])
+        | None -> []
+      | [], Some(e) ->
+        let isOn = Stdlib.List.contains(m.on, e.name)
+        let state = if isOn then "on" else "off"
+
+        let body =
+          if Stdlib.List.isEmpty(m.note) then
+            factLines(m.exts, e, isOn) |> Stdlib.List.map(fun l -> (Ink.Plain, l))
+          else
+            m.note |> Stdlib.List.map(fun l -> (Ink.Plain, l))
+
+        let pane =
+          match paneHere(m, e) with
+          | Some(p) ->
+            [ (Ink.Plain, ""), ...Stdlib.List.map(paneLines(p), fun l -> (Ink.Plain, "  " + l)) ]
+          | None -> []
+
+        Stdlib.List.flatten(
+          [ [ (Ink.Bold, $"{e.title} · {state}"), (Ink.Dim, "  " + e.blurb) ], body, pane ])
+      | asking, _ ->
+        Stdlib.List.flatten(
+          [ [ (Ink.Bold, "They ask for") ]
+            asking
+            |> Stdlib.List.map(fun a ->
+              (Ink.Plain, $"  {Stdlib.String.join(ungranted(a), "; ")} for {a.name}"))
+
+            [ (Ink.Plain, "")
+              (Ink.Plain, "Allow them, each for its own commands only?   y yes   n not now") ] ])
+
+    Stdlib.List.flatten(
+      [ fitted(width, header(m.exts, m.on)), tree, [ rule ], fitted(width, detail) ])
+
+
+  let body(m: Model, width: Int64): Stdlib.Cli.UI.Node.Node<Msg> =
+    picture(m, width)
+    |> Stdlib.List.map(fun((ink, line)) ->
+      match ink with
+      | Plain -> Stdlib.Cli.UI.Node.text(line)
+      | Dim -> Stdlib.Cli.UI.Node.dim(line)
+      | Bold -> Stdlib.Cli.UI.Node.bold(line)
+      | Cursor ->
+        Stdlib.Cli.UI.Node.styled(
+          Stdlib.Cli.UI.Node.Style.Highlight,
+          Stdlib.Cli.UI.Node.text(line)))
+    |> Stdlib.Cli.UI.Node.column
+
+
+  let view(m: Model, size: Stdlib.Cli.Tui.Size): Stdlib.Cli.Tui.View =
+    let frame =
+      Stdlib.Cli.UI.Chrome.frame(
+        "extensions",
+        "",
+        if size.width < 80 then
+          "↑↓ move  e explain  f familiar  n no  u undo  q done"
+        else
+          "↑↓ move   e explain   f familiar   n no   space on/off   u undo   q done")
+
+    Stdlib.Cli.UI.Chrome.view(frame, size, fun region ->
+      Stdlib.Cli.UI.Node.toRows(body(m, region.cols), region.cols, "")
+      |> Stdlib.List.take(region.rows)
+      |> Stdlib.List.indexedMap(fun(i, row) -> Stdlib.Cli.UI.Layout.at(region, i, 0, row))
+      |> Stdlib.List.flatten)
+
+
+  /// A key a pane of the selected row offers runs its command; any other does nothing.
+  let press(m: Model, k: String): Model =
+    match selected(m) with
+    | Some(e) ->
+      match paneHere(m, e) with
+      | Some(p) ->
+        match Stdlib.List.findFirst(p.actions, fun a -> a.key == k) with
+        | Some(a) -> { m with note = runAction(m.app, a) }
+        | None -> m
+      | None -> m
+    | None -> m
+
+
+  /// The selected row's answer to "no | explain | familiar".
+  let choose(m: Model, answer: String): Model =
+    match selected(m) with
+    | None ->
+      match selectedEffect(m) with
+      | Some(e) ->
+        let set = setEffectRow(m, e, answer != "n")
+        if answer == "e" then
+          { set with
+              note = Stdlib.List.concat(set.note, effectExplain(m.exts, e))
+              peeking = e.peeks }
+        else
+          set
+      | None -> m
+    | Some(e) ->
+      match answer with
+      | "e" -> turnOnRow(m, e, After.AndExplain)
+      | "f" -> turnOnRow(m, e, After.Quietly)
+      | _ -> if Stdlib.List.contains(m.on, e.name) then turnOffRow(m, e) else m
+
+
+  /// One key per decision. On a row: e explain (turn on, then walk through it), f familiar (turn
+  /// on, quietly), n no (turn off); space flips it, enter is e on a row that is off. In a tour any
+  /// key moves on, and a number runs that peek. A question about grants takes only y as yes.
+  let onKey(
+    m: Model,
+    key: Stdlib.Cli.Stdin.Key.Key,
+    _modifiers: Stdlib.Cli.Stdin.Modifiers.Modifiers,
+    keyChar: Option<String>)
+    : Component.Step<Model> =
+    if Stdlib.Bool.not(Stdlib.List.isEmpty(m.asking)) then
+      match keyChar with
+      | Some("y") -> Component.Step.Stay(answer(m, Answer.Allow))
+      | _ -> Component.Step.Stay(answer(m, Answer.Refuse))
+    else
+      match key with
+      | UpArrow -> Component.Step.Stay(move(m, -1))
+      | DownArrow -> Component.Step.Stay(move(m, 1))
+      | Spacebar -> Component.Step.Stay(toggle(m))
+      | Enter -> Component.Step.Stay(choose(m, "e"))
+      | Escape -> Component.Step.Exit(m)
+      | _ ->
+        match keyChar with
+        | Some("q") -> Component.Step.Exit(m)
+        | Some("u") -> Component.Step.Stay(undo(m))
+        | Some("k") -> Component.Step.Stay(move(m, -1))
+        | Some("j") -> Component.Step.Stay(move(m, 1))
+        | Some("e") -> Component.Step.Stay(choose(m, "e"))
+        | Some("f") -> Component.Step.Stay(choose(m, "f"))
+        | Some("n") -> Component.Step.Stay(choose(m, "n"))
+        | Some(k) when Stdlib.List.contains([ "1", "2", "3", "4" ], k) ->
+          Component.Step.Stay(runPeek(m, k))
+        | Some(k) -> Component.Step.Stay(press(m, k))
+        | None -> Component.Step.Stay(m)
+
+
+  let component(): Component.Component<Model> =
+    Component.simple(view, onKey, Component.noSave)
+
+
+// --- the command ---
+
+/// Commands keep the access they were found with, so after `ext` they are found again: one just
+/// allowed something runs with it, and one turned off no longer runs.
+let execute(state: AppState, args: List<String>): AppState =
+  let after = executeArgs(state, args)
+  { after with allCommandsCache = Registry.kernelCommands() }
+
+
+let executeArgs(state: AppState, args: List<String>): AppState =
+  let exts = all(state.currentBranchId)
+  match args with
+  | [] ->
+    match Stdlib.Cli.Tui.TerminalSupport.current() with
+    | Available when Stdlib.Bool.not(state.output == Output.Mode.Plain) ->
+      Component.launch(state, Tree.component(), Tree.init(state, exts))
+    | _ -> execute(state, [ "list" ])
+  | ["list"] ->
+    let lines = if state.output == Output.Mode.Plain then plainRows(exts) else listing(exts)
+    Stdlib.printLines(lines)
+    state
+  | ["show", name] ->
+    match find(exts, name), findEffect(name) with
+    | None, Some(e) ->
+      Stdlib.printLines(effectShow(exts, e))
+      state
+    | None, None ->
+      printErr($"No extension called `{name}`.")
+      failed(state)
+    | Some(e), _ ->
+      let on = onNames(exts)
+      let onOff = if Stdlib.List.contains(on, e.name) then "on" else "off"
+      let isOn = Stdlib.List.contains(on, e.name)
+      let pane =
+        match paneOf(state.currentBranchId, e, on) with
+        | Some(p) when isOn -> [ "", ...Stdlib.List.map(paneLines(p), fun l -> "  " + l) ]
+        | _ -> []
+
+      Stdlib.printLines(
+        Stdlib.List.flatten(
+          [ [ $"{e.title} · {onOff}", "  " + e.blurb ], factLines(exts, e, isOn), pane ]))
+
+      state
+  | ["explain", name] ->
+    match find(exts, name), findEffect(name) with
+    | None, Some(e) ->
+      Stdlib.printLines(effectExplain(exts, e))
+      state
+    | None, None ->
+      printErr($"No extension called `{name}`.")
+      failed(state)
+    | Some(e), _ ->
+      explain(state, exts, e)
+      state
+  | ["on", ...names] ->
+    names
+    |> Stdlib.List.fold(state, fun(st, name) ->
+      match findEffect(name) with
+      | Some(e) -> if allowEffect(e) then st else failed(st)
+      | None when Stdlib.Option.map(find(exts, name), notForTab) == Some(true) ->
+        refuseInTab(st, "ext on " + name)
+      | None ->
+        match enable(exts, name) with
+        | Ok(_) -> st
+        | Error(e) ->
+          printErr(e)
+          printHint("`dark ext` lists them.")
+          failed(st))
+  | ["off", ...names] ->
+    names
+    |> Stdlib.List.fold(state, fun(st, name) ->
+      match findEffect(name) with
+      | Some(e) ->
+        if effectOn(e) then
+          Stdlib.printLines(setEffect(e, Switch.TurnOff))
+        else
+          Stdlib.printLine($"{e.name} is already off.")
+
+        st
+      | None ->
+        match turnOff(exts, name) with
+        | Ok(lines) ->
+          Stdlib.printLines(lines)
+          st
+        | Error(e) ->
+          printErr(e)
+          failed(st))
+  | _ ->
+    printErr($"""`dark ext {Stdlib.String.join(args, " ")}` isn't a form of this command.""")
+    Stderr.usage("ext [list | show <name> | on <name>... | off <name>... | explain <name>]")
+    failed(state)
+
+
+let help(_state: AppState): String =
+  [ "Usage: ext [list | show <name> | on <name>... | off <name>... | explain <name>]"
+    "Everything past running and keeping code is an extension: turn on what you want."
+    "At a terminal, bare `ext` opens the tree; space turns the row on or off."
+    ""
+    "  list               every extension, on or off, in its tree"
+    "  show <name>        what it adds, asks for and installs"
+    "  on <name>...       turn it on with what it needs, and allow what it asks for"
+    "  off <name>...      turn it off, and what needs it; nothing it made is deleted"
+    "  explain <name>     walk through it: each step's command, then what to peek at"
+    ""
+    "What an extension asks for is allowed for its own commands only, and only by a"
+    "person at a terminal. `dark permissions list` shows what each was allowed."
+    ""
+    "An extension is a value of type Darklang.Cli.Extensions.Extension anywhere in"
+    "the store. Save one under Me and it shows up here." ]
+  |> Stdlib.String.join("\n")
+
+
+/// What `docs for-ai` says about extensions in this install: what is off, the one line that turns
+/// on what an agent needs, and what your own code may not do yet. Nothing when everything is on.
+let forAI(): String =
+  let exts = all(resolveStartingBranch())
+  let on = onNames(exts)
+  let off =
+    exts
+    |> Stdlib.List.filter(fun e ->
+      Stdlib.Bool.not(Stdlib.List.contains(on, e.name)) && e.fake == "")
+    |> Stdlib.List.map(fun e -> e.name)
+
+  let offLines =
+    match off with
+    | [] -> []
+    | off ->
+      [ [ "  off here:" ]
+        Text.wrap(Text.width(1), "    ", Stdlib.String.join(off, ", "))
+        [ "  ext on agent   history, tests and tools, for working in the store" ] ]
+      |> Stdlib.List.flatten
+
+  let effectLines =
+    match effects() |> Stdlib.List.filter(fun e -> Stdlib.Bool.not(effectOn(e))) with
+    | [] -> []
+    | notYet ->
+      let names =
+        notYet
+        |> Stdlib.List.map(fun e -> e.name)
+        |> Stdlib.String.join(", ")
+
+      [ "  your code may not yet (a person at a terminal runs `ext on <name>`):"
+        ...Text.wrap(Text.width(1), "    ", names) ]
+
+  match Stdlib.List.concat(offLines, effectLines) with
+  | [] -> ""
+  | lines -> "## Extensions\n" + Stdlib.String.join(lines, "\n") + "\n"
+
+
+/// What `permissions list` adds: each extension's grants, which apply to its own commands only.
+let grantLines(): List<String> =
+  match grantRows() with
+  | [] -> []
+  | rows ->
+    [ "Allowed to extensions, for their own commands:"
+      ...Stdlib.List.map(rows, fun((name, rule, version)) ->
+        $"  {name}: {rule}  (its code {version})") ]
+
+
+let complete(state: AppState, args: List<String>): List<Completion.CompletionItem> =
+  match args with
+  | [] | [_] ->
+    [ "list", "show", "on", "off", "explain" ] |> Stdlib.List.map(fun s -> Completion.simple(s))
+  | [sub, ...] ->
+    let exts = all(state.currentBranchId) |> Stdlib.List.map(fun e -> e.name)
+    let rows = if sub == "explain" then [] else effects() |> Stdlib.List.map(fun e -> e.name)
+    Stdlib.List.concat(exts, rows) |> Stdlib.List.map(fun n -> Completion.simple(n))
+
+
+/// The line `ext` leaves in the scrollback when its tree closes.
+let summaryLine(branchId: Uuid): String =
+  let exts = all(branchId)
+  let on = onNames(exts)
+  let names = if Stdlib.List.isEmpty(on) then "" else ": " + Stdlib.String.join(on, ", ")
+  $"extensions: {Stdlib.display(Stdlib.List.length(on))} of {Stdlib.display(Stdlib.List.length(exts))} on{names}"
+
+
+// --- `dark help` ---
+
+val kernel =
+  [ "run-script"
+    "eval"
+    "fn"
+    "val"
+    "type"
+    "trait"
+    "impl"
+    "import"
+    "view"
+    "ls"
+    "search"
+    "docs"
+    "help"
+    "ext"
+    "permissions"
+    "install"
+    "update"
+    "uninstall"
+    "version"
+    "install-status"
+    "config"
+    "backups" ]
+
+
+/// Kernel commands for an install on a machine, which a browser tab has none of.
+val notInTab = [ "install", "update", "uninstall", "install-status", "backups" ]
+
+
+/// Extensions whose commands start programs or listen on a port, which a tab cannot.
+val notInTabExts = [ "compiler", "http-server" ]
+
+
+/// Whether a browser tab could allow <param rule>: it has no files, environment, programs or port.
+let tabCanAllow(rule: LanguageTools.Permissions.Rule): Bool =
+  match rule with
+  | FileRead(_) | FileWrite(_) | EnvRead(_) | EnvWrite(_) | Process(_) | HttpServer(_, _) -> false
+  | _ -> true
+
+
+/// Whether <param e> is out of reach in a browser tab: its commands need a machine, or it asks
+/// for something a tab can't allow. Elsewhere, never.
+let notForTab(e: Extension): Bool =
+  Stdlib.Cli.OS.isBrowser()
+  && (Stdlib.List.contains(notInTabExts, e.name)
+      || Stdlib.List.any(e.asks, fun a ->
+        match LanguageTools.Permissions.parseRuleText(a) with
+        | Some(rules) -> Stdlib.List.any(rules, fun x -> Stdlib.Bool.not(tabCanAllow(x)))
+        | None -> false))
+
+
+let thisInstall(): List<String> =
+  if Stdlib.Cli.OS.isBrowser() then
+    [ "This tab", "  dark permissions    dark version" ]
+  else
+    [ "This install"
+      "  dark config    dark permissions    dark backups    dark update    dark version" ]
+
+
+let helpText(state: AppState): String =
+  let exts = all(state.currentBranchId)
+  let on = onNames(exts)
+  let onExts = exts |> Stdlib.List.filter(fun e -> Stdlib.List.contains(on, e.name))
+  let onCount = Stdlib.List.length(onExts)
+  let total = Stdlib.List.length(exts)
+  let where = if Stdlib.Cli.OS.isBrowser() then "in this tab" else "on this machine"
+  let lead =
+    Text.wrap(
+      Text.width(1),
+      "",
+      $"Darklang: a small language that keeps your code in one store, {where}. Write a script, or save functions and run them by name. Everything else is an extension you turn on when you want it.")
+
+  let intro =
+    [ ""
+      "Run code"
+      "  dark run hello.dark                  a script file"
+      "  dark eval '1 + 2'                    one expression"
+      "Keep code"
+      "  dark fn Me.Hi.greet '(name: String): String = \"hi \" + name'"
+      "  dark eval 'Me.Hi.greet(\"Ada\")'       call what you saved"
+      "  dark import hi.dark Me.Hi            save a whole file"
+      "  dark val, type, trait, impl          save one item of another kind, like fn"
+      "  dark ls Me    dark view Me.Hi.greet    dark search \"split a string\""
+      "Learn"
+      "  dark docs syntax    dark docs for-ai    dark help <command>"
+      "  peek: dark docs signatures Stdlib.String    dark view Stdlib.List.map"
+      "Grow"
+      $"  dark ext                             what you can turn on ({onCount} of {total} on)"
+      ...thisInstall() ]
+
+  let added =
+    onExts
+    |> Stdlib.List.filter(fun e -> Stdlib.Bool.not(Stdlib.List.isEmpty(commandNames(e))))
+    |> Stdlib.List.map(fun e ->
+      let items = e.guide |> Stdlib.List.map(fun g -> Stdlib.String.split(g, "    "))
+      // under the commands when every example fits there, else all of them further left
+      let indent =
+        if
+          Stdlib.List.all(Stdlib.List.flatten(items), fun i ->
+            Stdlib.String.length(guideIndent + i) <= Text.width(1))
+        then
+          guideIndent
+        else
+          "    "
+
+      let guide =
+        items
+        |> Stdlib.List.map(fun i -> packed(Text.width(1), indent, i))
+        |> Stdlib.List.flatten
+
+      Stdlib.List.concat(
+        labelled("  " + e.name, 16, Stdlib.String.join(commandNames(e), " ")),
+        guide))
+    |> Stdlib.List.flatten
+
+  let addedBlock =
+    if Stdlib.List.isEmpty(added) then
+      []
+    else
+      [ "", "From your extensions", ...added ]
+
+  let offNames =
+    exts
+    |> Stdlib.List.filter(fun e ->
+      Stdlib.Bool.not(Stdlib.List.contains(on, e.name)) && e.under == "")
+    |> Stdlib.List.map(fun e -> e.name)
+
+  let offBlock =
+    if Stdlib.List.isEmpty(offNames) then
+      []
+    else
+      Stdlib.List.flatten(
+        [ [ "" ]
+          Text.wrap(Text.width(1), "", "Off: " + Stdlib.String.join(offNames, ", "))
+          [ "`dark ext show <name>` says what one adds." ] ])
+
+  let fit =
+    intro
+    |> Stdlib.List.map(fun l -> fitted(Text.width(1), l))
+    |> Stdlib.List.flatten
+
+  Stdlib.String.join(Stdlib.List.flatten([ lead, fit, addedBlock, offBlock ]), "\n")

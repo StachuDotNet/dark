@@ -355,9 +355,18 @@ module Topics =
         let contextTag =
           match t.context with
           | "general" -> ""
-          | ctx -> Stdlib.Cli.UI.Colors.dimText($" [{ctx}]")
+          | ctx -> $" [{ctx}]"
 
-        $"  {Stdlib.Cli.UI.Colors.command(t.name)}{Stdlib.Cli.UI.Colors.dimText(aliasStr)} - {t.description}{contextTag}")
+        // wrapped, so only the first line can carry the name's colour
+        match Text.wrap(
+                Text.width(1),
+                "      ",
+                $"{t.name}{aliasStr} - {t.description}{contextTag}") with
+        | [first, ...rest] ->
+          let after = Stdlib.String.dropFirst(first, 6 + Stdlib.String.length(t.name))
+          [ $"  {Stdlib.Cli.UI.Colors.command(t.name)}{after}", ...rest ]
+        | [] -> [])
+      |> Stdlib.List.flatten
 
     let header = [ Stdlib.Cli.UI.Colors.info("Available documentation topics:"), "" ]
     let footer =

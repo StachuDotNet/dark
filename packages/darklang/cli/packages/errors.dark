@@ -333,6 +333,224 @@ let didYouMean(branchId: Uuid, originalName: List<String>): List<String> =
       | names -> names
 
 
+/// The fns of the standard library module <param modules> names (none for the top).
+let stdlibFns(branchId: Uuid, modules: List<String>): List<String> =
+  let (_, _, _, fns, _, _, _) =
+    Query.allDirectDescendantNames(
+      branchId,
+      Stdlib.List.flatten([ [ "Darklang", "Stdlib" ], modules ]))
+
+  fns
+
+
+/// What other languages call a fn of a standard library module: each (module, the names
+/// lowercased, the fn). `.value` on an Option is `withDefault`, `.push` on a List is `append`.
+let methodNames(): List<(String * List<String> * String)> =
+  [ (
+      "Option",
+      [ "value", "get", "unwrap", "unwrapor", "getorelse", "getordefault", "valueor", "expect" ],
+      "withDefault")
+
+    ("Option", [ "isdefined", "ispresent", "hasvalue", "isjust" ], "isSome")
+    ("Option", [ "isempty", "isnothing", "isabsent" ], "isNone")
+    ("Option", [ "flatmap", "bind", "then" ], "andThen")
+    (
+      "Result",
+      [ "value", "get", "unwrap", "unwrapor", "getorelse", "getordefault", "valueor", "expect" ],
+      "withDefault")
+
+    ("Result", [ "iserr", "isfailure" ], "isError")
+    ("Result", [ "issuccess" ], "isOk")
+    ("Result", [ "flatmap", "bind", "then" ], "andThen")
+    ("Result", [ "maperr" ], "mapError")
+    ("List", [ "len", "count", "size" ], "length")
+    ("List", [ "push", "add", "pushback", "addlast" ], "append")
+    ("List", [ "unshift", "cons", "pushfront", "addfirst" ], "prepend")
+    ("List", [ "includes", "has", "elem", "member", "mem" ], "contains")
+    ("List", [ "first", "front" ], "head")
+    ("List", [ "find" ], "findFirst")
+    ("List", [ "foreach", "each" ], "iter")
+    ("List", [ "distinct", "uniq", "dedup" ], "unique")
+    ("List", [ "sorted" ], "sort")
+    ("List", [ "reversed" ], "reverse")
+    ("String", [ "len", "count", "size" ], "length")
+    ("String", [ "includes", "has" ], "contains")
+    ("String", [ "upper", "toupper" ], "toUppercase")
+    ("String", [ "lower", "tolower" ], "toLowercase")
+    ("String", [ "strip" ], "trim")
+    ("String", [ "lstrip", "trimleft" ], "trimStart")
+    ("String", [ "rstrip", "trimright" ], "trimEnd")
+    ("String", [ "replace" ], "replaceAll")
+    ("String", [ "substring", "substr" ], "slice")
+    ("String", [ "chars", "tochararray" ], "toList")
+    ("String", [ "lines" ], "splitOnNewline")
+    ("String", [ "concat", "push", "pushstr" ], "append")
+    ("Dict", [ "len", "length", "count" ], "size")
+    ("Dict", [ "has", "haskey", "contains", "includes", "member", "mem" ], "containsKey")
+    ("Dict", [ "put", "add" ], "set")
+    ("Dict", [ "delete", "del", "pop" ], "remove")
+    ("Dict", [ "items", "entries" ], "toList")
+    ("Dict", [ "find", "lookup", "at" ], "get") ]
+
+
+/// The fns of module <param modules> that <param name> probably meant: the one by that name, the
+/// one <fn methodNames> lists for it, or those spelled near it or that are its word for it.
+/// `size` in `List` is `Stdlib.List.length`.
+let meantIn(branchId: Uuid, modules: List<String>, name: String): List<String> =
+  let fns = stdlibFns(branchId, modules)
+  let lowered = Stdlib.String.toLowercase(name)
+  let listed =
+    methodNames()
+    |> Stdlib.List.filterMap(fun((m, names, fn)) ->
+      if [ m ] == modules && Stdlib.List.contains(names, lowered) then
+        Some(fn)
+      else
+        None)
+
+  let names =
+    if Stdlib.List.contains(fns, name) then
+      [ name ]
+    else
+      match listed with
+      | [] ->
+        LanguageTools.Suggest.near(name, fns, Search.wordSynonyms(name)) |> Stdlib.List.take(3)
+      | listed -> listed
+
+  names |> Stdlib.List.map(fun n -> Stdlib.String.join([ "Stdlib", ...modules, n ], "."))
+
+
+/// How many parameters the standard library fn written <param written> takes, as
+/// `Stdlib.Option.withDefault`; 1 when it is not there.
+let paramCount(branchId: Uuid, written: String): Int64 =
+  match Stdlib.String.split(written, ".") with
+  | ["Stdlib", ...rest] ->
+    match splitLast(rest) with
+    | Some((modules, name)) ->
+      let (_, location) = stdlibCandidate([ "Stdlib" ], modules, name)
+      LanguageTools.PackageManager.Function.find(branchId, location)
+      |> Stdlib.Option.andThen(LanguageTools.PackageManager.Function.get)
+      |> Stdlib.Option.map(fun fn -> Stdlib.List.length(fn.parameters))
+      |> Stdlib.Option.withDefault(1)
+    | None -> 1
+  | _ -> 1
+
+
+/// Modules asked about first when a name is in several.
+val commonModules = [ "String", "List", "Dict", "Option", "Result" ]
+
+
+/// The standard library's fn a name that is no variable probably meant: the one at the top by that
+/// name, then those by that name in a module, the ones <param source> type-checks with first and
+/// alone when some do, then those spelled near it. `print` is `Stdlib.print`,
+/// `length("abc")` and `"abc" |> length` are `Stdlib.String.length`, and `null` is `None`.
+let variableMeant(branchId: Uuid, name: String, source: String): List<String> =
+  if Stdlib.List.contains([ "null", "nil", "undefined", "NULL", "Nothing" ], name) then
+    [ "None" ]
+  else if Stdlib.List.contains(stdlibFns(branchId, []), name) then
+    [ "Stdlib." + name ]
+  else
+    let (modules, _, _, _, _, _, _) =
+      Query.allDirectDescendantNames(branchId, [ "Darklang", "Stdlib" ])
+
+    let ordered =
+      Stdlib.List.concat(
+        commonModules |> Stdlib.List.filter(fun m -> Stdlib.List.contains(modules, m)),
+        modules
+        |> Stdlib.List.filter(fun m -> Stdlib.Bool.not(Stdlib.List.contains(commonModules, m))))
+
+    let holders =
+      ordered
+      |> Stdlib.List.filter(fun m -> Stdlib.List.contains(stdlibFns(branchId, [ m ]), name))
+      |> Stdlib.List.map(fun m -> $"Stdlib.{m}.{name}")
+
+    let fitting =
+      if source == "" || Stdlib.List.length(holders) < 2 then
+        []
+      else
+        holders
+        |> Stdlib.List.filter(fun meant -> typeChecks(branchId, withName(source, name, meant)))
+
+    match fitting, holders with
+    | [], [] -> meantIn(branchId, [], name)
+    | [], _ -> holders |> Stdlib.List.take(3)
+    | _, _ -> fitting |> Stdlib.List.take(3)
+
+
+/// <param source> with <param name> written as <param meant> wherever it stands as a word of its own,
+/// not after a `.`.
+let withName(source: String, name: String, meant: String): String =
+  let isWordChar(c: String): Bool =
+    c == "_" || c == "." || (Stdlib.String.toList(c) |> Stdlib.List.all(Stdlib.Char.isAlphanumeric))
+
+  let pieces = Stdlib.String.split(source, name)
+  match pieces with
+  | [] -> source
+  | [first, ...rest] ->
+    rest
+    |> Stdlib.List.fold((first, first), fun((out, before), piece) ->
+      let prev = Stdlib.String.last(before, 1)
+      let next = Stdlib.String.first(piece, 1)
+      let alone =
+        Stdlib.Bool.not(prev != "" && isWordChar(prev))
+        && Stdlib.Bool.not(next != "" && next != "." && isWordChar(next))
+
+      (out + (if alone then meant else name) + piece, piece))
+    |> Stdlib.Tuple2.first
+
+
+/// Whether <param source> type-checks as the body of a fn: the at-rest checker finds nothing wrong
+/// with it, or nothing it can be sure of.
+let typeChecks(branchId: Uuid, source: String): Bool =
+  match LanguageTools.Parser.Parse.parsePTExprInContext(branchId, "", [], [], [], source) with
+  | Ok(body) ->
+    let fn =
+      LanguageTools.ProgramTypes.PackageFn.PackageFn
+        { hash = LanguageTools.WrittenTypesToProgramTypes.locationPlaceholderHash("Me", [], "line")
+          body = body
+          typeParams = []
+          parameters =
+            [ LanguageTools.ProgramTypes.PackageFn.Parameter
+                { name = "unit"
+                  typ = LanguageTools.ProgramTypes.TypeReference.TUnit
+                  description = "" } ]
+          returnType = LanguageTools.ProgramTypes.TypeReference.TVariable("result")
+          description = ""
+          bounds = [] }
+
+    let report =
+      LanguageTools.AtRestTypeChecker.checkPackageOpsOn(
+        branchId,
+        [ LanguageTools.ProgramTypes.PackageOp.AddFn(fn) ])
+
+    report.verdict != LanguageTools.AtRestTypeChecker.Verdict.Failed
+  | Error(_) -> false
+
+
+/// The standard library module of a value of type <param vt>, for the fns that take one: `List`
+/// for a List, `Option` for an Option.
+let typeModule(branchId: Uuid, vt: LanguageTools.RuntimeTypes.ValueType): Option<List<String>> =
+  match vt with
+  | Known(KTList(_)) -> Some([ "List" ])
+  | Known(KTDict(_, _)) -> Some([ "Dict" ])
+  | Known(KTString) -> Some([ "String" ])
+  | Known(KTChar) -> Some([ "Char" ])
+  | Known(KTBytes) -> Some([ "Bytes" ])
+  | Known(KTBool) -> Some([ "Bool" ])
+  | Known(KTInt64) -> Some([ "Int64" ])
+  | Known(KTFloat64) -> Some([ "Float64" ])
+  | Known(KTDateTime) -> Some([ "DateTime" ])
+  | Known(KTUuid) -> Some([ "Uuid" ])
+  | Known(KTCustomType(Package(hash), _)) ->
+    LanguageTools.PackageManager.Type.locations(branchId, PrettyPrinter.RuntimeTypes.ptHash(hash))
+    |> Stdlib.List.filterMap(fun l ->
+      match l.owner, l.modules with
+      | "Darklang", ["Stdlib", ...modules] when Stdlib.Bool.not(Stdlib.List.isEmpty(modules)) ->
+        Some(modules)
+      | _ -> None)
+    |> Stdlib.List.head
+  | _ -> None
+
+
 /// Prints every parse diagnostic, so one save shows all there is to fix. Returns true when
 /// parsing failed.
 let reportParseErrors(diagnostics: List<(LanguageTools.Parser.Range * String)>): Bool =

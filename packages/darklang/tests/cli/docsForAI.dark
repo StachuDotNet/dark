@@ -16,7 +16,7 @@ let subtopic(name: String): String =
 
 // Read in full at the start of every session; the limit keeps it from growing unnoticed.
 test forAIStaysShort =
-  let size = Stdlib.String.length(Cli.Docs.ForAI.content())
+  let size = Stdlib.String.length(Cli.Docs.ForAI.guide())
   Stdlib.Test.expect(size < 7300, $"docs for-ai is {size} characters")
 
 
@@ -141,7 +141,7 @@ test displayAdviceHolds = Instance.withInstance(fun i ->
     [ Instance.exitedWith(code, 1, "a list has no Display")
       plain(out)
       |> Stdlib.Test.equal(
-        "error: List<Int64> has no implementation of Darklang.Stdlib.Display. Write `impl Display for List<Int64> = ...`, or run `dark impls Display` to see which types do. `Stdlib.inspect` shows any value")
+        "error: List<Int64> has no implementation of Darklang.Stdlib.Display. Write\n  `impl Display for List<Int64> = ...`, or run `dark impls Display` to\n  see which types do. `Stdlib.inspect` shows any value")
 
       Stdlib.display(Some(3)) |> Stdlib.Test.equal("Some(3)")
 

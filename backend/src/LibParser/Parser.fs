@@ -31,6 +31,9 @@ module DiagnosticCode =
   let internalLoop = "PARSE-INTERNAL-LOOP" // parser step budget exhausted (parser bug)
   let lex = "LEX" // tokenizer-level recovery (unterminated literal, …)
 
+/// What a diagnostic says to write, and where: `replacement` in place of the text `at`.
+type Fix = { at : TokenRange; replacement : string }
+
 type Diagnostic =
   { code : string // one of DiagnosticCode — stable across releases
     severity : DiagnosticSeverity
@@ -38,7 +41,8 @@ type Diagnostic =
     message : string
     // secondary locations, e.g. the opening delimiter of an unclosed pair
     related : List<TokenRange * string>
-    hint : Option<string> }
+    hint : Option<string>
+    fix : Option<Fix> }
 
 type ParseResult = { parsed : Option<WT.ParsedFile>; diagnostics : List<Diagnostic> }
 
@@ -46,6 +50,7 @@ type ParseResult = { parsed : Option<WT.ParsedFile>; diagnostics : List<Diagnost
 // when enough stack space is available to safely construct the error response.
 let private stackExhaustionDiagnostic () : Diagnostic =
   { code = DiagnosticCode.tooDeep
+    fix = None
     severity = DiagError
     range = { start = { row = 0; column = 0 }; end_ = { row = 0; column = 0 } }
     message = "nesting too deep for the available stack; parsing abandoned"
@@ -54,6 +59,7 @@ let private stackExhaustionDiagnostic () : Diagnostic =
 
 let diagnosticOfValidationIssue (issue : Validation.Issue) : Diagnostic =
   { code = Validation.IssueCode.toString issue.code
+    fix = None
     severity = DiagError
     range = issue.range
     message = issue.message
@@ -372,6 +378,25 @@ let private literalTextRanges
    { start = contentEnd; end_ = closeEnd })
 // set when a guard abandons the parse: suppresses the cascade of secondary
 // diagnostics from the unwinding frames
+let errFix
+  (state : ParserState)
+  (code : string)
+  (i : int)
+  (m : string)
+  (related : List<TokenRange * string>)
+  (hint : Option<string>)
+  (fix : Option<Fix>)
+  =
+  if not state.abandoned then
+    state.diagnostics.Add
+      { code = code
+        fix = fix
+        severity = DiagError
+        range = rng state i
+        message = m
+        related = related
+        hint = hint }
+
 let errFull
   (state : ParserState)
   (code : string)
@@ -380,14 +405,7 @@ let errFull
   (related : List<TokenRange * string>)
   (hint : Option<string>)
   =
-  if not state.abandoned then
-    state.diagnostics.Add
-      { code = code
-        severity = DiagError
-        range = rng state i
-        message = m
-        related = related
-        hint = hint }
+  errFix state code i m related hint None
 
 let err (state : ParserState) (code : string) (i : int) (m : string) =
   errFull state code i m [] None
@@ -1047,36 +1065,50 @@ let private placeholders (count : int) : List<string> =
   let names = [ "a"; "b"; "c"; "d"; "e"; "f"; "g"; "h" ] |> List.truncate count
   if count > names.Length then names @ [ "..." ] else names
 
+/// The text at <param r> when it is one token.
+let private written (state : ParserState) (r : TokenRange) : Option<string> =
+  match
+    state.toks
+    |> Array.filter (fun t ->
+      t.range.start < t.range.end_
+      && t.range.start >= r.start
+      && t.range.end_ <= r.end_)
+  with
+  | [| t |] -> Some t.text
+  | _ -> None
+
 /// A hint's names for the items at <param ranges>: what was written, where an item is one
 /// token, and a placeholder where it is more.
 let private writtenOrPlaceholders
   (state : ParserState)
   (ranges : List<TokenRange>)
   : List<string> =
-  let written (r : TokenRange) =
-    match
-      state.toks
-      |> Array.filter (fun t ->
-        t.range.start < t.range.end_
-        && t.range.start >= r.start
-        && t.range.end_ <= r.end_)
-    with
-    | [| t |] -> Some t.text
-    | _ -> None
   placeholders (List.length ranges)
   |> List.mapi (fun i p ->
     match List.tryItem i ranges with
-    | Some r -> written r |> Option.defaultValue p
+    | Some r -> written state r |> Option.defaultValue p
     | None -> p)
+
+/// `greet Ada` meant the word: a capitalized name alone is no value unless it is a case.
+let private asValue (word : string) : string =
+  let bare =
+    word <> ""
+    && System.Char.IsUpper word[0]
+    && word |> Seq.forall (fun c -> System.Char.IsLetterOrDigit c || c = '_')
+  if bare && not (List.contains word [ "None"; "Some"; "Ok"; "Error" ]) then
+    $"\"{word}\""
+  else
+    word
 
 /// The hint for `Ok 5` / `| Ok x`: write `Ok(5)` rather than `Ok 5`.
 let private spacedFieldsHint
   (state : ParserState)
   (caseName : string)
   (fields : List<TokenRange>)
+  (show : string -> string)
   : string =
   let shown = writtenOrPlaceholders state fields
-  let commaList = String.concat ", " shown
+  let commaList = shown |> List.map show |> String.concat ", "
   let spaceList = String.concat " " shown
   $"write `{caseName}({commaList})` rather than `{caseName} {spaceList}`"
 
@@ -1764,6 +1796,7 @@ and parsePatternBaseInner (state : ParserState) (i : int) : WT.MatchPattern * in
           let endR = WT.mpRange last
           state.diagnostics.Add
             { code = DiagnosticCode.pattern
+              fix = None
               severity = DiagError
               range = span (rng state i) endR
               message =
@@ -1775,6 +1808,7 @@ and parsePatternBaseInner (state : ParserState) (i : int) : WT.MatchPattern * in
                     state
                     final.name
                     (fieldPatsRev |> List.rev |> List.map WT.mpRange)
+                    id
                 ) }
           endR
         | [] -> final.range
@@ -2179,10 +2213,29 @@ and parseLet (state : ParserState) (i : int) : WT.Expr * int =
     // the value is an offside block, not a single expr, so a multi-statement
     // binding (`let x =\n  doThing ()\n  result`) sequences instead of gluing
     // the following statement onto the first as an application argument.
+    let errorsBefore = state.diagnostics.Count
     let (value, m) = parseBlock state k
     // `in` is optional
     let m = if tok state m = TIn then m + 1 else m
-    let (body, p) = parseBlock state m
+    let (body, p) =
+      match tok state m, pat with
+      // `let x = 5` alone, as typed to `dark eval`: say what a let is for, once
+      | TEOF, WT.LPVariable(_, name) when
+        not state.abandoned && state.diagnostics.Count = errorsBefore
+        ->
+        let at = zeroWidthAtEnd (WT.exprRange value)
+        state.diagnostics.Add
+          { code = DiagnosticCode.expected
+            fix = None
+            severity = DiagError
+            range = span keywordLet (WT.exprRange value)
+            message = "a `let` is followed by the expression that uses it"
+            related = []
+            hint =
+              Some
+                $"write `let {name} = ... in {name}`, or that expression on the next line" }
+        (WT.EError at, m)
+      | _ -> parseBlock state m
     let range = span keywordLet (rng state (p - 1))
     (WT.ELet(range, pat, typeAnnotation, value, body, keywordLet, symbolEquals), p)
 
@@ -2305,9 +2358,28 @@ and private parseParenItems
     (itemsRev, m)
   else
     let (a, m2) = parseExpr state m
-    if tok state m2 = TComma then
-      parseParenItems state (a :: itemsRev) (m2 + 1)
-    elif m2 > m then
+    let arrow =
+      tok state m2 = TEquals
+      && tok state (m2 + 1) = TGt
+      && (rng state m2).end_ = (rng state (m2 + 1)).start
+    match a with
+    // `x => x + 1`, another language's lambda: one error with its fix, and the body
+    // parsed as the item so what follows reads as usual
+    | WT.EVariable(r, name) when arrow ->
+      let at = span r (rng state (m2 + 1))
+      state.diagnostics.Add
+        { code = DiagnosticCode.unexpected
+          severity = DiagError
+          range = at
+          message = $"Dark writes a lambda as `fun {name} -> ...`"
+          related = []
+          hint = None
+          fix = Some { at = at; replacement = $"fun {name} ->" } }
+      let (body, m3) = parseExpr state (m2 + 2)
+      let m3 = if tok state m3 = TComma then m3 + 1 else m3
+      parseParenItems state (body :: itemsRev) m3
+    | _ when tok state m2 = TComma -> parseParenItems state (a :: itemsRev) (m2 + 1)
+    | _ when m2 > m ->
       if tok state m2 <> TRParen then
         requireElementSeparator
           state
@@ -2315,8 +2387,7 @@ and private parseParenItems
           m2
           "a comma or newline between arguments"
       parseParenItems state (a :: itemsRev) m2
-    else
-      (a :: itemsRev, m)
+    | _ -> (a :: itemsRev, m)
 
 // A prefix operator: `op operand` → `<modules>.<name> operand`, with the operand
 // parsed as a whole APPLICATION so `op f x` is `op (f x)`. Shared by `!`, `~`
@@ -2400,48 +2471,114 @@ and private parseSpacedApp
   : WT.Expr * int =
   let args = List.rev argsRev
   let endR = WT.exprRange (Seq.head argsRev)
+  let calleeFn =
+    match callee with
+    | WT.EVariable(r, name) ->
+      WT.EFnName(r, { range = r; modules = []; fn = { range = r; name = name } })
+    | other -> other
+  // `xs[0]`, with no space: another language's index
+  let indexed =
+    match callee, args with
+    | WT.EVariable(r, name), [ WT.EList(lr, [ (item, _) ], _, _) ] when
+      r.end_ = lr.start
+      ->
+      Some(name, item)
+    | _ -> None
   match callee with
+  | WT.EVariable _ when indexed.IsSome ->
+    let (name, item) = indexed.Value
+    let range = span (WT.exprRange callee) endR
+    let index =
+      written state (WT.exprRange item)
+      |> Option.filter (fun i -> i <> "" && Seq.forall System.Char.IsDigit i)
+    state.diagnostics.Add
+      { code = DiagnosticCode.unexpected
+        severity = DiagError
+        range = range
+        message =
+          "Dark has no `xs[i]`: a list's item is `Stdlib.List.getAt(xs, i)`, an Option"
+        related = []
+        hint = Some "a Dict's value is `Stdlib.Dict.get(d, key)`"
+        fix =
+          index
+          |> Option.map (fun i ->
+            { at = range; replacement = $"Stdlib.List.getAt({name}, {i})" }) }
+    (WT.EApply(range, calleeFn, [], args), k)
+  | WT.EVariable(_, ("for" | "foreach" | "while" as loop)) ->
+    let range = span (WT.exprRange callee) endR
+    state.diagnostics.Add
+      { code = DiagnosticCode.unexpected
+        severity = DiagError
+        range = range
+        message = $"Dark has no `{loop}` loop"
+        related = []
+        hint =
+          Some
+            "`Stdlib.List.iter(xs, fun x -> ...)` runs a fn on each item; `Stdlib.List.map` and `Stdlib.List.fold` make a new value"
+        fix = None }
+    // the rest of the loop's line would only add errors about the same thing
+    let row = (WT.exprRange callee).start.row
+    let rec lineEnd (k : int) =
+      if tok state k <> TEOF && (rng state k).start.row = row then
+        lineEnd (k + 1)
+      else
+        k
+    (WT.EApply(range, calleeFn, [], args), lineEnd k)
   // `Ok 5` is not Dark: a constructor's fields go in parentheses, like a call's
   // arguments.
   | WT.EEnum(er, tname, (cr, cn), [], dot) ->
+    let ranges = List.map WT.exprRange args
     state.diagnostics.Add
       { code = DiagnosticCode.unexpected
+        fix =
+          match ranges |> List.map (written state) with
+          | fields when List.forall Option.isSome fields ->
+            let fields =
+              fields |> List.map (Option.get >> asValue) |> String.concat ", "
+            Some { at = span cr endR; replacement = $"{cn}({fields})" }
+          | _ -> None
         severity = DiagError
         range = span er endR
         message = "a constructor's fields go in parentheses, separated by commas"
         related = []
-        hint = Some(spacedFieldsHint state cn (List.map WT.exprRange args)) }
+        hint = Some(spacedFieldsHint state cn ranges asValue) }
     (WT.EEnum(span er endR, tname, (cr, cn), args, dot), k)
   | _ ->
     let calleeText =
       match callee with
-      | WT.EVariable(_, name) -> name
+      | WT.EVariable(_, name) -> Some name
       | WT.EFnName(_, q) ->
         (q.modules |> List.map (fun (m, _) -> m.name)) @ [ q.fn.name ]
         |> String.concat "."
-      | _ -> "f"
+        |> Some
+      | _ -> None
+    let ranges = List.map WT.exprRange args
+    let shown = writtenOrPlaceholders state ranges
+    let name = calleeText |> Option.defaultValue "f"
+    let commaList = shown |> List.map asValue |> String.concat ", "
+    let call = $"{name}({commaList})"
+    let spaceList = String.concat " " shown
+    let range = span (WT.exprRange callee) endR
     state.diagnostics.Add
       { code = DiagnosticCode.unexpected
         severity = DiagError
-        range = span (WT.exprRange callee) endR
+        range = range
         message = "arguments go in parentheses, separated by commas"
         related = []
-        hint =
-          let shown = writtenOrPlaceholders state (List.map WT.exprRange args)
-          let commaList = String.concat ", " shown
-          let spaceList = String.concat " " shown
-          Some
-            $"write `{calleeText}({commaList})` rather than `{calleeText} {spaceList}`" }
+        hint = Some $"write `{call}` rather than `{name} {spaceList}`"
+        fix =
+          // only when the call is the one written, every argument as it was typed
+          if
+            calleeText.IsSome
+            && ranges |> List.forall (fun r -> (written state r).IsSome)
+          then
+            Some { at = range; replacement = call }
+          else
+            None }
     match callee with
     | WT.EApply(cr, fn, typeArgs, []) ->
       (WT.EApply(span cr endR, fn, typeArgs, args), k)
-    | _ ->
-      let lhs =
-        match callee with
-        | WT.EVariable(r, name) ->
-          WT.EFnName(r, { range = r; modules = []; fn = { range = r; name = name } })
-        | other -> other
-      (WT.EApply(span (WT.exprRange lhs) endR, lhs, [], args), k)
+    | _ -> (WT.EApply(span (WT.exprRange calleeFn) endR, calleeFn, [], args), k)
 
 /// Calls: `callee(a, b)`, as many times as they follow (`f(a)(b)`), each followed by
 /// any postfix (`f(x).field`, `f(x)?`). `f()` gives the unit argument, so it calls
@@ -2674,6 +2811,7 @@ and parseInterpString (state : ParserState) (i : int) : WT.Expr * int =
                 if not state.abandoned then
                   state.diagnostics.Add
                     { code = DiagnosticCode.lex
+                      fix = None
                       severity = DiagError
                       range = offRange r
                       message = msg
@@ -2697,6 +2835,7 @@ and parseInterpString (state : ParserState) (i : int) : WT.Expr * int =
                 let interpolationError (message : string) =
                   state.diagnostics.Add
                     { code = DiagnosticCode.interpolation
+                      fix = None
                       severity = DiagError
                       range = bodyRange
                       message = message
@@ -2991,7 +3130,20 @@ and parsePrimary (state : ParserState) (i : int) : WT.Expr * int =
           | _ -> p)
       let commaList = String.concat ", " shown
       let spaceList = String.concat " " shown
-      errFull
+      // only when every parameter is a name or `_`, so the fix is the lambda written
+      let lastName =
+        match tok state (i + 1), patsRev with
+        | (TIdent _ | TUnderscore), (WT.LPVariable(r, _) | WT.LPWildcard r) :: _ when
+          patsRev
+          |> List.forall (fun p ->
+            match p with
+            | WT.LPVariable _
+            | WT.LPWildcard _ -> true
+            | _ -> false)
+          ->
+          Some r
+        | _ -> None
+      errFix
         state
         DiagnosticCode.unexpected
         firstExtra
@@ -2999,6 +3151,9 @@ and parsePrimary (state : ParserState) (i : int) : WT.Expr * int =
         []
         (Some
           $"write `fun({commaList}) ->` rather than `fun {spaceList} ->`; a tuple parameter is `fun((a, b)) ->`")
+        (lastName
+         |> Option.map (fun r ->
+           { at = span kwFun r; replacement = $"fun({commaList})" }))
     if patCount = 0 then errExpectedName state k "at least one lambda parameter"
     let (arrow, m) =
       if tok state k = TArrow then
@@ -3844,6 +3999,7 @@ and parseBoundTrait
   | other ->
     state.diagnostics.Add
       { code = DiagnosticCode.bound
+        fix = None
         severity = DiagError
         range = WT.typeReferenceRange other
         message = "A bound names a trait, not a type"
@@ -3872,6 +4028,7 @@ and parseParams (state : ParserState) (i : int) : List<WT.FnParam> * int =
     | WT.FPNormal(_, name, _, _, _, _, _) when name.name = "" ->
       state.diagnostics.Add
         { code = DiagnosticCode.pattern
+          fix = None
           severity = DiagError
           range = name.range
           message = "Blank parameter '___' is not allowed in a package function"
@@ -3982,13 +4139,28 @@ and parseDecl (state : ParserState) (i : int) : WT.Declaration * int =
   let (typeParams, bounds, afterName) = parseTypeParams state (nameIdx + 1)
   if tok state afterName = TLParen then
     let (ps, kk) = parseParams state afterName
+    // `let f(x: Int64) = ...`: one error that says what is missing, not three about the `=`
+    let returnMissing = tok state kk = TEquals
     let (colon, afterColon) =
       if tok state kk = TColon then
         (rng state kk, kk + 1)
+      elif returnMissing then
+        errFull
+          state
+          DiagnosticCode.expected
+          kk
+          "a function names the type it returns, after its parameters"
+          []
+          (Some "write it after a `:`, as in `(x: Int64): Int64 = x * 2`")
+        (zeroWidthAtEnd (rng state (kk - 1)), kk)
       else
         errExpected state kk "':' before the return type"
         (zeroWidthAtEnd (rng state kk), kk)
-    let (returnType, afterRet) = parseTypeRef state afterColon
+    let (returnType, afterRet) =
+      if returnMissing then
+        (WT.TUnit(zeroWidthAtEnd (rng state (kk - 1))), kk)
+      else
+        parseTypeRef state afterColon
     let (eq, afterEq) =
       if tok state afterRet = TEquals then
         (rng state afterRet, afterRet + 1)
@@ -4143,6 +4315,7 @@ and parseTraitDecl (state : ParserState) (i : int) : WT.Declaration * int =
   if List.isEmpty typeParams then
     state.diagnostics.Add
       { code = DiagnosticCode.bound
+        fix = None
         severity = DiagError
         range = nameId.range
         message = "A trait needs a type parameter for the type it is implemented for"
@@ -4203,6 +4376,7 @@ and private parseTraitMethods
         let (b, after) = parseBlock state (afterRet + 1)
         state.diagnostics.Add
           { code = DiagnosticCode.bound
+            fix = None
             severity = DiagError
             range = WT.exprRange b
             message =
@@ -4302,6 +4476,7 @@ and private parseImplMembers
       | _ ->
         state.diagnostics.Add
           { code = DiagnosticCode.bound
+            fix = None
             severity = DiagError
             range = rng state k
             message =
@@ -4485,6 +4660,7 @@ and parseOfFields
   let starList = String.concat " * " typed
   state.diagnostics.Add
     { code = DiagnosticCode.unexpected
+      fix = None
       severity = DiagError
       range = span (rng state caseIdx) (Seq.head fieldsRev).range
       message = "an enum case's fields go in parentheses, separated by commas"
@@ -4749,6 +4925,7 @@ and private parseItemsFrom
           | WT.DValue _ when itemScope = ItemScope.Module ->
             state.diagnostics.Add
               { code = DiagnosticCode.unexpected
+                fix = None
                 severity = DiagError
                 range = rng state k
                 message =
@@ -5002,6 +5179,7 @@ let private parseSyntaxWithRootScope
     { parsed = None
       diagnostics =
         [ { code = DiagnosticCode.lex
+            fix = None
             severity = DiagError
             range =
               { start = { row = 0; column = 0 }; end_ = { row = 0; column = 0 } }
@@ -5015,6 +5193,7 @@ let private parseSyntaxWithRootScope
       lexDiags
       |> List.map (fun (r, m) ->
         { code = DiagnosticCode.lex
+          fix = None
           severity = DiagError
           range = r
           message = m
@@ -5102,6 +5281,7 @@ let parseFor
     | [], None ->
       Error
         [ { code = DiagnosticCode.unexpected
+            fix = None
             severity = DiagError
             range =
               { start = { row = 0; column = 0 }; end_ = { row = 0; column = 0 } }
@@ -5159,6 +5339,15 @@ let renderDiagnostic (source : string) (d : Diagnostic) : string =
 /// numbers ignored, as for `1L` and `2L`) is shown once, with the other places it
 /// occurs listed under it. At most `maxShown` mistakes are shown; a last line counts
 /// the rest.
+/// <param source> with <param fix> in place.
+let applyFix (source : string) (fix : Fix) : string =
+  let lines = source.Split '\n'
+  let offset (p : Pos) =
+    (lines |> Array.take p.row |> Array.sumBy (fun l -> l.Length + 1)) + p.column
+  let a = offset fix.at.start
+  let b = offset fix.at.end_
+  source.Substring(0, a) + fix.replacement + source.Substring b
+
 let renderDiagnostics (source : string) (diagnostics : List<Diagnostic>) : string =
   let maxShown = 10
   let maxPlaces = 20

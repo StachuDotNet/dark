@@ -135,6 +135,7 @@ let wordSynonyms(word: String): List<String> =
   | "replace" -> [ "replaceAll" ]
   | "member" | "mem" | "elem" | "includes" -> [ "contains" ]
   | "tostring" -> [ "display", "inspect" ]
+  | "println" | "printfn" | "puts" | "echo" -> [ "printLine" ]
   | "torepr" -> [ "inspect" ]
   | "repr" -> [ "inspect" ]
   | "async" | "task" | "promise" | "future" | "coroutine" | "goroutine" ->
@@ -1978,7 +1979,7 @@ let help(state: AppState): String =
     "Examples:"
     "  search                      # Launch interactive search mode"
     "  search List                 # Find all items matching 'List' (recursively)"
-    "  search List --shallow       # Find all items matching 'List' (direct descendants only)"
+    "  search List --shallow       # Find all items matching 'List' (direct children)"
     "  search Darklang.Stdlib.List --shallow"
     "                              # Everything directly in Darklang.Stdlib.List"
     "  search map --fn             # Find functions matching 'map' (with param names)"
@@ -1990,11 +1991,11 @@ let help(state: AppState): String =
     "  search Http --fn --val      # Find functions and values matching 'Http'"
     "  search doubles --test       # Find tests matching 'doubles'"
     "  search ceiling --include-tests  # Everything matching, tests too"
-    "  search bytes to string      # Stdlib functions taking Bytes and returning a String"
+    "  search bytes to string      # Stdlib functions from Bytes to a String"
     "  search String->Int64        # The same, by type name"
-    "  search size of string       # Also searches `length string`, the name Stdlib uses"
+    "  search size of string       # Also searches Stdlib's word: `length string`"
     ""
-    "By default, search looks in the current module and ALL nested descendants recursively."
+    "By default, search looks in the current module and ALL nested descendants."
     "Use --shallow to search only direct children of the current module, or of the"
     "module a qualified query names."
     "Use 'nav' to change your current location first if needed."

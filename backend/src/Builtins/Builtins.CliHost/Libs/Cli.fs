@@ -47,7 +47,10 @@ module ScriptOrEvalInput = LibDB.Traces.ScriptOrEvalInput
 
 
 module ParseError =
-  type ParseError = Message of string
+  type ParseError =
+    | Message of string
+    /// A parse error with one fix: the source with it in place.
+    | Fixable of message : string * corrected : string
 
   let fqTypeName () =
     FQTypeName.fqPackage (
@@ -59,11 +62,14 @@ module ParseError =
     let (caseName, fields) =
       match err with
       | Message msg -> "Message", [ DString msg ]
+      | Fixable(msg, corrected) -> "Fixable", [ DString msg; DString corrected ]
     DEnum(typeName, typeName, [], caseName, fields)
 
   let fromDT (d : Dval) : ParseError =
     match d with
     | DEnum(_, _, _, "Message", [ DString msg ]) -> Message msg
+    | DEnum(_, _, _, "Fixable", [ DString msg; DString corrected ]) ->
+      Fixable(msg, corrected)
     | _ -> Exception.raiseInternal "Invalid ParseError Dval" [ "dval", d ]
 
 /// Lower a script's source items to a PTCliScriptModule. CLI execution identifies
@@ -450,6 +456,7 @@ let private callsToLaterNestedFns
             | _ -> "move the `let` below the functions and pass the value in"
           Some(
             { code = "SCRIPT-NESTED-FORWARD-CALL"
+              fix = None
               severity = P.DiagError
               range = useRange
               message =
@@ -489,6 +496,7 @@ let private parseCliSource
         if List.contains name.name parameters then
           Some(
             { code = "SCRIPT-RESERVED-NAME"
+              fix = None
               severity = P.DiagError
               range = name.range
               message =
@@ -522,6 +530,7 @@ let private parseCliSource
             | Error _ ->
               let written = String.concat "." impl.trait_.originalName
               [ ({ code = "RESOLVE-TRAIT"
+                   fix = None
                    severity = P.DiagError
                    range = decl.trait_.range
                    message = $"Trait `{written}` couldn't be found"
@@ -539,6 +548,7 @@ let private parseCliSource
                 let written = String.concat "." nr.originalName
                 Some(
                   { code = "RESOLVE-IMPL-METHOD"
+                    fix = None
                     severity = P.DiagError
                     range = decl.range
                     message =
@@ -606,6 +616,12 @@ module ExecutionError =
       rule : Option<string>
       /// For a process, the rule allowing that program with any arguments.
       anyArgsRule : Option<string>
+      /// For a file, the rule for its folder.
+      folderRule : Option<string>
+      /// For a file, the profile for working in its folder (`<name> <root>`).
+      folderProfile : Option<string>
+      /// A deny rule matched, rather than no rule allowing it.
+      explicitlyDenied : bool
       /// The function whose approval was checked; None for the instance policy.
       entry : Option<string>
       callStack : RT.CallStack
@@ -646,6 +662,9 @@ module ExecutionError =
             resource = last.resource
             rule = last.suggestion
             anyArgsRule = last.anyArgsRule
+            folderRule = last.folder |> Option.map fst
+            folderProfile = last.folder |> Option.map snd
+            explicitlyDenied = last.explicitlyDenied
             entry = entry
             callStack = [] }
       match last.layer, last.suggestion with
@@ -709,6 +728,10 @@ module ExecutionError =
         "resource", DString d.resource
         "rule", (d.rule |> Option.map DString |> Dval.option KTString)
         "anyArgsRule", (d.anyArgsRule |> Option.map DString |> Dval.option KTString)
+        "folderRule", (d.folderRule |> Option.map DString |> Dval.option KTString)
+        "folderProfile",
+        (d.folderProfile |> Option.map DString |> Dval.option KTString)
+        "explicitlyDenied", DBool d.explicitlyDenied
         "entry", (d.entry |> Option.map DString |> Dval.option KTString)
         "callStack", callStackToDT d.callStack ]
     DRecord(typeName, typeName, [], RecordFields.ofList fields)
@@ -1004,7 +1027,12 @@ let private prepareGuest
         match diagnostics with
         | [] -> "Parse error"
         | _ -> P.renderDiagnostics source diagnostics
-      return Error(ExecutionError.Parse(ParseError.Message message))
+      let error =
+        match diagnostics |> List.filter (fun d -> d.severity = P.DiagError) with
+        | [ { fix = Some fix } ] ->
+          ParseError.Fixable(message, P.applyFix source fix)
+        | _ -> ParseError.Message message
+      return Error(ExecutionError.Parse error)
   }
 
 /// Run a guest entry point (`run`/`eval`), turning an escaping exception into

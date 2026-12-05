@@ -82,13 +82,13 @@ module UserDefinedEnums =
           |> err
           |> Stdlib.Test.equal(
             Result.Error(
-              "Can't parse JSON `{}` as type `Darklang.Stdlib.Json.Tests.UserDefinedEnums.PrettyLikely` at path: `root`"))
+              "Can't parse JSON `{}` as type `Stdlib.Json.Tests.UserDefinedEnums.PrettyLikely` at path: `root`"))
 
           Stdlib.Json.parse<PrettyLikely>("[]")
           |> err
           |> Stdlib.Test.equal(
             Result.Error(
-              "Can't parse JSON `[]` as type `Darklang.Stdlib.Json.Tests.UserDefinedEnums.PrettyLikely` at path: `root`"))
+              "Can't parse JSON `[]` as type `Stdlib.Json.Tests.UserDefinedEnums.PrettyLikely` at path: `root`"))
 
           // EnumInvalidCasename
           Stdlib.Json.parse<PrettyLikely>(
@@ -96,7 +96,7 @@ module UserDefinedEnums =
           |> err
           |> Stdlib.Test.equal(
             Result.Error(
-              "Can't parse JSON as `Wrong` is not a known case of type `Darklang.Stdlib.Json.Tests.UserDefinedEnums.PrettyLikely` at path: `root`"))
+              "Can't parse JSON as `Wrong` is not a known case of type `Stdlib.Json.Tests.UserDefinedEnums.PrettyLikely` at path: `root`"))
 
           // EnumTooManyCases
           Stdlib.Json.parse<PrettyLikely>(
@@ -104,7 +104,7 @@ module UserDefinedEnums =
           |> err
           |> Stdlib.Test.equal(
             Result.Error(
-              "Can't parse JSON with multiple fields (`Enh`, `Extra`) as type `Darklang.Stdlib.Json.Tests.UserDefinedEnums.PrettyLikely` at path: `root`")) ])
+              "Can't parse JSON with multiple fields (`Enh`, `Extra`) as type `Stdlib.Json.Tests.UserDefinedEnums.PrettyLikely` at path: `root`")) ])
 
 
 module UserDefinedRecords =
@@ -284,7 +284,7 @@ module UserDefinedRecords =
       |> err
       |> Stdlib.Test.equal(
         Result.Error(
-          "Can't parse JSON `\"B\"` as type `Darklang.Stdlib.Option.Option<String>` at path: `root.Nickname.Some`"))
+          "Can't parse JSON `\"B\"` as type `Option<String>` at path: `root.Nickname.Some`"))
 
 
     test otherMissingFieldsStillFail =
@@ -309,7 +309,7 @@ module UserDefinedRecords =
           |> err
           |> Stdlib.Test.equal(
             Result.Error(
-              "Can't parse JSON `[]` as type `Darklang.Stdlib.Json.Tests.Person` at path: `root`"))
+              "Can't parse JSON `[]` as type `Stdlib.Json.Tests.Person` at path: `root`"))
 
           // Extra fields are allowed, but missing fields are not
           Stdlib.Json.parse<Person>("{\"notAField\": 5}")
@@ -386,7 +386,7 @@ module UserDefinedAliases =
   // exception
   test rejects1 =
     Stdlib.Json.serialize<StringResult<Int64>>(Result.Error(1))
-    => raises "Darklang.Stdlib.Json.serialize's 1st parameter `value` expects Darklang.Stdlib.Result.Result<Int64, String>, but got Darklang.Stdlib.Result.Result<_, Int64> (Error(1))"
+    => raises "Stdlib.Json.serialize's 1st parameter `value` expects Result<Int64, String>, but got Result<_, Int64> (Error(1))"
 
 
 module Package =
@@ -689,19 +689,19 @@ module RangedInts =
           |> err
           |> Stdlib.Test.equal(
             Result.Error(
-              "Can't parse JSON `{\"__value\":80}` as type `Darklang.Stdlib.Net.Port` at path: `root`"))
+              "Can't parse JSON `{\"__value\":80}` as type `Stdlib.Net.Port` at path: `root`"))
 
           Stdlib.Json.parse<Stdlib.Net.Port>("80.5")
           |> err
           |> Stdlib.Test.equal(
             Result.Error(
-              "Can't parse JSON `80.5` as type `Darklang.Stdlib.Net.Port` at path: `root`"))
+              "Can't parse JSON `80.5` as type `Stdlib.Net.Port` at path: `root`"))
 
           Stdlib.Json.parse<Stdlib.Net.Port>("\"80\"")
           |> err
           |> Stdlib.Test.equal(
             Result.Error(
-              "Can't parse JSON `\"80\"` as type `Darklang.Stdlib.Net.Port` at path: `root`")) ])
+              "Can't parse JSON `\"80\"` as type `Stdlib.Net.Port` at path: `root`")) ])
 
 
 module Tree =
@@ -766,7 +766,7 @@ module Tree =
         |> err
         |> Stdlib.Test.equal(
           Result.Error(
-            "Can't parse JSON `1` as type `Darklang.Stdlib.Json.Tests.Tree.Reading` at path: `root`")) ])
+            "Can't parse JSON `1` as type `Stdlib.Json.Tests.Tree.Reading` at path: `root`")) ])
 
 
   /// Derive the default, then change what you need.

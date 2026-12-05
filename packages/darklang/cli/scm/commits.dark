@@ -25,27 +25,48 @@ module Housekeeping =
     if asked then Housekeeping.Show else Housekeeping.Hide
 
 
+/// What a package reload's baseline commit says (LocalExec writes it): the packages Dark came with,
+/// which are no one's history, so they are neither listed nor counted.
+val reloadMessage = "package reload (baseline)"
+
+
+/// The <param limit> newest commits on <param branchId>, housekeeping ones only when asked for.
+/// The overscan bounds how many rows get decoded for the check.
+let listed(branchId: Uuid, limit: Int64, housekeeping: Housekeeping): List<SCM.Commits.Commit> =
+  match housekeeping with
+  | Show -> SCM.PackageOps.commitsOnBranch(branchId, limit)
+  | Hide ->
+    SCM.PackageOps.commitsOnBranch(branchId, limit + 60)
+    |> Stdlib.List.filter(fun c -> Stdlib.Bool.not(c.housekeeping))
+    |> (fun kept -> Stdlib.List.take(kept, limit))
+
+
 let executeList(state: AppState, limit: Int64, housekeeping: Housekeeping): AppState =
   // This branch's commits, not the store's: on a branch, main's commits are not "mine", and the workbench
   // lists the same set for the same branch.
   let branchId = state.currentBranchId
   let total = SCM.PackageOps.commitCountOnBranch(branchId)
 
-  // Housekeeping commits (archive markers with no authored work) are hidden by default: on an old
-  // store they dominate the listing. `--all` shows them. The overscan bounds how many rows get
-  // decoded for the check.
-  let (commits, hidden) =
+  // Housekeeping commits (package reloads and archive markers, no authored work) are hidden by
+  // default: on an old store they dominate the listing, and a new one starts with none of yours.
+  // `--all` shows them. The overscan bounds how many rows get decoded for the check.
+  let (commits, hidden, reloads) =
     if housekeeping == Housekeeping.Show then
-      (SCM.PackageOps.commitsOnBranch(branchId, limit), 0)
+      (SCM.PackageOps.commitsOnBranch(branchId, limit), 0, 0)
     else
       let window = SCM.PackageOps.commitsOnBranch(branchId, limit + 60)
       let kept = window |> Stdlib.List.filter(fun c -> Stdlib.Bool.not(c.housekeeping))
-      let hiddenCount = Stdlib.List.length(window) - Stdlib.List.length(kept)
-      (Stdlib.List.take(kept, limit), hiddenCount)
+      let reloadCount =
+        window
+        |> Stdlib.List.filter(fun c -> c.housekeeping && c.message == reloadMessage)
+        |> Stdlib.List.length
 
+      let hiddenCount = Stdlib.List.length(window) - Stdlib.List.length(kept) - reloadCount
+      (Stdlib.List.take(kept, limit), hiddenCount, reloadCount)
+
+  let total = total - reloads
   if Stdlib.List.isEmpty(commits) then
     Stderr.ok("no commits yet -- `dark commit` makes one from your draft.")
-    state
   else
     let shown = Stdlib.List.length(commits)
 
@@ -59,11 +80,12 @@ let executeList(state: AppState, limit: Int64, housekeeping: Housekeeping): AppS
 
     printOk(header)
     Stdlib.Cli.UI.Table.print([ "commit", "ops", "message" ], commits |> Stdlib.List.map(commitRow))
-    if hidden > 0 then
-      Stderr.note(
-        $"  {Stdlib.display(hidden)} housekeeping commit(s) (branch archives) hidden -- `dark commits --all` shows them")
 
-    state
+  if hidden > 0 then
+    Stderr.note(
+      $"  {Stdlib.display(hidden)} housekeeping commit(s) (branch archives) hidden -- `dark commits --all` shows them")
+
+  state
 
 
 /// `dark commits --detailed`: the same commits, each followed by the ops it contains.
@@ -72,14 +94,7 @@ let executeList(state: AppState, limit: Int64, housekeeping: Housekeeping): AppS
 /// `dark show` once per row. Same op printer `show` uses, and the same per-commit cap, because the
 /// seed commit alone holds ~17k ops.
 let executeDetailed(state: AppState, limit: Int64, housekeeping: Housekeeping): AppState =
-  let commits =
-    if housekeeping == Housekeeping.Show then
-      SCM.PackageOps.commitsOnBranch(state.currentBranchId, limit)
-    else
-      SCM.PackageOps.commitsOnBranch(state.currentBranchId, limit + 60)
-      |> Stdlib.List.filter(fun c -> Stdlib.Bool.not(c.housekeeping))
-      |> (fun kept -> Stdlib.List.take(kept, limit))
-
+  let commits = listed(state.currentBranchId, limit, housekeeping)
   if Stdlib.List.isEmpty(commits) then
     Stderr.ok("no commits yet -- `dark commit` makes one from your draft.")
     state
@@ -116,9 +131,9 @@ let help(_state: AppState): String =
   |> Stdlib.String.join("\n")
 
 
-/// Every commit, as the machine-readable shape. Same data the table renders.
-let commitRows(limit: Int64): List<ScmJson.CommitRowJson> =
-  SCM.PackageOps.commitsOnBranch(SCM.PackageOps.currentBranch(), limit)
+/// The commits the table lists, as the machine-readable shape.
+let commitRows(limit: Int64, housekeeping: Housekeeping): List<ScmJson.CommitRowJson> =
+  listed(SCM.PackageOps.currentBranch(), limit, housekeeping)
   |> Stdlib.List.map(fun c ->
     ScmJson.CommitRowJson
       { hash = c.hash, message = c.message, ops = SCM.PackageOps.opCountIn(c.hash) })
@@ -156,7 +171,7 @@ let execute(state: AppState, args: List<String>): AppState =
       else
         executeList(state, limit, housekeeping)
 
-    Output.answer(state, pretty, fun () -> commitRows(limit))
+    Output.answer(state, pretty, fun () -> commitRows(limit, housekeeping))
 
 
 /// Print a commit: its metadata, then the ops it committed.

@@ -782,6 +782,9 @@ let private callSyntaxTests =
     | other -> failtest $"expected a call for {src}, got: {other}"
   let hint (src : string) =
     (P.parse src).diagnostics |> List.choose (fun d -> d.hint)
+  let corrected (src : string) =
+    (P.parse src).diagnostics
+    |> List.choose (fun d -> d.fix |> Option.map (P.applyFix src))
   testList
     "call-syntax"
     [ testCase "commas separate arguments" (fun _ ->
@@ -826,7 +829,20 @@ let private callSyntaxTests =
         Expect.equal
           (hint "f 1 2")
           [ "write `f(1, 2)` rather than `f 1 2`" ]
-          "with as many arguments as were written")
+          "with as many arguments as were written"
+        Expect.equal
+          (hint "Me.Hi.greet Ada None")
+          [ "write `Me.Hi.greet(\"Ada\", None)` rather than `Me.Hi.greet Ada None`" ]
+          "a capitalized word alone is the word, unless it is a case")
+      testCase "a call written with spaces carries its fix" (fun _ ->
+        Expect.equal
+          (corrected "let x = 1\nMe.Hi.greet Ada x |> f")
+          [ "let x = 1\nMe.Hi.greet(\"Ada\", x) |> f" ]
+          "the call as written, in place"
+        Expect.equal
+          (corrected "Me.Hi.greet (a + 1) b")
+          []
+          "none when an argument is more than one token")
       testCase "a constructor's fields go in parentheses" (fun _ ->
         Expect.equal
           (hint "Ok 5")
@@ -836,6 +852,16 @@ let private callSyntaxTests =
           (hint "Stdlib.Result.Result.Error 1")
           [ "write `Error(1)` rather than `Error 1`" ]
           "qualified too")
+      testCase "a constructor written with spaces carries its fix" (fun _ ->
+        Expect.equal (corrected "Ok 5 |> f") [ "Ok(5) |> f" ] "in place"
+        Expect.equal
+          (corrected "Stdlib.Result.Result.Error Ada")
+          [ "Stdlib.Result.Result.Error(\"Ada\")" ]
+          "a qualified case keeps its qualifier, and a word is quoted"
+        Expect.equal
+          (corrected "Ok (1 + 2)")
+          []
+          "none when a field is more than one token")
       testCase "a constructor pattern's fields go in parentheses" (fun _ ->
         Expect.equal
           (hint "match x with | Ok v -> v | _ -> 0")
@@ -866,6 +892,61 @@ let private callSyntaxTests =
           (hint "fun x y -> x")
           [ "write `fun(x, y) ->` rather than `fun x y ->`; a tuple parameter is `fun((a, b)) ->`" ]
           "the old form names the new one")
+      testCase "a let with nothing after it says what follows a let" (fun _ ->
+        Expect.equal
+          (hint "let x = 5")
+          [ "write `let x = ... in x`, or that expression on the next line" ]
+          "one error, about the let")
+      testCase "a value's index is a call of getAt" (fun _ ->
+        Expect.equal
+          (corrected "xs[0] |> f")
+          [ "Stdlib.List.getAt(xs, 0) |> f" ]
+          "in place"
+        Expect.equal (corrected "xs[i]") [] "no fix for a name, which may be a key"
+        Expect.isFalse
+          (hint "f [0]"
+           |> List.contains "a Dict's value is `Stdlib.Dict.get(d, key)`")
+          "with a space it is a list argument")
+      testCase "a loop says what Dark does instead" (fun _ ->
+        Expect.contains
+          (hint "for x in xs do f(x)")
+          "`Stdlib.List.iter(xs, fun x -> ...)` runs a fn on each item; `Stdlib.List.map` and `Stdlib.List.fold` make a new value"
+          "names iter"
+        Expect.equal
+          (P.parse "for x in xs do f(x)").diagnostics.Length
+          1
+          "one error for the line")
+      testCase "another language's lambda carries its fix" (fun _ ->
+        Expect.equal
+          (corrected "Stdlib.List.map(xs, x => x + 1)")
+          [ "Stdlib.List.map(xs, fun x -> x + 1)" ]
+          "in place"
+        Expect.equal
+          (P.parse "Stdlib.List.map(xs, x => x + 1)").diagnostics.Length
+          1
+          "one error")
+      testCase "a function without its return type is one error" (fun _ ->
+        let diagnostics =
+          (P.parse "let twice(x: Int64) = x * 2").diagnostics
+          |> List.map (fun d -> d.message)
+        Expect.equal
+          diagnostics
+          [ "a function names the type it returns, after its parameters" ]
+          "says what is missing")
+      testCase "a let whose value has an error says only that" (fun _ ->
+        Expect.equal
+          (hint "let x = [1, 2" |> List.length)
+          0
+          "no word about what follows a let")
+      testCase "lambda parameters written with spaces carry their fix" (fun _ ->
+        Expect.equal
+          (corrected "[1] |> Stdlib.List.fold(0, fun acc _ -> acc + 1)")
+          [ "[1] |> Stdlib.List.fold(0, fun(acc, _) -> acc + 1)" ]
+          "in place"
+        Expect.equal
+          (corrected "fun (a, b) c -> a")
+          []
+          "none when a parameter is a pattern")
       testCase
         "a function type with several arguments lists them in parentheses"
         (fun _ ->
@@ -1077,6 +1158,7 @@ let private goldenDiagnosticsTests =
       testCase "renderDiagnostics: past ten mistakes, counts the rest" (fun _ ->
         let at row message : P.Diagnostic =
           { code = P.DiagnosticCode.unexpected
+            fix = None
             severity = P.DiagError
             range =
               { start = { Tok.row = row; Tok.column = 0 }

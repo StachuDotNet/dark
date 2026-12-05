@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Run a command at a terminal (`script`, 100x40 unless --size says) and press keys into it, each
+# once the screen has gone quiet, as a person waits to see the answer before typing on. Prints what
+# the terminal got.
+#
+# Usage: press-keys [--size <cols>x<rows>] '<command line>' <key>...
+#   each key as printf writes it: '\r', '\033[B', 'q'
+set -u
+cols=100
+rows=40
+if [ "${1:-}" = "--size" ]; then
+  cols=${2%x*}
+  rows=${2#*x}
+  shift 2
+fi
+# a command that ends before its keys are all pressed: the rest go nowhere, and what it showed is kept
+trap '' PIPE
+line=$1
+shift
+dir=$(mktemp -d)
+mkfifo "$dir/in"
+script -qec "stty cols $cols rows $rows; $line" /dev/null < "$dir/in" > "$dir/out" 2>&1 &
+pid=$!
+exec 3> "$dir/in"
+
+# quiet: no new output for a second and a half, or the command has ended. At most 60s.
+quiet() {
+  local last=-1 still=0 waited=0 size
+  while kill -0 "$pid" 2> /dev/null && [ "$waited" -lt 240 ]; do
+    size=$(stat -c %s "$dir/out")
+    if [ "$size" -gt 0 ] && [ "$size" = "$last" ]; then
+      still=$((still + 1))
+      [ "$still" -ge 6 ] && return
+    else
+      still=0
+      last=$size
+    fi
+    sleep 0.25
+    waited=$((waited + 1))
+  done
+}
+
+quiet
+for key in "$@"; do
+  # shellcheck disable=SC2059 # the key is a printf format on purpose
+  printf "$key" >&3 2> /dev/null || break
+  quiet
+done
+exec 3>&-
+wait "$pid"
+code=$?
+cat "$dir/out"
+rm -rf "$dir"
+exit "$code"

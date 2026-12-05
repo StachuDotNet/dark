@@ -38,7 +38,7 @@ test valDictKeys = Stdlib.Dict.keys(valDict) |> Stdlib.Test.equal([ 1, 2 ])
 
 test valDictSetRejectsWrongKeyType =
   Stdlib.Dict.set(valDict, "notAnInt", "c")
-  => raises "Darklang.Stdlib.Dict.set's 2nd parameter `key` expects Int64, but got String (\"notAnInt\")"
+  => raises "Stdlib.Dict.set's 2nd parameter `key` expects Int64, but got String (\"notAnInt\")"
 
 
 test empty = Stdlib.Dict.empty |> Stdlib.Test.equal(Dict {})
@@ -93,7 +93,7 @@ test filter =
 
 test filterRejectsNonBoolPredicate =
   Stdlib.Dict.filter(Dict { "a": 1, "b": 2, "c": 3 }, fun(k, v) -> 2)
-  => raises "Darklang.Stdlib.Dict.filter's 2nd parameter `fn` returned Int64 (2), but should return Bool"
+  => raises "Stdlib.Dict.filter's 2nd parameter `fn` returned Int64 (2), but should return Bool"
 
 
 test fromEntries =
@@ -112,7 +112,7 @@ test fromEntries =
 
 test fromEntriesRejectsNonTuples =
   Stdlib.Dict.fromEntries([ 1 ])
-  => raises "Darklang.Stdlib.Dict.fromEntries's 1st parameter `entries` expects List<(_ * _)>, but got List<Int64> ([1])"
+  => raises "Stdlib.Dict.fromEntries's 1st parameter `entries` expects List<(_ * _)>, but got List<Int64> ([1])"
 
 
 test fromEntriesUnique =
@@ -389,7 +389,7 @@ test foldIntoDifferentType =
 
 test updateRejectsNonOptionResult =
   Stdlib.Dict.update(Dict { "a": 1 }, "c", fun _ -> 0)
-  => raises "Darklang.Stdlib.Dict.update's 3rd parameter `fn` returned Int64 (0), but should return Darklang.Stdlib.Option.Option<Int64>"
+  => raises "Stdlib.Dict.update's 3rd parameter `fn` returned Int64 (0), but should return Option<Int64>"
 
 
 test insert =
@@ -436,7 +436,7 @@ test literalRejectsValueOfAnotherType =
 
 test setRejectsWrongValueType =
   Stdlib.Dict.set(Dict { "key1": "val1" }, "key2", 2)
-  => raises "Darklang.Stdlib.Dict.set's 3rd parameter `value` expects String, but got Int64 (2). Try wrapping it with `Stdlib.display`."
+  => raises "Stdlib.Dict.set's 3rd parameter `value` expects String, but got Int64 (2). Try wrapping it with `Stdlib.display`."
 
 
 test singleton =
@@ -785,12 +785,12 @@ test nonStringKeysFromEntriesUniqueInfersKeyType =
     Builtin.unwrap(Stdlib.Dict.fromEntriesUnique([ (1, "a") ])),
     "b",
     "c")
-  => raises "Darklang.Stdlib.Dict.set's 2nd parameter `key` expects Int64, but got String (\"b\")"
+  => raises "Stdlib.Dict.set's 2nd parameter `key` expects Int64, but got String (\"b\")"
 
 
 test nonStringKeysFromEntriesInfersKeyType =
   Stdlib.Dict.set(Stdlib.Dict.fromEntries([ (1, "a") ]), "b", "c")
-  => raises "Darklang.Stdlib.Dict.set's 2nd parameter `key` expects Int64, but got String (\"b\")"
+  => raises "Stdlib.Dict.set's 2nd parameter `key` expects Int64, but got String (\"b\")"
 
 
 test nonStringKeysFromEntriesUniqueInfersValueType =
@@ -798,7 +798,7 @@ test nonStringKeysFromEntriesUniqueInfersValueType =
     Builtin.unwrap(Stdlib.Dict.fromEntriesUnique([ (1, "a") ])),
     2,
     3)
-  => raises "Darklang.Stdlib.Dict.set's 3rd parameter `value` expects String, but got Int64 (3). Try wrapping it with `Stdlib.display`."
+  => raises "Stdlib.Dict.set's 3rd parameter `value` expects String, but got Int64 (3). Try wrapping it with `Stdlib.display`."
 
 
 test nonStringKeysFromEntriesUniqueRejectsLambdaKey =
@@ -832,7 +832,7 @@ test nonStringKeysIdentityMatchesEquality =
 
 test nonStringKeysDifferentShapesCannotBeCompared =
   Point { px = 1, py = 2 } == DifferentShape { da = 1, db = 2 }
-  => raises "Cannot perform equality check on Darklang.Stdlib.Dict.Tests.SameShape and Darklang.Stdlib.Dict.Tests.DifferentShape"
+  => raises "Cannot perform equality check on Stdlib.Dict.Tests.SameShape and Stdlib.Dict.Tests.DifferentShape"
 
 
 test nonStringKeysRecordFieldOrder =
@@ -932,7 +932,7 @@ test nonStringKeysRemoveRejectsLambdaKey =
 test filterMapRejectsNonOptionResult =
   Stdlib.Dict.filterMap(Dict { "a": "x", "b": "y", "c": "z" }, fun(key, value) ->
     if value == "y" then false else Some(key + value))
-  => raises "Darklang.Stdlib.Dict.filterMap's 2nd parameter `fn` returned Bool (false), but should return Darklang.Stdlib.Option.Option<String>"
+  => raises "Stdlib.Dict.filterMap's 2nd parameter `fn` returned Bool (false), but should return Option<String>"
 
 
 test fromEntriesPropagatesElementError =

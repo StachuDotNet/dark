@@ -185,7 +185,7 @@ let help(_state: AppState): String =
     "  dark fn Me.Demo.isPositive '(x: Int64): Bool = x > 0'"
     "  dark eval 'Me.Demo.double(21)'"
     ""
-    "  # Several lines, from stdin: a complete `let`, or the `(n: Int64): Int64 = ...` fragment"
+    "  # Several lines, from stdin: a whole `let`, or just `(n: Int64): Int64 = ...`"
     "  dark fn Me.Demo.fib - <<'EOF'"
     "  let fib(n: Int64): Int64 ="
     "    if n < 2 then n"
@@ -194,11 +194,10 @@ let help(_state: AppState): String =
     ""
     "--description <text> documents the function. A `///` above a parameter"
     "documents that parameter, and one above a full `let` documents the function:"
-    "  dark fn Me.Demo.twice '(x: Int64): Int64 = x * 2' --description \"Twice <param x>.\""
+    "  dark fn Me.Demo.twice '(x: Int64): Int64 = x * 2' --description \"Doubles x.\""
     ""
     "A leading `/` makes a name absolute (`/Me.Demo.double`); without one it is"
-    "relative to the module `nav` put you in."
-    "" ]
+    "relative to the module `nav` put you in." ]
   |> Stdlib.String.join("\n")
 
 

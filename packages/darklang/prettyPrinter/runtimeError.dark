@@ -33,6 +33,8 @@ module RuntimeError =
 
     | IndefiniteArticle  // "a" or "an" (chosen based on the next segment)
 
+    | CapitalArticle  // "A" or "An", to start a sentence
+
     | Count(Int64, singular: ErrorSegment, plural: ErrorSegment)  // 2 errors, 1 error, etc
 
     // -- Functions
@@ -134,7 +136,11 @@ module RuntimeError =
           match Stdlib.List.head(prevSegments) with
           | None -> ""
           | Some(prev) -> Stdlib.English.articleFor(prev) + " "
-        | FunctionName(fn) -> fnName(branchId, fn)
+        | CapitalArticle ->
+          match Stdlib.List.head(prevSegments) with
+          | None -> ""
+          | Some(prev) -> Stdlib.String.capitalize(Stdlib.English.articleFor(prev)) + " "
+        | FunctionName(fn) -> shortFnName(branchId, fn)
         | Description(d) -> d
         | ParamName(p) -> $"`{p}`"
         | InlineParamName(p) -> p  // Inline versions don't have quotes
@@ -204,10 +210,12 @@ module RuntimeError =
     | _ -> ""
 
 
-  /// <fn displayHint> for a value that went where a String was expected, and nothing otherwise.
+  /// <fn displayHint> for a value that went where a String was expected, `Stdlib.Utf8.encode` for a
+  /// String where Bytes were, and nothing otherwise.
   let stringExpectedHint(expected: ValueType, actual: ValueType): String =
-    match expected with
-    | Known(KTString) -> displayHint(actual)
+    match expected, actual with
+    | Known(KTString), _ -> displayHint(actual)
+    | Known(KTBytes), Known(KTString) -> ". `Stdlib.Utf8.encode` makes Bytes of a String."
     | _ -> ""
 
 
@@ -483,11 +491,10 @@ module RuntimeError =
           // ES.String " in "
           // ES.TypeName typeName
           ]
-      | FieldAccessNotRecord(actualType) ->
-        [ ES.String("Cannot read a field of ")
-          ES.IndefiniteArticle
+      | FieldAccessNotRecord(actualType, _) ->
+        [ ES.CapitalArticle
           ES.ValueType(actualType)
-          ES.String("; only records and tuples have fields") ]
+          ES.String(" has no fields; only records and tuples do") ]
       | FieldAccessTupleIndexOutOfRange(fieldName, tupleLength) ->
         [ ES.String($"Tried to access element .{fieldName} of a tuple with ")
           ES.Int64(tupleLength)

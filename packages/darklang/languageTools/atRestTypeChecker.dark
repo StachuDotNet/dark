@@ -915,7 +915,8 @@ let mixedNumbersHint(left: String, right: String): String =
 
 
 /// Points at `Stdlib.display` when a String was expected and the type found
-/// has a Display impl; the same hint a run gives (<fn PrettyPrinter.RuntimeTypes.RuntimeError.displayHint>).
+/// has a Display impl, and at `Stdlib.Utf8.encode` when Bytes were and a String was found; the same
+/// hint a run gives (<fn PrettyPrinter.RuntimeTypes.RuntimeError.displayHint>).
 let stringExpectedHint(expected: StaticType, actual: StaticType): String =
   let convertible =
     match actual with
@@ -940,8 +941,9 @@ let stringExpectedHint(expected: StaticType, actual: StaticType): String =
       true
     | _ -> false
 
-  match expected with
-  | TString when convertible -> " (wrap it in `Stdlib.display`)"
+  match expected, actual with
+  | TString, _ when convertible -> " (wrap it in `Stdlib.display`)"
+  | TBytes, TString -> " (`Stdlib.Utf8.encode` makes Bytes of a String)"
   | _ -> ""
 
 

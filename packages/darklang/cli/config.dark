@@ -255,14 +255,15 @@ let help(_state: AppState): String =
     "  config get <key>           - Get a configuration value"
     "  config set <key> <value>   - Set a configuration value"
     "  config unset <key>         - Go back to the default"
-    "  config [list] [--json]     - List common keys, each with its value and where it came from"
+    "  config [list] [--json]     - List common keys: value, and where it came from"
     ""
     "Examples:"
     "  config set trace.record on"
     "  config get exec.workers"
     "  config unset trace.record"
     ""
-    "`config list` names every key a person sets: its value, and whether that was set, came from"
-    "the environment, or is the default. Any other key is refused."
-    "http.loopback, http.private and trace.record are yours alone: code you run cannot change them." ]
+    "`config list` names every key a person sets: its value, and whether that was"
+    "set, came from the environment, or is the default. Any other key is refused."
+    "http.loopback, http.private and trace.record are yours alone: code you run"
+    "cannot change them." ]
   |> Stdlib.String.join("\n")

@@ -6,9 +6,9 @@ Dark code runs in a Web Worker, so the page stays live while it runs.
 - `index.html`: a directory of the pages. With a query it is the answer, raw: `/?cmd=<argv>`
   prints what `dark <argv>` prints, `/?fn=<name>` is `view`.
 - `cli.html`: the real Dark CLI in an xterm.js terminal, against a real package store. No params
-  opens the workbench with a shell on the right that takes `dark <command>` lines (`?panel=0`
-  hides it). `?cmd=<argv>` runs a command then drops to the classic prompt; `?fn=<name>` is
-  `view`; `?env=DARK_CLASSIC=1` is the classic prompt.
+  is the REPL, as bare `dark` is, with no extension on. `?cmd=<argv>` runs a command then drops
+  to the REPL; `?fn=<name>` is `view`; `?panel=1` adds a shell on the right that takes
+  `dark <command>` lines beside a full-screen command.
 - `eval.html?e=<expr>`: an expression box and what `dark eval` prints.
 
 ## Build, serve, deploy (from the repo root, inside the container)

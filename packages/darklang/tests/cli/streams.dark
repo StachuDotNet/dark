@@ -343,7 +343,7 @@ val streamRows: List<(List<String> * UInt8 * Stream * Stream)> =
 
     ([ "docs", "scm" ], 0, Stream.Says("# Source control"), Stream.Silent)
     ([ "docs", "zzznope" ], 1, Stream.Silent, Stream.Says("Unknown topic"))
-    ([ "help" ], 0, Stream.Says("Changes:"), Stream.Silent)
+    ([ "help" ], 0, Stream.Says("Run code"), Stream.Silent)
     ([ "help", "status" ], 0, Stream.Says("draft"), Stream.Silent)
     ([ "help", "zzznope" ], 1, Stream.Silent, Stream.Says("No command called"))
     ([ "version", "--local" ], 0, Stream.Says("Darklang CLI"), Stream.Silent)
@@ -374,7 +374,7 @@ val streamRows: List<(List<String> * UInt8 * Stream * Stream)> =
       Stream.Says("CHANGED"))
 
     ([ "commits", "1", "--json" ], 0, Stream.Says("\"hash\""), Stream.Silent)
-    ([ "log" ], 0, Stream.Says("commits"), Stream.Silent)
+    ([ "log" ], 0, Stream.Says("commit"), Stream.Silent)
     ([ "ops", "1" ], 0, Stream.Says("ops on main"), Stream.Silent)
     (
       [ "show", "zzznope" ],
@@ -496,7 +496,8 @@ val streamRows: List<(List<String> * UInt8 * Stream * Stream)> =
     ([ "ack" ], 1, Stream.Silent, Stream.Says("dark ack --all"))
     ([ "import" ], 2, Stream.Silent, Stream.Says("needs 2 arguments"))
     ([ "workbench" ], 1, Stream.Silent, Stream.Says("unavailable"))
-    ([], 1, Stream.Silent, Stream.Says("unavailable"))
+    // Not at a terminal, bare `dark` is the intro.
+    ([], 0, Stream.Says("Darklang: a small language"), Stream.Silent)
     ([ "uninstall" ], 1, Stream.Silent, Stream.Says("`dark uninstall -y`"))
     ([ "quit" ], 0, Stream.Silent, Stream.Says("Goodbye!"))
     (

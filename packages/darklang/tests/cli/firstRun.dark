@@ -1,0 +1,626 @@
+/// A new user's first minutes, from a fresh install, as one transcript. A change to any of it shows
+/// here as a diff: that is the point. Update the expected text when the change is meant.
+module Darklang.Cli.Tests.FirstRun
+
+val steps: List<List<String>> =
+  [ []
+    [ "eval", "1 + 2" ]
+    [ "fn", "Me.Hi.greet", "(name: String): String = \"hi \" + name" ]
+    [ "eval", "Me.Hi.greet(\"Ada\")" ]
+    [ "commit", "-y" ]
+    [ "ext", "on", "history" ]
+    [ "commit", "-y" ]
+    [ "ext", "on", "branches" ]
+    [ "ext", "explain", "branches" ]
+    [ "ext", "on", "recommended" ]
+    [ "ext" ]
+    [ "help" ] ]
+
+
+/// What a person types for <param path>: each command, `dark ` included, and enter.
+let keysTyped(path: List<List<String>>): Int64 =
+  path
+  |> Stdlib.List.map(fun args ->
+    let typed =
+      args
+      |> Stdlib.List.map(quoted)
+      |> Stdlib.String.join(" ")
+
+    Stdlib.String.length(Stdlib.String.trimEnd("dark " + typed)) + 1)
+  |> Stdlib.List.fold(0, fun(a, b) -> a + b)
+
+
+/// A commit id differs every run.
+let steady(line: String): String =
+  if Stdlib.String.startsWith(line, "  commit ") then
+    match Stdlib.String.split(line, " -- ") with
+    | [_, rest] -> "  commit <id> -- " + rest
+    | _ -> line
+  else
+    line
+
+
+/// An argument as a person would type it at a shell.
+let quoted(arg: String): String =
+  if
+    Stdlib.List.any([ " ", "(", "\"" ], fun c -> Stdlib.String.contains(arg, c))
+  then
+    "'" + arg + "'"
+  else
+    arg
+
+
+/// `ext on` asks at a terminal for what an extension asks for, and the person says yes.
+let transcript(i: Instance.T): String =
+  steps
+  |> Stdlib.List.map(fun args ->
+    let (code, out) =
+      match args with
+      | ["ext", "on", ...] ->
+        Cli.Tests.Extensions.pressedRan(i, args, [ "y\\r" ])
+      | _ -> Instance.ran(i, args)
+
+    let shown =
+      Stdlib.String.splitOnNewline(out)
+      |> Stdlib.List.map(fun l ->
+        steady(Stdlib.String.trimEnd(Stdlib.Cli.Tui.Text.stripSgr(l))))
+      |> Stdlib.String.join("\n")
+      |> Stdlib.String.trimEnd
+
+    let typed =
+      args
+      |> Stdlib.List.map(quoted)
+      |> Stdlib.String.join(" ")
+
+    let prompt = Stdlib.String.trimEnd("$ dark " + typed)
+    $"{prompt}\n{shown}\n[exit {Stdlib.display(code)}]")
+  |> Stdlib.String.join("\n")
+
+
+val expected =
+  """$ dark
+Darklang: a small language that keeps your code in one store, on this machine.
+Write a script, or save functions and run them by name. Everything else is an
+extension you turn on when you want it.
+
+Run code
+  dark run hello.dark                  a script file
+  dark eval '1 + 2'                    one expression
+Keep code
+  dark fn Me.Hi.greet '(name: String): String = "hi " + name'
+  dark eval 'Me.Hi.greet("Ada")'       call what you saved
+  dark import hi.dark Me.Hi            save a whole file
+  dark val, type, trait, impl          save one item of another kind, like fn
+  dark ls Me    dark view Me.Hi.greet    dark search "split a string"
+Learn
+  dark docs syntax    dark docs for-ai    dark help <command>
+  peek: dark docs signatures Stdlib.String    dark view Stdlib.List.map
+Grow
+  dark ext                             what you can turn on (0 of 15 on)
+This install
+  dark config    dark permissions    dark backups    dark update    dark version
+
+Off: account, agent, ai, compiler, history, http-server, recommended, tests,
+tools, tracing, workbench
+`dark ext show <name>` says what one adds.
+[exit 0]
+$ dark eval '1 + 2'
+3
+[exit 0]
+$ dark fn Me.Hi.greet '(name: String): String = "hi " + name'
+✓ Created function Me.Hi.greet
+  effects: none
+[exit 0]
+$ dark eval 'Me.Hi.greet("Ada")'
+hi Ada
+[exit 0]
+$ dark commit -y
+error: `commit` comes with history, which is off.
+  hint: dark ext on history
+[exit 1]
+$ dark ext on history
+  history on
+    adds status, commit, commits, show, discard, undo, ops, constraints, ack
+    asks for package-write
+  Allow it? [y/N]: y
+  allowed, for its own commands only
+[exit 0]
+$ dark commit -y
+  commit <id> -- 2 ops.
+  CHANGED (1)
+    + fn    Me.Hi.greet  new
+[exit 0]
+$ dark ext on branches
+  branches on
+    adds branch, branches, switch, merge, rebase, diff, log, resolve, conflicts
+    asks for package-write
+  Allow it? [y/N]: y
+  allowed, for its own commands only
+[exit 0]
+$ dark ext explain branches
+Branches: Try an idea on a line of its own, then merge it
+
+1/2  A branch is a line of work of its own: main can't see it until you merge.
+  $ dark branches
+    on main. branches:
+    no branches -- `dark switch -c <name>` starts one.
+
+2/2  `switch -c idea` starts one; `merge idea` brings it back to main.
+
+Peek at
+  1  dark docs scm    branches, merging, conflicts
+  2  dark help merge    what merge takes
+[exit 0]
+$ dark ext on recommended
+  tests on
+    adds test
+    asks for native
+  tracing on
+    adds traces, ps
+  workbench on
+    adds workbench, clear, quit
+  recommended on
+  Allow it? [y/N]: y
+  allowed, for its own commands only
+[exit 0]
+$ dark ext
+Turn on what you want (6 of 15 on)
+Each one adds commands to `dark help`. Turning one off deletes nothing.
+
+  [ ] agent            turns on history, tests, tools
+  [x] recommended      turns on history, tests, tracing, workbench
+  [ ] account          Log in to darklang.com                          not built
+  [ ]   sync           Your code and drafts on every machine, throug…  not built
+  [ ] ai               Ask a model from your code, or let an agent w…  not built
+  [ ] compiler         Build a function into a standalone executable
+  [x] history          Commit what you saved, see what changed, undo     allowed
+  [x]   branches       Try an idea on a line of its own, then merge it   allowed
+  [ ] http-server      Serve your functions on a local port
+  [x] tests            Tests saved beside your code, run by name         allowed
+  [ ]   tests-on-save  Run the tests each save touches, in the backg…  not built
+  [ ] tools            Navigate, refactor, deprecate, check types           asks
+  [x] tracing          Keep a record of every run, and read it back
+  [x] workbench        A full-screen home: browse, edit and run in one place
+  [ ]   outliner       Notes as a folding tree, in the terminal        not built
+
+Your own code may
+  [ ] read-here        Read files in this folder
+  [ ] write-here       Write files in this folder
+  [ ] web              Fetch pages over HTTPS, from any host
+  [ ] serve            Serve HTTP to this machine only
+  [ ] store-writes     Save and change items in the store
+
+`dark ext show <name>` says what one adds.
+`dark ext on <name>` turns it on; `off` turns it off.
+[exit 0]
+$ dark help
+Darklang: a small language that keeps your code in one store, on this machine.
+Write a script, or save functions and run them by name. Everything else is an
+extension you turn on when you want it.
+
+Run code
+  dark run hello.dark                  a script file
+  dark eval '1 + 2'                    one expression
+Keep code
+  dark fn Me.Hi.greet '(name: String): String = "hi " + name'
+  dark eval 'Me.Hi.greet("Ada")'       call what you saved
+  dark import hi.dark Me.Hi            save a whole file
+  dark val, type, trait, impl          save one item of another kind, like fn
+  dark ls Me    dark view Me.Hi.greet    dark search "split a string"
+Learn
+  dark docs syntax    dark docs for-ai    dark help <command>
+  peek: dark docs signatures Stdlib.String    dark view Stdlib.List.map
+Grow
+  dark ext                             what you can turn on (6 of 15 on)
+This install
+  dark config    dark permissions    dark backups    dark update    dark version
+
+From your extensions
+  branches      branch branches switch merge rebase diff log resolve conflicts
+  history       status commit commits show discard undo ops constraints ack
+                dark status    dark commit "what changed"    dark commits
+                dark undo <name>
+  tests         test
+    dark test add Me.Hi.ok 'Me.Hi.greet("A") |> Stdlib.Test.equal("hi A")'
+    dark test run Me
+  tracing       traces ps
+                dark traces    dark traces show <id>    dark ps
+  workbench     workbench clear quit
+
+Off: account, agent, ai, compiler, http-server, tools
+`dark ext show <name>` says what one adds.
+[exit 0]"""
+
+
+test theFirstMinutes =
+  Instance.withKernelOnly(fun i -> Stdlib.Test.equal(transcript(i), expected))
+
+
+/// The keys typed for the whole first-minutes path. If this grows, the first run got slower to
+/// type; change it only on purpose.
+test theFirstMinutesAreFewKeys = Stdlib.Test.equal(keysTyped(steps), 254)
+
+
+/// The same first minutes at a terminal: `dark`, then enter on each suggested next line (a sum,
+/// a function, calling it, a commit that names the extension it needs, turning that on and a yes
+/// to what it asks for, the commit again), then esc. Shell keys for `dark` are not counted here.
+val homeKeys = [ "\\r", "\\r", "\\r", "\\r", "\\r", "y\\r", "\\r", "\\033" ]
+
+
+test homeTakesTheFirstRunInFewKeys = Instance.withKernelOnly(fun i ->
+  Cli.Tests.Extensions.pressing(i, [], homeKeys)
+  let called = Instance.said(i, [ "eval", "Me.Hi.greet(\"Ada\")" ])
+  let commits = Instance.said(i, [ "commits" ])
+  Stdlib.Test.all(
+    [ Stdlib.Test.equal(Stdlib.List.length(homeKeys), 8)
+      Instance.says(called, "hi Ada", "the function was saved")
+
+      Instance.says(
+        commits,
+        "Me.Hi.greet",
+        "and committed, with history turned on on the way") ]))
+
+
+/// A typo in a name: the error names what was meant, and enter runs the line with it fixed. The
+/// keys past the first steps are the mistyped call and two enters.
+val typoKeys = [ "\\r", "\\r", "Me.Hi.gret(\"Ada\")", "\\r", "\\r", "\\033" ]
+
+
+test aTypoIsOneKeyToFix = Instance.withKernelOnly(fun i ->
+  let shown = Cli.Tests.Extensions.pressed(i, [], typoKeys)
+  Stdlib.Test.all(
+    [ Instance.says(
+        shown,
+        "Did you mean `Me.Hi.greet`?",
+        "the error names the fix")
+
+      Instance.says(shown, "hi Ada", "and enter ran it") ]))
+
+
+/// `let` binds a name for the rest of the session, as it would in a script. A name that is not
+/// there offers nothing: a trace would not explain it.
+val letKeys =
+  [ "let xs = [ 10, 20, 30 ]"
+    "\\r"
+    "xs |> Stdlib.List.length"
+    "\\r"
+    "let y = 5 in y + 1"
+    "\\r"
+    "zz + 1"
+    "\\r"
+    "\\033" ]
+
+
+test letBindsForTheSession = Instance.withKernelOnly(fun i ->
+  let shown = Cli.Tests.Extensions.pressed(i, [], letKeys)
+  Stdlib.Test.all(
+    [ Instance.says(shown, "xs = [ 10, 20, 30 ]", "the binding")
+      Instance.says(shown, "\n3\n", "in scope on the next line")
+      Instance.says(shown, "\n6\n", "a let with its body is an expression")
+      Instance.says(shown, "no variable named: zz", "a missing name")
+      Instance.doesNotSay(shown, "ext on tracing", "offers no trace") ]))
+
+
+/// A binding whose value has no form as code says it runs again, and a line that does not parse
+/// points into what was typed, not into the bindings put before it.
+val rerunKeys =
+  [ "let t = Stdlib.DateTime.now()"
+    "\\r"
+    "let xs = [ 1 ]"
+    "\\r"
+    "xs |> )"
+    "\\r"
+    "\\033" ]
+
+
+test aBindingThatRunsAgainSaysSo = Instance.withKernelOnly(fun i ->
+  let shown = Cli.Tests.Extensions.pressed(i, [], rerunKeys)
+  Stdlib.Test.all(
+    [ Instance.says(shown, "t runs again on each line that uses it", "the mark")
+      Instance.doesNotSay(shown, "xs runs again", "not on a value")
+      Instance.says(shown, "1 | xs |> )", "the line as typed")
+      Instance.doesNotSay(shown, "3 | xs", "not shifted") ]))
+
+
+/// A call written with spaces is refused with the call it meant, and enter runs that.
+val spacedCallKeys = [ "Stdlib.String.length Ada", "\\r", "\\r", "\\033" ]
+
+
+test aSpacedCallIsOneKeyToFix = Instance.withKernelOnly(fun i ->
+  let shown = Cli.Tests.Extensions.pressed(i, [], spacedCallKeys)
+  Stdlib.Test.all(
+    [ Instance.says(shown, "arguments go in parentheses", "the error")
+      Instance.says(shown, "\n3\n", "and enter ran the call it meant") ]))
+
+
+/// A constructor's fields and a lambda's parameters written with spaces are fixed the same way.
+val spacedCaseKeys =
+  [ "Ok 5 |> Stdlib.Result.map(fun x -> x + 1)"
+    "\\r"
+    "\\r"
+    "Stdlib.List.fold([ 1, 2, 3 ], 0, fun acc x -> acc * 10 + x)"
+    "\\r"
+    "\\r"
+    "\\033" ]
+
+
+test spacedCasesAndLambdasAreOneKeyToFix = Instance.withKernelOnly(fun i ->
+  let shown = Cli.Tests.Extensions.pressed(i, [], spacedCaseKeys)
+  Stdlib.Test.all(
+    [ Instance.says(shown, "a constructor's fields go in", "the case's error")
+
+      Instance.says(shown, "Ok(6)", "enter ran the case it meant")
+
+      Instance.says(
+        shown,
+        "a lambda with several parameters",
+        "the lambda's error")
+
+      Instance.says(shown, "\n123\n", "enter ran the lambda it meant") ]))
+
+
+/// A call of the standard library's fn without `Stdlib.` names it, and enter runs it.
+val bareStdlibKeys = [ "printLine(\"hi\")", "\\r", "\\r", "\\033" ]
+
+
+test aBareStdlibCallIsOneKeyToFix = Instance.withKernelOnly(fun i ->
+  let shown = Cli.Tests.Extensions.pressed(i, [], bareStdlibKeys)
+  Stdlib.Test.all(
+    [ Instance.says(
+        shown,
+        "Did you mean `Stdlib.printLine`?",
+        "the name it meant")
+
+      Instance.says(shown, "\nhi\n", "and enter ran it") ]))
+
+
+/// A field read off a List or an Option, and a String's fn called without its module, name the fn
+/// they meant, and enter runs it. Which module's fn is the one the line type-checks with.
+val stdlibFieldKeys =
+  [ "[ 10, 20, 30 ].length"
+    "\\r"
+    "\\r"
+    "Some(5).isSome"
+    "\\r"
+    "\\r"
+    "length(\"hello\")"
+    "\\r"
+    "\\r"
+    "let s = \"hello!\""
+    "\\r"
+    "s |> length"
+    "\\r"
+    "\\r"
+    "\\033" ]
+
+
+test aFieldOrModuleLessCallIsOneKeyToFix = Instance.withKernelOnly(fun i ->
+  let shown = Cli.Tests.Extensions.pressed(i, [], stdlibFieldKeys)
+  Stdlib.Test.all(
+    [ Instance.says(shown, "A List<Int64> has no fields", "said plainly")
+
+      Instance.says(shown, "Did you mean `Stdlib.List.length`?", "the List fn")
+
+      Instance.says(
+        shown,
+        "Did you mean `Stdlib.Option.isSome`?",
+        "the Option fn")
+
+      Instance.says(shown, "\ntrue\n", "enter ran that")
+
+      Instance.says(shown, "\n3\n", "enter ran it")
+
+      Instance.says(
+        shown,
+        "Did you mean `Stdlib.String.length`?",
+        "the String fn, by its argument")
+
+      Instance.says(shown, "\n5\n", "enter ran that")
+
+      Instance.says(
+        shown,
+        "s |> Stdlib.String.length",
+        "a bound String, by the checker")
+
+      Instance.says(shown, "\n6\n", "enter ran that too") ]))
+
+
+/// Another language's name for a Stdlib fn, read as a field, names the fn. Enter runs one that
+/// takes only the value, puts one that takes more on the line to finish, and runs a method call
+/// as a call with the value first. An index and `null` name what Dark writes.
+val methodNameKeys =
+  [ "Some(7).value"
+    "\\r"
+    "\\r"
+    "0)"
+    "\\r"
+    "[ 1, 2 ].push"
+    "\\r"
+    "\\r"
+    "3)"
+    "\\r"
+    "\"abc\".len"
+    "\\r"
+    "\\r"
+    "\"abc\".includes(\"b\")"
+    "\\r"
+    "\\r"
+    "let xs = [ 10, 20, 30 ]"
+    "\\r"
+    "xs[1]"
+    "\\r"
+    "\\r"
+    "null"
+    "\\r"
+    "\\033" ]
+
+
+test anotherLanguagesNameIsOneKeyToFix = Instance.withKernelOnly(fun i ->
+  let shown = Cli.Tests.Extensions.pressed(i, [], methodNameKeys)
+  Stdlib.Test.all(
+    [ Instance.says(
+        shown,
+        "An Option<Int64> has no fields",
+        "the type said short")
+
+      Instance.says(
+        shown,
+        "Did you mean `Stdlib.Option.withDefault`?",
+        "the Option fn")
+
+      Instance.says(shown, "\n7\n", "enter put it on the line to finish")
+
+      Instance.says(shown, "Did you mean `Stdlib.List.append`?", "the List fn")
+
+      Instance.says(shown, "[1, 2, 3]", "finished and ran")
+
+      Instance.says(
+        shown,
+        "Did you mean `Stdlib.String.length`?",
+        "the String fn")
+
+      Instance.says(shown, "\n3\n", "enter ran it")
+
+      Instance.says(
+        shown,
+        "Stdlib.String.contains(\"abc\", \"b\")",
+        "a method call's arguments follow the value")
+
+      Instance.says(shown, "\ntrue\n", "and enter ran that")
+
+      Instance.says(shown, "Dark has no `xs[i]`", "an index")
+
+      Instance.says(shown, "Some(20)", "enter ran getAt")
+
+      Instance.says(shown, "Did you mean `None`?", "null") ]))
+
+
+/// A fn or a type written as in a file says it needs an owner, and enter saves it under `Me`.
+/// Then enter puts a call of the fn on the line to finish.
+val declarationKeys =
+  [ "let add(a: Int64, b: Int64): Int64 = a + b"
+    "\\r"
+    "\\r"
+    "\\r"
+    "1, 2)"
+    "\\r"
+    "type Point = { x: Int64, y: Int64 }"
+    "\\r"
+    "\\r"
+    "\\033" ]
+
+
+test aDeclarationAsInAFileIsOneKeyToSave = Instance.withKernelOnly(fun i ->
+  let shown = Cli.Tests.Extensions.pressed(i, [], declarationKeys)
+  Stdlib.Test.all(
+    [ Instance.says(
+        shown,
+        "`add` needs an owner to be saved, like `Me.add`.",
+        "why")
+
+      Instance.says(shown, "Created function Me.add", "enter saved it")
+
+      Instance.says(shown, "Me.add(1, 2)", "enter put the call on the line")
+
+      Instance.says(shown, "\n3\n", "and it ran")
+
+      Instance.says(shown, "Created type Me.Point", "a type too") ]))
+
+
+/// A line that reads a file is refused in one line, enter allows that file alone, and enter runs
+/// the line again. Its folder is offered only after that.
+val readKeys =
+  [ "Stdlib.Cli.File.readText(\"/etc/hostname\")"
+    "\\r"
+    "\\r"
+    "\\r"
+    "\\033" ]
+
+
+test aDenialIsOneKeyToAllow = Instance.withKernelOnly(fun i ->
+  let shown = Cli.Tests.Extensions.pressed(i, [], readKeys)
+  let listed = Instance.said(i, [ "permissions", "list" ])
+  Stdlib.Test.all(
+    [ Instance.says(
+        shown,
+        "error: reading `/etc/hostname` is not allowed.",
+        "the denial")
+
+      Instance.doesNotSay(shown, "Agents:", "in one line")
+      Instance.says(
+        shown,
+        "> permissions allow file read '/etc/hostname'",
+        "enter allowed the file alone")
+
+      Instance.says(shown, "Ok(", "and enter read it")
+
+      Instance.says(
+        shown,
+        "permissions allow file read '/etc'",
+        "then its folder is offered")
+
+      Instance.says(listed, "/etc/hostname", "the file is allowed")
+      Instance.doesNotSay(listed, "'/etc'", "and not its folder") ]))
+
+
+/// A newcomer's first five minutes at a terminal, beat by beat: each key is their own code, a
+/// command they typed, or an enter on the dim suggestion. Saving and calling a fn, a typo and its
+/// fix, `it`, a peek at a signature, a failure and its trace, and history turned on to commit.
+val fiveMinutes: List<(String * String * String)> =
+  [ ("enter", "\\r", "3")
+    ("enter", "\\r", "Created function Me.Hi.greet")
+    ("enter", "\\r", "hi Ada")
+    ("code", "Me.Hi.gret(\"Bo\")", "")
+    ("enter", "\\r", "Did you mean `Me.Hi.greet`?")
+    ("enter", "\\r", "hi Bo")
+    ("code", "it |> Stdlib.String.length", "")
+    ("enter", "\\r", "5")
+    ("command", "view Stdlib.String.length", "")
+    ("enter", "\\r", "Stdlib.String.length")
+    (
+      "code",
+      "Stdlib.List.head([]) |> Stdlib.Option.withDefault(10) |> fun n -> 100 / (n - 10)",
+      "")
+
+    ("enter", "\\r", "Cannot divide by 0")
+    ("enter", "\\r", "tracing on")
+    ("enter", "\\r", "Cannot divide by 0")
+    ("enter", "\\r", "traces show ")
+    ("enter", "\\r", "`commit` comes with history, which is off.")
+    ("enter", "\\r", "history on")
+    ("yes", "y\\r", "allowed, for its own commands only")
+    ("enter", "\\r", "Me.Hi.greet")
+    ("enter", "\\033", "") ]
+
+
+/// Keys of each kind in <param beats>: a typed line counts its characters and its enter.
+let keysOf(beats: List<(String * String * String)>, kind: String): Int64 =
+  beats
+  |> Stdlib.List.filter(fun((k, _, _)) -> k == kind)
+  |> Stdlib.List.map(fun((_, key, _)) ->
+    if kind == "enter" then 1 else Stdlib.String.length(key))
+  |> Stdlib.List.fold(0, fun(a, b) -> a + b)
+
+
+test theFirstFiveMinutes = Instance.withKernelOnly(fun i ->
+  let shown =
+    Cli.Tests.Extensions.pressed(
+      i,
+      [],
+      Stdlib.List.map(fiveMinutes, fun((_, k, _)) -> k))
+
+  let seen =
+    fiveMinutes
+    |> Stdlib.List.filter(fun((_, _, said)) -> said != "")
+    |> Stdlib.List.map(fun((_, key, said)) ->
+      Instance.says(shown, said, $"after {key}"))
+
+  Stdlib.Test.all(
+    Stdlib.List.append(
+      seen,
+      Stdlib.Test.equal(
+        (
+          keysOf(fiveMinutes, "code"),
+          keysOf(fiveMinutes, "command"),
+          keysOf(fiveMinutes, "enter")),
+        (122, 25, 15)))))

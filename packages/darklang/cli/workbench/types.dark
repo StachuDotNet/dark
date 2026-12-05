@@ -506,22 +506,37 @@ let visibleViews(state: State): List<Int64> =
   viewSpecs |> Stdlib.List.map(fun spec -> Stdlib.Tuple2.first(spec))
 
 
-/// Run `f` with anything it writes to stdout captured, and hand back both its value and that output. The
-/// single place `Builtin.stdoutCapture*` is used, so the many "run a command, show its output inside the
+/// Start capturing what is printed; false when a capture is already open, which is left as it was.
+let captureStart(): Bool =
+  Builtin.stdoutCaptureStart()
+
+
+/// Stop capturing, and what was printed since <fn captureStart>.
+let captureStop(): String =
+  Builtin.stdoutCaptureStop()
+
+
+/// Run `f` with anything it writes to stdout captured, and hand back both its value and that output.
+/// The many "run a command, show its output inside the
 /// frame" sites go through one wrapper instead of each touching the builtins directly.
 ///
 /// Capturing is not optional in here. The workbench owns the whole screen, so a stray `printLine` from
 /// inside a command scrolls the alternate screen, and every frame after it lands that many rows off - which
 /// looks like two overlapping copies of the UI. Eval can print a call stack when a function fails.
 let captureOutputAnd(f: Unit -> 'a): ('a * String) =
-  // `stdoutCaptureStart` returns false when a capture is ALREADY open, and deliberately changes nothing in
-  // that case - so we don't own the buffer and must not stop it. Calling stop regardless would hand the
-  // outer capture's collected output to the inner caller and clear the flag, so everything the outer one
-  // was collecting would print straight onto the alternate screen: exactly the corruption capturing exists
-  // to prevent. Nothing nests today, but this is a one-line guard against a hard-to-see failure.
-  let owned = Builtin.stdoutCaptureStart()
-  let value = f()
-  if owned then (value, Builtin.stdoutCaptureStop()) else (value, "")
+  if captureStart() then
+    let value = f()
+    (value, captureStop())
+  else
+    // a capture is already open (the ext tree runs `ext explain`, which runs each step's command):
+    // set aside what it has so far, take this one's own output, then put the outer one back as it was
+    let before = captureStop()
+    let _ = captureStart()
+    let value = f()
+    let output = captureStop()
+    let _ = captureStart()
+    Stdlib.print(before)
+    (value, output)
 
 
 /// `captureOutputAnd` when only the output matters (running a classic command for its printed result).

@@ -248,6 +248,9 @@ with sqlite3.connect(root / 'data.db') as db:
   db.execute('CREATE TABLE IF NOT EXISTS evidence (message TEXT)')
 if os.environ.get('FIXTURE_PASS') == 'true':
   print('''clean:
+comes with history, which is off
+  branches on
+Run code
 draft: 1 item
 Created function FirstDay.Hello.greet
 Created function FirstDay.Hello.only

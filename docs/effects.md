@@ -166,6 +166,11 @@ function that once called it. A helper's own approval cannot give an unapproved
 caller more access. Bundled helpers and a script's own functions use the run's
 access, and bundled code has no exemption from Native checks.
 
+An extension's commands (`dark ext`) run as its handlers function. Saying yes to
+what an extension asks for approves that function by name, for Dark's own
+extensions too, and `dark ext off` removes the approval. For Dark's own
+extensions the approval holds by name, so it outlasts an update of the CLI.
+
 Callbacks, streams and background work keep the restrictions they had when they
 were created, and are also limited by the code that later calls or reads them. A
 trait implementation the caller picks, by a type argument or the value it passes,

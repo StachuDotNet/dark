@@ -256,7 +256,7 @@ let passAlong(f: 'a -> Stdlib.Option.Option<'b>, x: 'a): Int64 =
 
 test innerHelpersStricterTypeIsChecked =
   passAlong((fun _ -> Some("wrong")), 1)
-  => raises "Darklang.Language.Tests.Lambdas.passAlong's 1st parameter `f` returned Darklang.Stdlib.Option.Option<String> (Some(\"wrong\")), but should return Darklang.Stdlib.Option.Option<Int64>"
+  => raises "Darklang.Language.Tests.Lambdas.passAlong's 1st parameter `f` returned Option<String> (Some(\"wrong\")), but should return Option<Int64>"
 
 
 // A parameter whose type is an alias of a function type is a callback too.
@@ -318,19 +318,19 @@ test callbackPassedOnToMapIsChecked =
 test foldAccumulatorKeepsItsType =
   Stdlib.List.fold([ 1, 2 ], Dict {}, fun(acc, x) ->
     if x == 1 then Stdlib.Dict.set(acc, "a", 1) else Dict { "b": "text" })
-  => raises "Darklang.Stdlib.List.fold's 3rd parameter `fn` returned Dict<String, String> ({ \"b\": \"text\" }), but should return Dict<String, Int64>"
+  => raises "Stdlib.List.fold's 3rd parameter `fn` returned Dict<String, String> ({ \"b\": \"text\" }), but should return Dict<String, Int64>"
 
 
 // A fold's accumulator bound to a tuple or an enum with a type argument is still checked
 // part by part on every step.
 test foldTupleAccumulatorKeepsItsShape =
   Stdlib.List.fold([ 1, 2 ], (0, ""), fun(acc, x) -> (x, x))
-  => raises "Darklang.Stdlib.List.fold's 3rd parameter `fn` returned (Int64 * Int64) ((1, 1)), but should return (Int64 * String)"
+  => raises "Stdlib.List.fold's 3rd parameter `fn` returned (Int64 * Int64) ((1, 1)), but should return (Int64 * String)"
 
 
 test foldEnumAccumulatorKeepsItsTypeArg =
   Stdlib.List.fold([ 1, 2 ], Some(0), fun(acc, x) -> Some("a"))
-  => raises "Darklang.Stdlib.List.fold's 3rd parameter `fn` returned Darklang.Stdlib.Option.Option<String> (Some(\"a\")), but should return Darklang.Stdlib.Option.Option<Int64>"
+  => raises "Stdlib.List.fold's 3rd parameter `fn` returned Option<String> (Some(\"a\")), but should return Option<Int64>"
 
 
 // A lambda keeps the type arguments of the fn that made it, even when it is

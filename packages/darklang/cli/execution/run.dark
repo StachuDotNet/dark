@@ -1,6 +1,12 @@
 module Darklang.Cli.Run
 
 /// Command options. Temporary grants are never stored in a trace.
+/// Whether a run also says what it cost: `--stats`.
+type Stats =
+  | WithStats
+  | WithoutStats
+
+
 type Options =
   { allowHarmful: Bool
     sandbox: Bool
@@ -121,7 +127,7 @@ let execute(state: AppState, args: List<String>): AppState =
         { allowHarmful = false
           sandbox = false
           grants = LanguageTools.Permissions.Policy { allow = [], deny = [] } },
-      false)
+      Stats.WithoutStats)
 
 
 /// Parse the options before the script path. <param stats> is `--stats`: kept out of
@@ -132,7 +138,7 @@ let executeOptions(
   flags: List<String>,
   script: List<String>,
   options: Options,
-  stats: Bool)
+  stats: Stats)
   : AppState =
   match flags with
   | ["--allow-harmful", ...rest] ->
@@ -155,14 +161,16 @@ let executeOptions(
           { allow = Stdlib.List.concat(options.grants.allow, grants.allow), deny = [] }
 
       executeOptions(state, rest, script, { options with grants = merged }, stats)
-  | ["--stats", ...rest] -> executeOptions(state, rest, script, options, true)
+  | ["--stats", ...rest] -> executeOptions(state, rest, script, options, Stats.WithStats)
   // Taken by `Output.modeOf` already.
   | [flag, ...rest] when Stdlib.List.contains(Output.flags, flag) ->
     executeOptions(state, rest, script, options, stats)
   | [] | ["--"] ->
     match script with
-    | ["-", ...scriptArgs] -> executeStdinScript(state, scriptArgs, options, stats)
-    | [scriptPath, ...scriptArgs] -> executeScript(state, scriptPath, scriptArgs, options, stats)
+    | ["-", ...scriptArgs] ->
+      executeStdinScript(state, scriptArgs, options, stats == Stats.WithStats)
+    | [scriptPath, ...scriptArgs] ->
+      executeScript(state, scriptPath, scriptArgs, options, stats == Stats.WithStats)
     | [] ->
       Stdlib.printLine(help(state))
       failed(state)
@@ -219,7 +227,12 @@ let executeScript(
     executePackageFn(state, scriptPath, args, options, stats)
   | Error(e) ->
     match Stdlib.Cli.Posix.Error.kind(e) with
-    | NotFound | NotADirectory -> printErr($"Script not found: {scriptPath}")
+    | NotFound | NotADirectory ->
+      printErr($"Script not found: {scriptPath}")
+      if Stdlib.String.endsWith(scriptPath, ".dark") then
+        printHint("a script is a file of Dark code, run top to bottom. To make one:")
+        Stderr.line(
+          $"    echo 'Stdlib.printLine(\"hello\")' > {Tracing.shellWords([ scriptPath ])}")
     | PermissionDenied -> printErr($"Permission denied: {scriptPath}")
     | _ -> printErr($"Could not read script {scriptPath}: {Stdlib.display(e)}")
 
@@ -301,6 +314,23 @@ let entry(branchId: Uuid, name: String): Result<Entry, EntryError> =
         Error(EntryError.OtherParameters(shown))
 
 
+/// A call of <param name> with the words typed after it: one that reads as a number as it is, any
+/// other as a String. `name(…)` with none.
+let callText(name: String, args: List<String>): String =
+  let shown =
+    match args with
+    | [] -> "…"
+    | args ->
+      args
+      |> Stdlib.List.map(fun a ->
+        match Stdlib.Int64.parse(a) with
+        | Ok(_) -> a
+        | Error(_) -> Stdlib.Json.checkedSerialize<String>(a) |> Stdlib.Result.withDefault(a))
+      |> Stdlib.String.join(", ")
+
+  $"{name}({shown})"
+
+
 /// Run the package function <param name> the way a script runs: under the same policy, with
 /// <param args> as its argument, and its Int64 result as the exit code. A function that takes
 /// nothing is called with `()`; one with other parameters is refused with its signature.
@@ -317,7 +347,7 @@ let executePackageFn(
     { state with exitCode = 1 }
   | Error(OtherParameters(shown)) ->
     printErr($"{name} takes ({shown}); `run` passes the words as a List<String>.")
-    printHint($"call it with: dark eval '{name}(…)'")
+    printHint($"call it with: dark eval '{callText(name, args)}'")
     { state with exitCode = 1 }
   | Ok(found) ->
     let branchId = state.currentBranchId
@@ -445,9 +475,9 @@ let printScriptError(
   | Cancelled -> ()
   | Denied(_) ->
     Stdlib.printErrorLine(
-      ExecutionError.formatForTerminal(state.accountID, state.currentBranchId, "run", e))
+      ExecutionError.formatForTerminal(state.accountID, state.currentBranchId, "run", "", e))
   | _ ->
-    let pretty = ExecutionError.formatForTerminal(state.accountID, state.currentBranchId, "run", e)
+    let pretty = ExecutionError.formatForTerminal(state.accountID, state.currentBranchId, "run", "", e)
     Stdlib.printErrorLine(pretty)
     Stdlib.List.iter(ExecutionError.whereLines(state.currentBranchId, e, entry), fun line ->
       Stdlib.printErrorLine(line))
@@ -516,15 +546,15 @@ let runScriptMeasured(
 
   let newState = handleResult(state, result, entry)
   match result with
-  | Error(Cancelled) | Ok(_) -> ()
-  | Error(_) ->
+  | Ok(_) -> ()
+  | Error(err) ->
     let rerun =
       if scriptPath == "-" then
         None
       else
         Some("run " + Tracing.shellWords(Stdlib.List.prepend(args, scriptPath)))
 
-    Tracing.printFailedTrace(traceId, rerun)
+    Tracing.printFailedTrace(err, traceId, rerun)
 
   noteMisplacedAllow(newState, scriptPath, args)
   match measurement with
@@ -599,7 +629,8 @@ let help(_state: AppState): String =
     ""
     "Everything after the name or path is passed unchanged, including flags and --."
     "A program you will run again goes in a module with tests: `docs for-ai`."
-    "A script file is for a quick one-off; `test run script.dark` runs its tests: `docs scripts`."
+    "A script file is for a quick one-off; `test run script.dark` runs its tests:"
+    "`docs scripts`."
     ""
     "At a terminal: Allow this run / Remember for this code version / Cancel."
     "Access Dark can see before starting is reviewed in one prompt; other access"
@@ -610,7 +641,8 @@ let help(_state: AppState): String =
     "Flags (before the path):"
     "  --allow <rules>    - Allow resources for this run only (; separates rules)."
     "  --sandbox          - Add a deny-all run policy (not OS containment)."
-    "                       By default a script runs under your instance policy (see `permissions`)."
+    "                       By default a script runs under your instance policy"
+    "                       (see `permissions`)."
     "  --allow-harmful    - Opt out of Harmful-deprecation halting."
     "  --stats            - Also say how long the run took, parsing included, on stderr." ]
   |> Stdlib.String.join("\n")

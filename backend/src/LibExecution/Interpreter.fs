@@ -7038,7 +7038,7 @@ let private runRareOpcode
           |> RTE.Record
           |> raiseRTE
         | dv ->
-          RTE.Records.FieldAccessNotRecord(Dval.toValueType dv)
+          RTE.Records.FieldAccessNotRecord(Dval.toValueType dv, fieldName)
           |> RTE.Record
           |> raiseRTE
     }

@@ -1,0 +1,21 @@
+/// Account: one extension, built the way a user would build theirs.
+module Darklang.Cli.Extensions.Account
+
+val extension: Extension =
+  Extension
+    { name = "account"
+      title = "Account"
+      blurb = "Log in to darklang.com"
+      under = ""
+      needs = []
+      commands = []
+      adds = []
+      asks = [ "http GET https://darklang.com/*" ]
+      settings = []
+      installs = ""
+      guide = []
+      pane = ""
+      handlers = ""
+      tour = []
+      peeks = []
+      fake = "login is not in this build yet; turning it on only records that you want it" }

@@ -29,7 +29,7 @@ module Browser =
   let private pending = Text.StringBuilder()
 
   /// While set, output goes here instead of the terminal: the command panel runs a one-shot
-  /// command beside the workbench and shows its output in its own pane.
+  /// command beside the terminal and shows its output in its own pane.
   let mutable private capture : Text.StringBuilder option = None
 
   /// Queue text for the page's terminal (or the capture, while one is open).
@@ -469,7 +469,7 @@ module Cli =
           BrowserBuiltins.builtins () ]
         [])
 
-  /// `?env=NAME=value` on the page, for switches like `DARK_CLASSIC=1`.
+  /// `?env=NAME=value` on the page.
   let SetEnv (name : string, value : string) : unit =
     Environment.SetEnvironmentVariable(name, value)
 
@@ -711,8 +711,8 @@ module Cli =
       notify
 
   /// Run the CLI entry point with these arguments, the way `dark <args>` would, and
-  /// return its exit code. With no arguments this opens the workbench and does not return
-  /// until the person quits.
+  /// return its exit code. With no arguments this opens the REPL and does not return until the
+  /// person leaves it.
   let RunCli (args : string[]) : Task<int> =
     task {
       // Everything in a tab's store is bundled, which is why this is `true` rather than the
@@ -752,7 +752,7 @@ module Cli =
         return 1
     }
 
-  /// Run one command beside whatever is already running (the workbench, waiting on a key),
+  /// Run one command beside whatever is already running (the REPL, waiting on a key),
   /// with its output captured rather than painted over the terminal. Same store, its own VM.
   /// Returns the output followed by a line with the exit code.
   let RunCommand (args : string[]) : Task<string> =

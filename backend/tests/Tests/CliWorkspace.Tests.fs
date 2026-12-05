@@ -151,7 +151,7 @@ let firstRunAtOnceSetsUpOneStore =
             System.IO.FileAccess.ReadWrite,
             System.IO.FileShare.None
           )
-        let procs = [ for _ in 1..4 -> CliInstance.startUndrained i [ "branches" ] ]
+        let procs = [ for _ in 1..4 -> CliInstance.startUndrained i [ "ls" ] ]
         try
           let stdouts =
             procs |> List.map (fun p -> p.StandardOutput.ReadToEndAsync())

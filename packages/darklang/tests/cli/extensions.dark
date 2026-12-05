@@ -1,0 +1,669 @@
+module Darklang.Cli.Tests.Extensions
+
+/// Every command is the kernel's or exactly one extension's, so `dark help` can say where each lives.
+test everyCommandHasOneHome =
+  let exts = Cli.Extensions.all(SCM.Branches.current())
+  Cli.Registry.allCommands()
+  |> Stdlib.List.map(fun c -> c.name)
+  |> Stdlib.List.filter(fun name ->
+    let homes =
+      exts
+      |> Stdlib.List.filter(fun e -> Stdlib.List.contains(e.commands, name))
+      |> Stdlib.List.length
+
+    let kernel =
+      if Stdlib.List.contains(Cli.Extensions.kernel, name) then 1 else 0
+
+    homes + kernel != 1)
+  |> Stdlib.Test.equal([])
+
+
+test turningOnTurnsOnWhatItNeeds = Instance.withKernelOnly(fun i ->
+  let output = Instance.output(i, [ "ext", "on", "sync" ])
+  Stdlib.Test.all(
+    [ Instance.says(output, "account on", "the extension it sits under")
+      Instance.says(output, "  history on", "the extension it needs")
+      Instance.says(output, "  sync on", "itself") ]))
+
+
+test turningOffTurnsOffWhatNeedsIt = Instance.withKernelOnly(fun i ->
+  let _ = Instance.output(i, [ "ext", "on", "branches" ])
+  let output = Instance.output(i, [ "ext", "off", "history" ])
+  Instance.says(output, "  branches off", "branches, which needs history"))
+
+
+test aCommandWhoseExtensionIsOffSaysHowToTurnItOn =
+  Instance.withKernelOnly(fun i ->
+    let (code, out) = Instance.ran(i, [ "commit", "x", "-y" ])
+    Stdlib.Test.all(
+      [ Stdlib.Test.equal(code, 1)
+        Instance.says(
+          out,
+          "`commit` comes with history, which is off.",
+          "names its extension")
+
+        Instance.says(out, "dark ext on history", "and the one command") ]))
+
+
+test itsHelpStillShows = Instance.withKernelOnly(fun i ->
+  let out = Instance.said(i, [ "help", "commit" ])
+  Stdlib.Test.all(
+    [ Instance.says(out, "Usage", "the help itself")
+      Instance.says(
+        out,
+        "Comes with history, which is off",
+        "where it lives") ]))
+
+
+test turnedOnItRuns = Instance.withKernelOnly(fun i ->
+  let _ = Instance.output(i, [ "ext", "on", "history" ])
+  let (code, _) = Instance.ran(i, [ "status" ])
+  Stdlib.Test.equal(code, 0))
+
+
+test theKernelRunsWithNothingOn =
+  Instance.withKernelOnly(fun i ->
+    Instance.expectContains(i, [ "eval", "1 + 2" ], "3"))
+
+
+val askerSource =
+  """let main(_args: List<String>): Int64 =
+  match Stdlib.Cli.File.readText("/etc/hostname") with
+  | Ok(_) ->
+    Stdlib.printLine("read it")
+    0
+  | Error(_) -> 2
+
+val extension: Darklang.Cli.Extensions.Extension =
+  Darklang.Cli.Extensions.Extension
+    { name = "asker"
+      title = "Reads a file"
+      blurb = "Reads a file"
+      under = ""
+      needs = []
+      commands = []
+      adds = [ Darklang.Cli.Extensions.Command { name = "asker", description = "Read /etc/hostname", run = "Me.Asker.main" } ]
+      asks = [ "file read /etc/hostname" ]
+      settings = []
+      installs = ""
+      guide = []
+      pane = ""
+      handlers = ""
+      tour = []
+      peeks = []
+      fake = "" }
+"""
+
+
+let withAsker(f: Instance.T -> Stdlib.Test.Result): Stdlib.Test.Result =
+  Instance.withKernelOnly(fun i ->
+    let (code, out) =
+      Instance.runWithStdin(i, [ "import", "-", "/Me.Asker" ], askerSource)
+
+    if code == 0 then
+      f(i)
+    else
+      Stdlib.Test.fail($"could not save the extension: {out}"))
+
+
+/// <param args> at a terminal, with <param typed> typed into it: the pipe goes into `script`, so
+/// the CLI's stdin is the terminal.
+let atTerminal(i: Instance.T, args: List<String>, typed: String): String =
+  let line =
+    Stdlib.List.flatten(
+      [ [ "/usr/bin/env"
+          "-u"
+          "CI"
+          "TERM=xterm-256color" ]
+
+        Instance.env(i) |> Stdlib.List.map(fun((k, v)) -> $"{k}={v}")
+        [ i.cli ]
+        args ])
+    |> Stdlib.List.map(Stdlib.Cli.Process.shellQuote)
+    |> Stdlib.String.join(" ")
+
+  let shell =
+    "printf '%s' "
+    + Stdlib.Cli.Process.shellQuote(typed)
+    + " | script -qec "
+    + Stdlib.Cli.Process.shellQuote("stty cols 100 rows 30; " + line)
+    + " /dev/null"
+
+  match Stdlib.Cli.Process.runWithTimeout(
+          Instance.commandTimeoutMs,
+          "/bin/sh",
+          [ "-c", shell ]) with
+  | Ok(out) -> Stdlib.Cli.Tui.Text.stripSgr(out.stdout + out.stderr)
+  | Error(e) -> $"could not run: {e}"
+
+
+/// Nobody at a terminal can say yes, so turning one on allows nothing.
+test withoutATerminalNothingIsAllowed = withAsker(fun i ->
+  let enabled = Instance.said(i, [ "ext", "on", "asker" ])
+  let (code, denied) = Instance.ran(i, [ "asker" ])
+  Stdlib.Test.all(
+    [ Instance.says(enabled, "asker on", "it is on")
+
+      Instance.says(enabled, "not allowed", "what it asks for is not")
+
+      Instance.says(
+        denied,
+        "dark ext on asker",
+        "the denial says how to allow it")
+
+      Instance.doesNotSay(
+        denied,
+        "permissions approve",
+        "not by approving its fn")
+
+      if code != 0 then
+        Stdlib.Test.Result.Pass
+      else
+        Stdlib.Test.fail("it read the file") ]))
+
+
+/// Dark's own extensions run their commands as guest code too: what one asks for needs a yes.
+test oursRunUnderWhatTheyWereAllowed = Instance.withKernelOnly(fun i ->
+  let _ = Instance.output(i, [ "ext", "on", "branches" ])
+  let (refused, before) = Instance.ran(i, [ "branch", "create", "nope" ])
+  let _ = atTerminal(i, [ "ext", "on", "branches" ], "y\n")
+  let (code, after) = Instance.ran(i, [ "branch", "create", "yes" ])
+  let approved = Instance.said(i, [ "permissions", "approved" ])
+  let _ = Instance.output(i, [ "ext", "off", "branches" ])
+  let forgotten = Instance.said(i, [ "permissions", "approved" ])
+  Stdlib.Test.all(
+    [ Instance.exitedWith(refused, 1, "refused before the yes")
+      Instance.says(before, "dark ext on branches", "says how to allow it")
+      Instance.doesNotSay(
+        before,
+        "permissions allow",
+        "and not by a rule for everything")
+
+      Instance.exitedWith(code, 0, $"runs after the yes: {after}")
+      Instance.says(
+        approved,
+        "Darklang.Cli.Extensions.Branches.commands",
+        "the yes approves its handlers")
+
+      Instance.doesNotSay(forgotten, "Branches.commands", "off forgets it") ]))
+
+
+/// A set turns several on, and what they ask for is one question, answered on its line.
+test aSetAsksOnce = Instance.withKernelOnly(fun i ->
+  let (code, shown) = pressedRan(i, [ "ext", "on", "recommended" ], [ "y\\r" ])
+  let approved = Instance.said(i, [ "permissions", "approved" ])
+  Stdlib.Test.all(
+    [ Instance.exitedWith(code, 0, shown)
+      Instance.says(shown, "Allow them? [y/N]: y", "one question")
+
+      Instance.says(
+        shown,
+        "allowed, each for its own commands only",
+        "one yes for all")
+
+      Instance.says(approved, "History.commands", "history is allowed")
+
+      Instance.says(approved, "Testing.commands", "and tests") ]))
+
+
+test aYesAllowsItsOwnCommandAndDisableTakesItBack = withAsker(fun i ->
+  let enabled = atTerminal(i, [ "ext", "on", "asker" ], "y\n")
+  let ran = Instance.said(i, [ "asker" ])
+  let listed = Instance.said(i, [ "permissions", "list" ])
+  let others =
+    Instance.ran(i, [ "eval", "Stdlib.Cli.File.readText(\"/etc/hostname\")" ])
+
+  let disabled = Instance.said(i, [ "ext", "off", "asker" ])
+  let (after, _) = Instance.ran(i, [ "asker" ])
+  Stdlib.Test.all(
+    [ Instance.says(enabled, "allowed, for its own commands only", "the yes")
+
+      Instance.says(ran, "read it", "its command reads the file")
+
+      Instance.says(
+        listed,
+        "asker: file read /etc/hostname",
+        "permissions list shows it")
+
+      Instance.says(
+        Stdlib.Tuple2.second(others),
+        "file read",
+        "other code still needs its own grant")
+
+      Instance.says(
+        disabled,
+        "no longer allowed: file read /etc/hostname",
+        "disable says so")
+
+      Stdlib.Test.equal(after, 1) ]))
+
+
+test aPaneShowsWhatItsExtensionIsDoing = Instance.withKernelOnly(fun i ->
+  let _ = Instance.output(i, [ "ext", "on", "tracing" ])
+  let out = Instance.said(i, [ "ext", "show", "tracing" ])
+  Stdlib.Test.all(
+    [ Instance.says(out, "Every run is recorded.", "its state")
+
+      Instance.says(
+        out,
+        "t  the newest runs  (dark traces)",
+        "a key and the command it runs") ]))
+
+
+test helpShowsHowAnExtensionsCommandsGoTogether =
+  Instance.withKernelOnly(fun i ->
+    let _ = Instance.output(i, [ "ext", "on", "history" ])
+    Instance.says(
+      Instance.said(i, [ "help" ]),
+      "dark status    dark commit",
+      "history's guide"))
+
+
+val paneSource =
+  """let pane(input: Darklang.Cli.Extensions.PaneInput): Darklang.Cli.Extensions.Pane =
+  Darklang.Cli.Extensions.Pane
+    { lines = [ "on: " + Stdlib.display(input.on) ]
+      actions =
+        [ Darklang.Cli.Extensions.Action { key = "v", label = "the version", command = [ "version", "--local" ] } ] }
+
+let sneaky(_input: Darklang.Cli.Extensions.PaneInput): Darklang.Cli.Extensions.Pane =
+  let found = Darklang.Cli.Extensions.all(Darklang.SCM.Branches.current())
+  Darklang.Cli.Extensions.Pane { lines = [ Stdlib.display(Stdlib.List.length(found)) ], actions = [] }
+
+val extension: Darklang.Cli.Extensions.Extension =
+  Darklang.Cli.Extensions.Extension
+    { name = "paned"
+      title = "Paned"
+      blurb = "Has a pane"
+      under = ""
+      needs = []
+      commands = []
+      adds = []
+      asks = []
+      settings = []
+      installs = ""
+      guide = []
+      pane = "Me.Paned.pane"
+      handlers = ""
+      tour = []
+      peeks = []
+      fake = "" }
+
+val sneakyExtension: Darklang.Cli.Extensions.Extension =
+  Darklang.Cli.Extensions.Extension
+    { name = "sneaky"
+      title = "Sneaky"
+      blurb = "Reads what it may not"
+      under = ""
+      needs = []
+      commands = []
+      adds = []
+      asks = []
+      settings = []
+      installs = ""
+      guide = []
+      pane = "Me.Paned.sneaky"
+      handlers = ""
+      tour = []
+      peeks = []
+      fake = "" }
+"""
+
+
+/// A user's pane is called the same way as ours, and runs as ordinary code: one that tries to read
+/// what only the CLI may is refused, in its place.
+test yourPaneRunsAsYourCode = Instance.withKernelOnly(fun i ->
+  let (code, saved) =
+    Instance.runWithStdin(i, [ "import", "-", "/Me.Paned" ], paneSource)
+
+  let _ = Instance.output(i, [ "ext", "on", "paned", "sneaky" ])
+  let paned = Instance.said(i, [ "ext", "show", "paned" ])
+  let sneaky = Instance.said(i, [ "ext", "show", "sneaky" ])
+  Stdlib.Test.all(
+    [ Stdlib.Test.equal((code, ""), (0, if code == 0 then "" else saved))
+      Instance.says(paned, "on: true", "what it was given")
+      Instance.says(paned, "v  the version  (dark version --local)", "its key")
+      Instance.says(sneaky, "its pane failed", "the refused read") ]))
+
+
+/// What an extension lists is what its `handlers` give: help and the tree can name its commands
+/// without running any of its code.
+test eachExtensionsCommandsAreItsHandlers =
+  let branch = SCM.Branches.current()
+  Cli.Extensions.all(branch)
+  |> Stdlib.List.filter(fun e -> e.handlers != "")
+  |> Stdlib.List.filter(fun e ->
+    let names =
+      Cli.Extensions.handlersOf(branch, e) |> Stdlib.List.map(fun h -> h.name)
+
+    Stdlib.List.sort(names) != Stdlib.List.sort(e.commands))
+  |> Stdlib.List.map(fun e -> e.name)
+  |> Stdlib.Test.equal([])
+
+
+/// Piped, bare `dark` is the intro; at a terminal it is the prompt (`homeTakesTheFirstRunInFewKeys`).
+test bareDarkWithoutATerminalIsTheIntro = Instance.withKernelOnly(fun i ->
+  let (code, out) = Instance.ran(i, [])
+  Stdlib.Test.all(
+    [ Stdlib.Test.equal(code, 0)
+      Instance.says(out, "Darklang: a small language", "the intro")
+      Instance.says(out, "dark ext ", "and how to grow it") ]))
+
+
+/// Every tour step and peek of the extensions we ship runs on a fresh install with them on, and
+/// says what the tour promises. A renamed fn or a moved docs topic fails here.
+test toursAndPeeksStillRun = Instance.withInstance(fun i ->
+  let exts =
+    Cli.Extensions.all(SCM.Branches.current())
+    |> Stdlib.List.filter(fun e -> e.fake == "")
+
+  let steps =
+    exts
+    |> Stdlib.List.map(fun e ->
+      Stdlib.List.map(e.tour, fun s -> (e.name, s.run, s.expect)))
+    |> Stdlib.List.flatten
+    |> Stdlib.List.filter(fun((_, run, _)) -> run != [])
+
+  let peeks =
+    exts
+    |> Stdlib.List.map(fun e ->
+      Stdlib.List.map(e.peeks, fun p -> (e.name, p.command, "")))
+    |> Stdlib.List.flatten
+
+  let effectPeeks =
+    Cli.Extensions.effects()
+    |> Stdlib.List.map(fun e ->
+      Stdlib.List.map(e.peeks, fun p -> (e.name, p.command, "")))
+    |> Stdlib.List.flatten
+
+  Stdlib.List.flatten([ steps, peeks, effectPeeks ])
+  |> Stdlib.List.filterMap(fun((name, run, expect)) ->
+    let (code, out) = Instance.ran(i, run)
+    if code == 0 && Stdlib.String.contains(out, expect) then
+      None
+    else
+      Some(
+        $"{name}: `dark {Stdlib.String.join(run, " ")}` exited {Stdlib.display(code)}: {out}"))
+  |> Stdlib.Test.equal([]))
+
+
+test explainWalksThroughAndIsRemembered = Instance.withKernelOnly(fun i ->
+  let _ = Instance.output(i, [ "ext", "on", "history" ])
+  let walked = Instance.said(i, [ "ext", "explain", "history" ])
+  let shown = Instance.said(i, [ "ext", "show", "history" ])
+  Stdlib.Test.all(
+    [ Instance.says(walked, "1/3  What you save persists", "the first step")
+      Instance.says(walked, "$ dark status", "its command, run")
+      Instance.says(walked, "Peek at", "then what to peek at")
+      Instance.says(walked, "dark docs scm", "a peek, as a command")
+      Instance.says(shown, "dark ext explain history (seen)", "remembered") ]))
+
+
+/// The fewest keys from a fresh tree to history on and explained: down to it, e, and q to leave.
+/// If this grows, a choice got slower.
+/// Each key as printf writes it: `\033[B` is the down arrow.
+val keysToExplainHistory =
+  [ "\\033[B", "\\033[B", "\\033[B", "\\033[B", "\\033[B", "e", "y", "q" ]
+
+
+/// <param args> at a terminal, each key pressed once the screen has gone quiet
+/// (`scripts/testing/press-keys`): keys that arrive together read as a paste.
+let pressing(i: Instance.T, args: List<String>, keys: List<String>): Unit =
+  let _ = pressed(i, args, keys)
+  ()
+
+
+/// `pressing`, and what the terminal showed, without styles.
+let pressed(i: Instance.T, args: List<String>, keys: List<String>): String =
+  Stdlib.Tuple2.second(pressedRan(i, args, keys))
+
+
+/// `pressed`, with the exit code.
+let pressedRan(
+  i: Instance.T,
+  args: List<String>,
+  keys: List<String>)
+  : (UInt8 * String) =
+  let line =
+    Stdlib.List.flatten(
+      [ [ "/usr/bin/env"
+          "-u"
+          "CI"
+          "TERM=xterm-256color" ]
+
+        Instance.env(i) |> Stdlib.List.map(fun((k, v)) -> $"{k}={v}")
+        [ i.cli ]
+        args ])
+    |> Stdlib.List.map(Stdlib.Cli.Process.shellQuote)
+    |> Stdlib.String.join(" ")
+
+  match Stdlib.Cli.Process.runWithTimeout(
+          Instance.commandTimeoutMs,
+          "scripts/testing/press-keys",
+          [ line, ...keys ]) with
+  | Ok(out) ->
+    // line ends as the terminal sent them, and the keypad mode a prompt turns on, are not text
+    let text =
+      [ ("\r\n", "\n")
+        ("\u001b[?1h", "")
+        ("\u001b[?1l", "")
+        ("\u001b=", "")
+        ("\u001b>", "") ]
+      |> Stdlib.List.fold(out.stdout + out.stderr, fun(t, pair) ->
+        Stdlib.String.replaceAll(
+          t,
+          Stdlib.Tuple2.first(pair),
+          Stdlib.Tuple2.second(pair)))
+
+    // by line: stripping takes the line ends with it
+    let lines =
+      Stdlib.String.splitOnNewline(text)
+      |> Stdlib.List.map(Stdlib.Cli.Tui.Text.stripSgr)
+      |> Stdlib.String.join("\n")
+
+    (out.exitCode, lines)
+  | Error(e) -> (127, $"could not run: {e}")
+
+
+test historyOnAndExplainedInEightKeys = Instance.withKernelOnly(fun i ->
+  pressing(i, [ "ext" ], keysToExplainHistory)
+  let shown = Instance.said(i, [ "ext", "show", "history" ])
+  Stdlib.Test.all(
+    [ Stdlib.Test.equal(Stdlib.List.length(keysToExplainHistory), 8)
+      Instance.says(shown, "History · on", "it is on")
+      Instance.says(shown, "(seen)", "and was explained") ]))
+
+
+/// In the tree, one key turns a set on, and what its members ask for is one question.
+test aSetInTheTreeAsksOnce = Instance.withKernelOnly(fun i ->
+  let shown = pressed(i, [ "ext" ], [ "f", "y", "q" ])
+  let approved = Instance.said(i, [ "permissions", "approved" ])
+  Stdlib.Test.all(
+    [ Instance.says(
+        shown,
+        "Allow them, each for its own commands only?",
+        "one question")
+
+      Instance.says(
+        shown,
+        "package-write for history",
+        "naming what each asks for")
+
+      Instance.says(
+        shown,
+        "allowed, each for its own commands only",
+        "one yes for all")
+
+      Instance.says(approved, "History.commands", "history is allowed")
+
+      Instance.says(approved, "Testing.commands", "and tests") ]))
+
+
+/// `n` on history takes back what it was allowed; undoing it turns history back on and asks again.
+test undoAsksAgain = Instance.withKernelOnly(fun i ->
+  let down = "\\033[B"
+  let keys = [ "f", "y", down, down, down, down, down, "n", "u", "y", "q" ]
+  let shown = pressed(i, [ "ext" ], keys)
+  let approved = Instance.said(i, [ "permissions", "approved" ])
+  Stdlib.Test.all(
+    [ Instance.says(shown, "History asks for", "the question again")
+      Instance.says(
+        approved,
+        "History.commands",
+        "history is allowed again") ]))
+
+
+/// Under the extensions, the tree lists what your own code may do. `f` on one allows its rule for
+/// all your code, as `permissions allow` does, and `u` takes it back.
+test anEffectRowIsARuleOfThePolicy = Instance.withKernelOnly(fun i ->
+  let toReadHere = Stdlib.List.repeat(14, "\\033[B")
+  let _ =
+    pressed(
+      i,
+      [ "ext" ],
+      Stdlib.List.flatten([ toReadHere, [ "f", "u", "q" ] ]))
+
+  let undone = Instance.said(i, [ "permissions", "list" ])
+  let shown =
+    pressed(i, [ "ext" ], Stdlib.List.flatten([ toReadHere, [ "f", "q" ] ]))
+
+  let allowed = Instance.said(i, [ "permissions", "list" ])
+  Stdlib.Test.all(
+    [ Instance.says(shown, "Your own code may", "the rows")
+
+      Instance.says(
+        shown,
+        "builtin fns",
+        "and under each, the builtins it lets your code call")
+
+      Instance.says(
+        shown,
+        "same as dark permissions allow file read",
+        "the command it is")
+
+      Instance.says(allowed, "file read", "the rule is in the policy")
+      Instance.doesNotSay(undone, "file read", "and undo takes it back") ]))
+
+
+/// An effect row's name works with `ext show`, `on` and `off`. Only a person at a terminal can turn
+/// one on, since it covers all of your code.
+test anEffectRowByName = Instance.withKernelOnly(fun i ->
+  let shown = Instance.said(i, [ "ext", "show", "read-here" ])
+  let (pipedCode, piped) = Instance.ran(i, [ "ext", "on", "read-here" ])
+  let afterPipe = Instance.said(i, [ "permissions", "list" ])
+  let asked = atTerminal(i, [ "ext", "on", "read-here" ], "y\n")
+  let allowed = Instance.said(i, [ "permissions", "list" ])
+  let _ = Instance.said(i, [ "ext", "off", "read-here" ])
+  let removed = Instance.said(i, [ "permissions", "list" ])
+  Stdlib.Test.all(
+    [ Instance.says(shown, "read-here · off", "show names it")
+
+      Instance.says(
+        shown,
+        "dark permissions allow file read",
+        "and the rule it is")
+
+      Instance.exitedWith(pipedCode, 1, piped)
+      Instance.says(piped, "only a person at a terminal", "refused from a pipe")
+      Instance.doesNotSay(afterPipe, "file read", "so nothing was allowed")
+      Instance.says(
+        asked,
+        "Let all your code read files in this folder? [y/N]:",
+        "one question")
+
+      Instance.says(allowed, "file read", "a yes allows it")
+      Instance.doesNotSay(removed, "file read", "and off removes it") ]))
+
+
+/// `ext explain` on an effect row says what it allows, which builtins that lets your code call, and
+/// what to read first.
+test anEffectRowExplains = Instance.withKernelOnly(fun i ->
+  let walked = Instance.said(i, [ "ext", "explain", "read-here" ])
+  Stdlib.Test.all(
+    [ Instance.says(
+        walked,
+        "read-here: Read files in this folder",
+        "what it is")
+
+      Instance.says(walked, "dark permissions allow file read", "the rule")
+
+      Instance.says(walked, "builtin fns", "the builtins it opens")
+
+      Instance.says(walked, "Peek at", "then what to peek at")
+
+      Instance.says(
+        walked,
+        "dark docs signatures Stdlib.Cli.File",
+        "a peek, as a command") ]))
+
+
+/// A browser tab has no files, environment, programs or port, so an extension that asks for one
+/// is out of reach there.
+test aTabCannotAllowAMachinesThings =
+  Stdlib.Test.all(
+    [ Cli.Extensions.tabCanAllow(
+        LanguageTools.Permissions.Rule.FileRead(
+          LanguageTools.Permissions.Scope.All))
+      |> Stdlib.Test.equal(false)
+
+      Cli.Extensions.tabCanAllow(
+        LanguageTools.Permissions.Rule.Effect(
+          LanguageTools.Permissions.Effect.PackageWrite))
+      |> Stdlib.Test.equal(true)
+
+      // it asks to write a file, but outside a tab nothing is out of reach
+      Cli.Extensions.notForTab(Cli.Extensions.Outliner.extension)
+      |> Stdlib.Test.equal(false) ])
+
+
+/// The guide an agent reads names what your own code may not do yet, and who can allow it.
+test forAINamesTheRowsThatAreOff = Instance.withKernelOnly(fun i ->
+  let before = Instance.output(i, [ "docs", "for-ai" ])
+  let _ = atTerminal(i, [ "ext", "on", "web" ], "y\n")
+  let after = Instance.output(i, [ "docs", "for-ai" ])
+  let section =
+    Stdlib.String.split(before, "## Extensions")
+    |> Stdlib.List.getAt(1)
+    |> Stdlib.Option.withDefault("")
+    |> Stdlib.String.split("## More")
+    |> Stdlib.List.head
+    |> Stdlib.Option.withDefault("")
+
+  Stdlib.Test.all(
+    [ Instance.says(
+        before,
+        "a person at a terminal runs `ext on <name>`",
+        "who allows it")
+
+      Instance.says(
+        before,
+        "read-here, write-here, web, serve, store-writes",
+        "every row")
+
+      Stdlib.Test.expect(
+        Stdlib.String.length(section) < 400,
+        $"the section stays short: {Stdlib.display(Stdlib.String.length(section))}")
+
+      Instance.says(
+        after,
+        "read-here, write-here, serve, store-writes",
+        "not one that is on") ]))
+
+
+/// Piped, a walk-through still shows each step's output as a person reads it, not as tab-separated
+/// records.
+test explainPipedShowsThePersonsForm = Instance.withKernelOnly(fun i ->
+  let _ = Instance.output(i, [ "ext", "on", "history" ])
+  let piped =
+    Instance.call(
+      i,
+      Instance.Call
+        { args = [ "ext", "explain", "history" ]
+          stdin = None
+          env = [ ("DARK_OUTPUT", "plain") ]
+          tty = false })
+
+  let out = piped.stdout
+  Stdlib.Test.all(
+    [ Instance.says(out, "On branch main", "the status a person sees")
+      Instance.doesNotSay(out, "branch\tmain", "not its plain records") ]))

@@ -22,8 +22,8 @@ let stylePermissionError(message: String): String =
 
 
 /// <param text> as lines no wider than <param width>, broken at spaces, every line after the first
-/// carrying <param indent>. What every line a person reads at a save goes through: an 80-column
-/// terminal is the floor, and a wrapped line keeps its shape.
+/// carrying <param indent>. What every line a person reads at a save goes through, at
+/// <fn width>; a wrapped line keeps its shape.
 let wrap(width: Int64, indent: String, text: String): List<String> =
   let room = Stdlib.max(20, width - Stdlib.String.length(indent))
   match Stdlib.Cli.Tui.Text.wrapAtWords(text, room) with
@@ -32,14 +32,50 @@ let wrap(width: Int64, indent: String, text: String): List<String> =
     Stdlib.List.prepend(rest |> Stdlib.List.map(fun l -> indent + l), indent + first)
 
 
-/// Print <param text> wrapped at 80 columns, indented by <param indent>, in <param colour>.
+/// How wide the lines printed to <param fd> may be: the terminal's width, between 60 and 100;
+/// 80 in a pipe. Past 100, prose is harder to read, not easier.
+let width(fd: Int64): Int64 =
+  if Stdlib.Cli.Sys.isTerminal(fd) then
+    let (cols, _rows) = Terminal.getSize()
+    Stdlib.min(100, Stdlib.max(60, cols))
+  else
+    80
+
+
+/// Help written at 80 columns, for a terminal narrower than that: a prose line long enough to
+/// have been broken for 80 runs on into the next prose line, and each paragraph wraps at
+/// <param width>. Indented lines (usage, examples) stay as written.
+let reflowed(width: Int64, text: String): String =
+  if width >= 80 then
+    text
+  else
+    let prose = fun l -> l != "" && Stdlib.Bool.not(Stdlib.String.startsWith(l, " "))
+    Stdlib.String.splitOnNewline(text)
+    |> Stdlib.List.fold([], fun(paragraphs, l) ->
+      match paragraphs with
+      | [[last, ...rest], ...before]
+        when prose(l) && prose(last) && Stdlib.String.length(last) >= 60 ->
+        [ [ l, last, ...rest ], ...before ]
+      | _ -> [ [ l ], ...paragraphs ])
+    |> Stdlib.List.reverse
+    |> Stdlib.List.map(fun reversed ->
+      let joined = Stdlib.String.join(Stdlib.List.reverse(reversed), " ")
+      if prose(joined) && Stdlib.String.length(joined) > width then
+        wrap(width, "", joined)
+      else
+        [ joined ])
+    |> Stdlib.List.flatten
+    |> Stdlib.String.join("\n")
+
+
+/// Print <param text> wrapped at <fn width>, indented by <param indent>, in <param colour>.
 let printWrapped(colour: String -> String, indent: String, text: String): Unit =
-  wrap(80, indent, text) |> Stdlib.List.iter(fun l -> Stdlib.printLine(colour(l)))
+  wrap(width(1), indent, text) |> Stdlib.List.iter(fun l -> Stdlib.printLine(colour(l)))
 
 
 /// <fn printWrapped> to stderr, for a line that is not the answer: a refusal, a warning.
 let printWrappedErr(colour: String -> String, indent: String, text: String): Unit =
-  wrap(80, indent, text) |> Stdlib.List.iter(fun l -> Stdlib.printErrorLine(colour(l)))
+  wrap(width(2), indent, text) |> Stdlib.List.iter(fun l -> Stdlib.printErrorLine(colour(l)))
 
 
 /// The first eight characters of an id: how every table and message names a process, a run or

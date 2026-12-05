@@ -526,6 +526,26 @@ let rootOf (applicable : RT.Applicable) : List<RT.Hash> =
   | RT.AppNamedFn { name = RT.FQFnName.Package hash } -> [ hash ]
   | _ -> []
 
+/// The approval a bundled fn the host applies by name was given under that name. Bundled code
+/// otherwise runs under the instance policy; this is how `ext on` allows one of Dark's own
+/// extensions what it asks for, and only for the commands it brings.
+///
+/// By name alone, not by version: the fn ships with the CLI, and an update that changes it also
+/// changes the kernel, which runs with every access and is never reviewed. Asking again after each
+/// update would add no safety. The hash must still be bundled code, so a branch's edit of the
+/// same name is not covered.
+let bundledRootApproval
+  (state : RT.ExecutionState)
+  (applicable : RT.Applicable)
+  : Option<string * P.Policy> =
+  match applicable with
+  | RT.AppNamedFn { name = RT.FQFnName.Package fnHash; approvalName = Some name } when
+    state.isBundledPackageFn fnHash && name.StartsWith("Darklang.")
+    ->
+    Map.tryFind (scopedKey state.accountID name) (get ()).approvals
+    |> Option.map (fun approval -> name, approval.policy)
+  | _ -> None
+
 /// The state a package function runs under when it is the approval root of its own run (a
 /// handler a server calls, a view a host runs, a function the editor re-runs for live values):
 /// explicit instance denies and `invokerAccess` remain binding. With no root (a

@@ -48,6 +48,23 @@ let formatFn(
   $"({paramsJoined}): {ret}"
 
 
+/// <param name> and its signature on one line, or with the return type on a line of its own when
+/// one line would pass 80 columns.
+let fnLine(
+  ctx: PrettyPrinter.ProgramTypes.Context,
+  name: String,
+  fn: LanguageTools.ProgramTypes.PackageFn.PackageFn)
+  : String =
+  let line = name + formatFn(ctx, fn)
+  if Stdlib.String.length(line) <= 80 then
+    line
+  else
+    let ret = PrettyPrinter.ProgramTypes.typeReference(ctx, fn.returnType)
+    match Stdlib.String.stripSuffix(line, ": " + ret) with
+    | Some(head) -> head + "\n  : " + ret
+    | None -> line
+
+
 let formatType(
   ctx: PrettyPrinter.ProgramTypes.Context,
   name: String,
@@ -155,7 +172,7 @@ let renderModule(
   let fnLines =
     fns
     |> Stdlib.List.sortBy(fun i -> i.location.name)
-    |> Stdlib.List.map(fun i -> $"{i.location.name}{formatFn(ctx, i.entity)}")
+    |> Stdlib.List.map(fun i -> fnLine(ctx, i.location.name, i.entity))
 
   let body = Stdlib.List.concat(typeLines, fnLines) |> Stdlib.String.join("\n")
   let listing =
@@ -532,7 +549,8 @@ let execute(state: AppState, args: List<String>): AppState =
 
 
 let help(_state: AppState): String =
-  [ "Usage: docs signatures [filter...] [--types] [--module <path>] [--all] [--include-deprecated] [--include-internal] [--include-tests]"
+  [ "Usage: docs signatures [filter...] [--types] [--module <path>] [--all]"
+    "         [--include-deprecated] [--include-internal] [--include-tests]"
     ""
     "Token-tight dump of stdlib functions with full type signatures."
     "Designed for AI agents needing an API map for a specific module or task."

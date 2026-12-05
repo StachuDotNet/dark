@@ -12,26 +12,13 @@ type Outcome =
   | Refused(message: String)
 
 
-/// Whether <param rule> allows at least some of <param effect>. An executable is limited to
-/// whole effects for now, so a scoped rule counts for its whole effect.
-let ruleCovers(rule: LanguageTools.Permissions.Rule, effect: Effect): Bool =
-  match rule with
-  | All -> true
-  | Effect(e) -> e == effect
-  | Http(_) -> effect == LanguageTools.Permissions.Effect.Http
-  | HttpServer(_, _) -> effect == LanguageTools.Permissions.Effect.HttpServer
-  | FileRead(_) -> effect == LanguageTools.Permissions.Effect.FileRead
-  | FileWrite(_) -> effect == LanguageTools.Permissions.Effect.FileWrite
-  | EnvRead(_) -> effect == LanguageTools.Permissions.Effect.EnvRead
-  | EnvWrite(_) -> effect == LanguageTools.Permissions.Effect.EnvWrite
-  | Process(_) -> effect == LanguageTools.Permissions.Effect.Process
-
-
 /// The effects in <param effects> that <param policy> allows none of.
 let uncovered(policy: Policy, effects: List<Effect>): List<Effect> =
   effects
   |> Stdlib.List.filter(fun effect ->
-    Stdlib.Bool.not(Stdlib.List.any(policy.allow, fun rule -> ruleCovers(rule, effect))))
+    Stdlib.Bool.not(
+      Stdlib.List.any(policy.allow, fun rule ->
+        LanguageTools.Permissions.ruleCovers(rule, effect))))
 
 
 /// The rules saved for <param name> at version <param hash>, by `dark run` or `dark compile`.

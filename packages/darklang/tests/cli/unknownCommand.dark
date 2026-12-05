@@ -49,18 +49,21 @@ test findCommandSuggestsOnAMiss =
 
 
 test unknownFlagSuggestsOne =
-  refusal("status", Cli.Registry.acceptsStatus(), [ "--jsno" ])
+  refusal("status", Cli.Extensions.History.acceptsStatus(), [ "--jsno" ])
   |> Stdlib.Test.equal(
     "`dark status` does not take `--jsno`. Did you mean `--json`?")
 
 
 test unknownSubcommandSuggestsOne =
   Stdlib.Test.all(
-    [ refusal("traces", Cli.Registry.acceptsTraces(), [ "lsit" ])
+    [ refusal("traces", Cli.Extensions.Tracing.acceptsTraces(), [ "lsit" ])
       |> Stdlib.Test.equal(
         "`dark traces` does not take `lsit`. Did you mean `list`?")
 
-      refusal("branch", Cli.Registry.acceptsBranch(), [ "craete", "foo" ])
+      refusal(
+        "branch",
+        Cli.Extensions.Branches.acceptsBranch(),
+        [ "craete", "foo" ])
       |> Stdlib.Test.equal(
         "`dark branch` does not take `foo`. Did you mean `create`?") ])
 
@@ -94,3 +97,33 @@ test unknownCommandSuggestsAndHelpIsRefused = Instance.withInstance(fun i ->
           "Unknown command: frobnicate",
           "and says why") ])
   | _ -> Stdlib.Test.fail("a command could not run"))
+
+
+/// A saved function's name typed as a command says how to call it, with the words typed after it.
+test aFunctionsNameSaysHowToCallIt = Instance.withInstance(fun i ->
+  let _ =
+    Instance.output(
+      i,
+      [ "fn", "Me.Hi.greet", "(name: String): String = \"hi \" + name" ])
+
+  let _ =
+    Instance.output(
+      i,
+      [ "fn", "Me.Hi.main", "(args: List<String>): Int64 = 0" ])
+
+  let (code, greet) = Instance.ran(i, [ "Me.Hi.greet", "Ada" ])
+  let (_, main) = Instance.ran(i, [ "Me.Hi.main", "a", "1" ])
+  let (_, run) = Instance.ran(i, [ "run", "Me.Hi.greet", "Ada", "2" ])
+  Stdlib.Test.all(
+    [ Instance.exitedWith(code, 2, greet)
+      Instance.says(
+        greet,
+        "dark eval 'Me.Hi.greet(\"Ada\")'",
+        "a call with its words")
+
+      Instance.says(main, "dark run Me.Hi.main a 1", "a fn of the words runs")
+
+      Instance.says(
+        run,
+        "dark eval 'Me.Hi.greet(\"Ada\", 2)'",
+        "and from run") ]))

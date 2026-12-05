@@ -313,7 +313,13 @@ module FieldAccess =
     test accessOnInt64Raises =
       let x = 6
       x.fieldName
-      => raises "Cannot read a field of an Int64; only records and tuples have fields"
+      => raises "An Int64 has no fields; only records and tuples do"
+
+
+    test accessOnOptionNamesItShort =
+      let x = Some(6)
+      x.value
+      => raises "An Option<Int64> has no fields; only records and tuples do"
 
 
 // A type argument the first field leaves partial is filled in by a later one.
