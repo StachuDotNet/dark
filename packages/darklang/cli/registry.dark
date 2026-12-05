@@ -694,9 +694,7 @@ module Registry =
       ("Branches", [ "branch", "branches", "switch", "merge", "rebase", "diff", "log", "resolve" ])
       ("Installation", [ "install", "update", "uninstall", "version", "install-status" ])
       ("Security", [ "effects", "permissions" ])
-      (
-        "Utilities",
-        [ "clear", "help", "docs", "quit", "workbench", "backups", "config", "ext" ]) ]
+      ("Utilities", [ "clear", "help", "docs", "quit", "workbench", "backups", "config", "ext" ]) ]
 
 
   let formatCommandGroup(

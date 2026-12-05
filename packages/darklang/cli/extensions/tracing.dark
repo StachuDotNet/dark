@@ -71,7 +71,8 @@ let acceptsTraces(): Accepts.Accepts =
       Accepts.nothing()))
 
 
-let acceptsProfile(): Accepts.Accepts = Accepts.text(0)
+let acceptsProfile(): Accepts.Accepts =
+  Accepts.text(0)
 
 
 let acceptsPs(): Accepts.Accepts =

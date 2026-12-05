@@ -111,11 +111,7 @@ let withAsker(f: Instance.T -> Stdlib.Test.Result): Stdlib.Test.Result =
 let atTerminal(i: Instance.T, args: List<String>, typed: String): String =
   let line =
     Stdlib.List.flatten(
-      [ [ "/usr/bin/env"
-          "-u"
-          "CI"
-          "TERM=xterm-256color" ]
-
+      [ [ "/usr/bin/env", "-u", "CI", "TERM=xterm-256color" ]
         Instance.env(i) |> Stdlib.List.map(fun((k, v)) -> $"{k}={v}")
         [ i.cli ]
         args ])
@@ -145,9 +141,15 @@ test newSavesAStarterYouTurnOn = Instance.withKernelOnly(fun i ->
   Stdlib.Test.all(
     [ Stdlib.Test.equal(code, 0)
       Instance.says(out, "Me.MyTool", "where it was saved")
+
       Instance.says(out, "dark ext on my-tool", "how to turn it on")
+
       Instance.says(off, "dark ext on my-tool", "off until it is turned on")
-      Instance.says(Instance.said(i, [ "my-tool", "Ada" ]), "hello, Ada", "its command runs") ]))
+
+      Instance.says(
+        Instance.said(i, [ "my-tool", "Ada" ]),
+        "hello, Ada",
+        "its command runs") ]))
 
 
 test newRefusesATakenOrOddName = Instance.withKernelOnly(fun i ->
@@ -447,11 +449,7 @@ let pressedRan(
   : (UInt8 * String) =
   let line =
     Stdlib.List.flatten(
-      [ [ "/usr/bin/env"
-          "-u"
-          "CI"
-          "TERM=xterm-256color" ]
-
+      [ [ "/usr/bin/env", "-u", "CI", "TERM=xterm-256color" ]
         Instance.env(i) |> Stdlib.List.map(fun((k, v)) -> $"{k}={v}")
         [ i.cli ]
         args ])

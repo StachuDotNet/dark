@@ -1814,6 +1814,7 @@ let executeArgs(state: AppState, args: List<String>): AppState =
     printErr($"""`dark ext {Stdlib.String.join(args, " ")}` isn't a form of this command.""")
     Stderr.usage(
       "ext [list | show <name> | on <name>... | off <name>... | explain <name> | new <name>]")
+
     failed(state)
 
 
@@ -1888,7 +1889,8 @@ let grantLines(): List<String> =
 let complete(state: AppState, args: List<String>): List<Completion.CompletionItem> =
   match args with
   | [] | [_] ->
-    [ "list", "show", "on", "off", "explain", "new" ] |> Stdlib.List.map(fun s -> Completion.simple(s))
+    [ "list", "show", "on", "off", "explain", "new" ]
+    |> Stdlib.List.map(fun s -> Completion.simple(s))
   | [sub, ...] ->
     let exts = all(state.currentBranchId) |> Stdlib.List.map(fun e -> e.name)
     let rows = if sub == "explain" then [] else effects() |> Stdlib.List.map(fun e -> e.name)

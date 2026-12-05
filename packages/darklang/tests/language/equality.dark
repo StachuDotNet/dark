@@ -687,12 +687,12 @@ test unitEqualsFloatRaises =
 
 test optionEqualsUnitRaises =
   None != ()
-  => raises "Cannot perform equality check on Darklang.Stdlib.Option.Option<_> and Unit"
+  => raises "Cannot perform equality check on Option<_> and Unit"
 
 
 test optionsOfDifferentTypesRaise =
   Some(1) == Some("a")
-  => raises "Cannot perform equality check on Darklang.Stdlib.Option.Option<Int64> and Darklang.Stdlib.Option.Option<String>"
+  => raises "Cannot perform equality check on Option<Int64> and Option<String>"
 
 
 test listsOfDifferentTypesRaise =
