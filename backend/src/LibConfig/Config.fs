@@ -31,7 +31,7 @@ let private publishedStore : bool =
   | entry -> entry.GetManifestResourceNames() |> Array.contains "data.db.br"
 
 // runDir is for runtime data (DB, logs, etc.) - separate from source code paths
-let runDir = $"{StoreLocation.defaultDirectory ()}/"
+let runDir = $"{StoreLocation.directory ()}/"
 
 let logDir = $"{runDir}logs/"
 

@@ -1326,6 +1326,7 @@ module Registry =
         "  --no-color            no colour (same as NO_COLOR=1)"
         "  --plain               one record per line, as when piped"
         "  --pretty              for a person, even when piped"
+        "  --store <dir>         use the store in <dir>, not ~/.darklang"
         "  --trace, --no-trace   record a trace of this run, or don't"
         "  -h, --help            help for dark or any command"
         "  -v, --version         print the version" ]

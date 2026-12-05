@@ -668,8 +668,31 @@ let nonUtf8AnswerIsANo =
     })
 
 
+/// `--store <dir>` puts the store in <dir>, whatever HOME says.
+let storeFlagPicksTheStore =
+  CliInstance.instanceTest "--store picks the store, not HOME" (fun i ->
+    task {
+      let home = System.IO.Path.GetDirectoryName i.dir
+      let store = System.IO.Path.Combine(home, "elsewhere")
+      System.IO.Directory.Move(i.dir, store)
+      let! (setCode, _, setErr) =
+        CliInstance.runRaw i [ "--store"; store; "val"; "Tests.StoreFlag.x"; "7" ]
+      let! (code, out, err) =
+        CliInstance.runRaw i [ "--store"; store; "eval"; "Tests.StoreFlag.x" ]
+      let homeStoreMade =
+        System.IO.File.Exists(System.IO.Path.Combine(i.dir, "data.db"))
+      // back where the instance's own checks look for it
+      System.IO.Directory.Move(store, i.dir)
+      Expect.equal setCode 0 $"the val lands: {setErr}"
+      Expect.equal code 0 $"and reads back: {err}"
+      Expect.stringContains out "7" "from the same store"
+      Expect.isFalse homeStoreMade "and HOME's store was never made"
+    })
+
+
 let tests : List<Test> =
   [ unwrapErrorsAreReadable
+    storeFlagPicksTheStore
     nonUtf8AnswerIsANo
     missingApprovalVersionDoesNotBlockCurrentCode
     damagedPolicyIsARefusal

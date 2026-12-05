@@ -482,6 +482,13 @@ let private runCli (args : string[]) : int =
       else
         None, args
 
+    // `--store <dir>`: the store lives in <dir>, not `~/.darklang`; `LibConfig.Config` reads it off
+    // the command line. Taken out of the args like the other boot flags.
+    let args =
+      match LibConfig.StoreLocation.fromArgs (Array.toList args) with
+      | Some _ -> Array.removeManyAt (Array.findIndex ((=) "--store") args) 2 args
+      | None -> args
+
     // `dark profile <command…>`: the command, with the interpreter's counters and per-call timing
     // on, then a report (`Profile.fs`). `dark profile --help` is the `profile` command's help.
     // After any leading flags: `dark --pretty profile ...`.

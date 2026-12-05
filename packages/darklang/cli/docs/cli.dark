@@ -30,8 +30,10 @@ use; it was a fifth name for `item`.
   --no-color        no colour (same as NO_COLOR=1)
   --plain           one record per line, fields split by tabs
   --pretty          headers, glyphs and colour, for a person
+  --store <dir>     use the store in <dir> instead of ~/.darklang
 
-These go anywhere: `dark --json status` is `dark status --json`.
+These go anywhere: `dark --json status` is `dark status --json`. `--store` is
+for a server or a second instance: `dark --store /srv/site/.darklang serve ...`.
 
 Output is pretty at a terminal and plain anywhere else: a pipe, a file, a script,
 an agent.

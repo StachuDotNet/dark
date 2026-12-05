@@ -438,7 +438,7 @@ let extract () : Extracted =
   if not hasResource then
     { timings = [ hasResourceTiming ]; locallyAuthored = [] }
   else
-    let darklangDir = LibConfig.StoreLocation.defaultDirectory ()
+    let darklangDir = LibConfig.StoreLocation.directory ()
     let dbPath = Path.Combine(darklangDir, "data.db")
 
     // Asked ONCE, and it decides everything below.
