@@ -55,7 +55,8 @@ module Registry =
         ("show", Accepts.between(1, 1, []))
         ("on", Accepts.between(1, 99, []))
         ("off", Accepts.between(1, 99, []))
-        ("explain", Accepts.between(1, 1, [])) ],
+        ("explain", Accepts.between(1, 1, []))
+        ("new", Accepts.between(1, 1, [])) ],
       Accepts.nothing())
 
 

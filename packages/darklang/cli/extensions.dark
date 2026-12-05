@@ -1790,6 +1790,7 @@ let executeArgs(state: AppState, args: List<String>): AppState =
           printErr(e)
           printHint("`dark ext` lists them.")
           failed(st))
+  | ["new", name] -> newExtension(state, exts, name)
   | ["off", ...names] ->
     names
     |> Stdlib.List.fold(state, fun(st, name) ->
@@ -1811,12 +1812,14 @@ let executeArgs(state: AppState, args: List<String>): AppState =
           failed(st))
   | _ ->
     printErr($"""`dark ext {Stdlib.String.join(args, " ")}` isn't a form of this command.""")
-    Stderr.usage("ext [list | show <name> | on <name>... | off <name>... | explain <name>]")
+    Stderr.usage(
+      "ext [list | show <name> | on <name>... | off <name>... | explain <name> | new <name>]")
     failed(state)
 
 
 let help(_state: AppState): String =
-  [ "Usage: ext [list | show <name> | on <name>... | off <name>... | explain <name>]"
+  [ "Usage: ext [list | show <name> | on <name>... | off <name>... | explain <name>"
+    "           | new <name>]"
     "Everything past running and keeping code is an extension: turn on what you want."
     "At a terminal, bare `ext` opens the tree; space turns the row on or off."
     ""
@@ -1825,12 +1828,13 @@ let help(_state: AppState): String =
     "  on <name>...       turn it on with what it needs, and allow what it asks for"
     "  off <name>...      turn it off, and what needs it; nothing it made is deleted"
     "  explain <name>     walk through it: each step's command, then what to peek at"
+    "  new <name>         save a starter extension of your own under Me, to change"
     ""
     "What an extension asks for is allowed for its own commands only, and only by a"
     "person at a terminal. `dark permissions list` shows what each was allowed."
     ""
     "An extension is a value of type Darklang.Cli.Extensions.Extension anywhere in"
-    "the store. Save one under Me and it shows up here." ]
+    "the store. Save one under Me, or start from `ext new`, and it shows up here." ]
   |> Stdlib.String.join("\n")
 
 
@@ -1884,7 +1888,7 @@ let grantLines(): List<String> =
 let complete(state: AppState, args: List<String>): List<Completion.CompletionItem> =
   match args with
   | [] | [_] ->
-    [ "list", "show", "on", "off", "explain" ] |> Stdlib.List.map(fun s -> Completion.simple(s))
+    [ "list", "show", "on", "off", "explain", "new" ] |> Stdlib.List.map(fun s -> Completion.simple(s))
   | [sub, ...] ->
     let exts = all(state.currentBranchId) |> Stdlib.List.map(fun e -> e.name)
     let rows = if sub == "explain" then [] else effects() |> Stdlib.List.map(fun e -> e.name)
@@ -1897,6 +1901,92 @@ let summaryLine(branchId: Uuid): String =
   let on = onNames(exts)
   let names = if Stdlib.List.isEmpty(on) then "" else ": " + Stdlib.String.join(on, ", ")
   $"extensions: {Stdlib.display(Stdlib.List.length(on))} of {Stdlib.display(Stdlib.List.length(exts))} on{names}"
+
+
+// --- `ext new` ---
+
+/// A name `ext on` can take: lowercase letters, digits and dashes, starting with a letter.
+let isNewName(name: String): Bool =
+  match Stdlib.String.toList(name) with
+  | [first, ...rest] ->
+    Stdlib.Char.isLowercase(first)
+    && Stdlib.List.all(rest, fun c ->
+      Stdlib.Char.isLowercase(c) || Stdlib.Char.isDigit(c) || Stdlib.String.fromChar(c) == "-")
+  | [] -> false
+
+
+/// Where `ext new <param name>` saves it: `my-tool` goes in `Me.MyTool`.
+let starterModule(name: String): String =
+  let parts =
+    Stdlib.String.split(name, "-")
+    |> Stdlib.List.filter(fun p -> p != "")
+    |> Stdlib.List.map(Stdlib.String.capitalize)
+
+  "Me." + Stdlib.String.join(parts, "")
+
+
+/// An extension with one command of its own name, which asks for nothing: a start to change.
+val starterTemplate =
+  """/// What `dark NAME <words>` runs. Change it, and the command changes.
+let main(args: List<String>): Int64 =
+  Stdlib.printLine("hello, " + Stdlib.String.join(args, " "))
+  0
+
+val extension: Darklang.Cli.Extensions.Extension =
+  Darklang.Cli.Extensions.Extension
+    { name = "NAME"
+      title = "NAME"
+      blurb = "My own extension"
+      under = ""
+      needs = []
+      commands = []
+      adds = [ Darklang.Cli.Extensions.Command { name = "NAME", description = "Say hello", run = "HOME.main" } ]
+      asks = []
+      settings = []
+      installs = ""
+      guide = [ "dark NAME <words>" ]
+      pane = ""
+      handlers = ""
+      tour = []
+      peeks = []
+      fake = "" }
+"""
+
+
+let starterSource(name: String, home: String): String =
+  starterTemplate
+  |> Stdlib.String.replaceAll("HOME", home)
+  |> Stdlib.String.replaceAll("NAME", name)
+
+
+/// `ext new <param name>`: save a starter extension under `Me`, off until you turn it on.
+let newExtension(state: AppState, exts: List<Extension>, name: String): AppState =
+  let home = starterModule(name)
+  if Stdlib.Bool.not(isNewName(name)) then
+    printErr($"`{name}` can't name an extension.")
+    printHint("Use lowercase letters, digits and dashes, like `my-tool`.")
+    failed(state)
+  else if Stdlib.Option.isSome(find(exts, name)) || Stdlib.List.contains(kernel, name) then
+    printErr($"There is already a `{name}`.")
+    failed(state)
+  else
+    let saved =
+      Packages.ModuleCommand.save(
+        state,
+        home,
+        starterSource(name, home),
+        Packages.ModuleCommand.SaveMode.Import(""))
+
+    if saved.exitCode != 0 then
+      saved
+    else
+      Stdlib.printLines(
+        [ $"  turn it on   dark ext on {name}"
+          $"  run it       dark {name} Ada"
+          $"  read it      dark view {home}"
+          $"  change it    dark fn {home}.main '(args: List<String>): Int64 = ...'" ])
+
+      saved
 
 
 // --- `dark help` ---
@@ -1989,6 +2079,7 @@ let helpText(state: AppState): String =
       "  peek: dark docs signatures Stdlib.String    dark view Stdlib.List.map"
       "Grow"
       $"  dark ext                             what you can turn on ({onCount} of {total} on)"
+      "  dark ext new my-tool                 a command of your own"
       ...thisInstall() ]
 
   let added =

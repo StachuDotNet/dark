@@ -138,6 +138,27 @@ let atTerminal(i: Instance.T, args: List<String>, typed: String): String =
 
 
 /// Nobody at a terminal can say yes, so turning one on allows nothing.
+test newSavesAStarterYouTurnOn = Instance.withKernelOnly(fun i ->
+  let (code, out) = Instance.ran(i, [ "ext", "new", "my-tool" ])
+  let off = Instance.said(i, [ "my-tool", "Ada" ])
+  let _ = Instance.said(i, [ "ext", "on", "my-tool" ])
+  Stdlib.Test.all(
+    [ Stdlib.Test.equal(code, 0)
+      Instance.says(out, "Me.MyTool", "where it was saved")
+      Instance.says(out, "dark ext on my-tool", "how to turn it on")
+      Instance.says(off, "dark ext on my-tool", "off until it is turned on")
+      Instance.says(Instance.said(i, [ "my-tool", "Ada" ]), "hello, Ada", "its command runs") ]))
+
+
+test newRefusesATakenOrOddName = Instance.withKernelOnly(fun i ->
+  let (takenCode, taken) = Instance.ran(i, [ "ext", "new", "history" ])
+  let (oddCode, odd) = Instance.ran(i, [ "ext", "new", "My Tool" ])
+  Stdlib.Test.all(
+    [ Stdlib.Test.equal((takenCode, oddCode), (1, 1))
+      Instance.says(taken, "already a `history`", "a name that is taken")
+      Instance.says(odd, "lowercase letters", "a name ext on can't take") ]))
+
+
 test withoutATerminalNothingIsAllowed = withAsker(fun i ->
   let enabled = Instance.said(i, [ "ext", "on", "asker" ])
   let (code, denied) = Instance.ran(i, [ "asker" ])

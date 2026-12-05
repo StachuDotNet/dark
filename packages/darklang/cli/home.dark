@@ -535,6 +535,7 @@ let afterSave(app: AppState, line: String, cmd: String, failed: Bool): String =
   else
     match cmd, words(line) with
     | "fn", [_, name, ...] -> name + "("
+    | "ext", ["ext", "new", name] -> $"ext on {name}"
     | _ when Stdlib.List.contains([ "val", "type", "trait", "impl", "import" ], cmd) ->
       if Extensions.isOff(app.currentBranchId, "commit") then "" else "commit -y"
     | "eval", _ when Stdlib.String.contains(line, "(") ->

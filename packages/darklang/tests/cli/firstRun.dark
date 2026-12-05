@@ -97,6 +97,7 @@ Learn
   peek: dark docs signatures Stdlib.String    dark view Stdlib.List.map
 Grow
   dark ext                             what you can turn on (0 of 15 on)
+  dark ext new my-tool                 a command of your own
 This install
   dark config    dark permissions    dark backups    dark update    dark version
 
@@ -120,7 +121,7 @@ error: `commit` comes with history, which is off.
 [exit 1]
 $ dark ext on history
   history on
-    adds status, commit, commits, show, discard, undo, ops, constraints, ack
+    adds status, commit, commits, show, discard, undo, revert, ops, constraints, ack
     asks for package-write
   Allow it? [y/N]: y
   allowed, for its own commands only
@@ -156,7 +157,7 @@ $ dark ext on recommended
     adds test
     asks for native
   tracing on
-    adds traces, ps
+    adds traces, ps, profile
   workbench on
     adds workbench, clear, quit
   recommended on
@@ -212,19 +213,21 @@ Learn
   peek: dark docs signatures Stdlib.String    dark view Stdlib.List.map
 Grow
   dark ext                             what you can turn on (6 of 15 on)
+  dark ext new my-tool                 a command of your own
 This install
   dark config    dark permissions    dark backups    dark update    dark version
 
 From your extensions
   branches      branch branches switch merge rebase diff log resolve conflicts
-  history       status commit commits show discard undo ops constraints ack
+  history       status commit commits show discard undo revert ops constraints
+                ack
                 dark status    dark commit "what changed"    dark commits
                 dark undo <name>
   tests         test
     dark test add Me.Hi.ok 'Me.Hi.greet("A") |> Stdlib.Test.equal("hi A")'
     dark test run Me
-  tracing       traces ps
-                dark traces    dark traces show <id>    dark ps
+  tracing       traces ps profile
+                dark traces    dark traces show <id>    dark profile <command>
   workbench     workbench clear quit
 
 Off: account, agent, ai, compiler, http-server, tools
@@ -297,7 +300,7 @@ test letBindsForTheSession = Instance.withKernelOnly(fun i ->
     [ Instance.says(shown, "xs = [ 10, 20, 30 ]", "the binding")
       Instance.says(shown, "\n3\n", "in scope on the next line")
       Instance.says(shown, "\n6\n", "a let with its body is an expression")
-      Instance.says(shown, "no variable named: zz", "a missing name")
+      Instance.says(shown, "no variable named `zz`", "a missing name")
       Instance.doesNotSay(shown, "ext on tracing", "offers no trace") ]))
 
 
