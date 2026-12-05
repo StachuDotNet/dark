@@ -250,9 +250,8 @@ module RuntimeTypes =
       { typeParams = []
         definition =
           RT.TypeDeclaration.Record(
-            NEList.ofList
-              { name = "name"; typ = RT.TString }
-              [ { name = "age"; typ = RT.TInt64 } ]
+            [ { name = "name"; typ = RT.TString }
+              { name = "age"; typ = RT.TInt64 } ]
           ) }
 
       // Enum type

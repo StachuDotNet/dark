@@ -422,7 +422,7 @@ Modules nest. The path builds the package location: `owner.modules.name`.
 
 **Type declarations** — `type Name<'a> = …` is one of:
 
-- a **record**: `{ f: T, … }`;
+- a **record**: `{ f: T, … }`, or `{}` with no fields;
 - an **enum**: `| A | B(T)` (after the first case each case requires a leading
   `|`). A case's fields go in parentheses, separated by commas, as a
   constructor's do: `| Seg(Point, Point)` has two fields and

@@ -21,8 +21,7 @@ module PM =
         description = "" }
 
     module Records =
-      let make id fields =
-        make id (PT.TypeDeclaration.Record(NEList.ofListUnsafe "" [] fields))
+      let make id fields = make id (PT.TypeDeclaration.Record fields)
 
       let singleField = "test-record-singleField"
       let nested = "test-record-nested"

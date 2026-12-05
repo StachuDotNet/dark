@@ -40,7 +40,7 @@ module Definition =
       TypeReference.write w typeRef
     | TypeDeclaration.Record fields ->
       w.Write 1uy
-      NEList.write RecordField.write w fields
+      List.write w RecordField.write fields
     | TypeDeclaration.Enum cases ->
       w.Write 2uy
       NEList.write EnumCase.write w cases
@@ -48,7 +48,7 @@ module Definition =
   let read (r : BinaryReader) : TypeDeclaration.Definition =
     match r.ReadByte() with
     | 0uy -> TypeDeclaration.Alias(TypeReference.read r)
-    | 1uy -> TypeDeclaration.Record(NEList.read RecordField.read r)
+    | 1uy -> TypeDeclaration.Record(List.read r RecordField.read)
     | 2uy -> TypeDeclaration.Enum(NEList.read EnumCase.read r)
     | b -> raiseFormatError $"Invalid TypeDeclaration.Definition tag: {b}"
 

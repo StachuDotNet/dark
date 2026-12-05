@@ -375,7 +375,7 @@ let extractFromType (typ : PT.PackageType.PackageType) : List<Dependency> =
     match typ.declaration.definition with
     | PT.TypeDeclaration.Alias typeRef -> [ TypeRef typeRef ]
     | PT.TypeDeclaration.Record fields ->
-      fields |> NEList.toList |> List.map (fun field -> TypeRef field.typ)
+      fields |> List.map (fun field -> TypeRef field.typ)
     | PT.TypeDeclaration.Enum cases ->
       cases
       |> NEList.toList

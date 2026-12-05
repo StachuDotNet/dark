@@ -1577,7 +1577,7 @@ module TypeDeclaration =
           "Record",
           [ DList(
               VT.known (RecordField.knownType ()),
-              Items(fields |> NEList.toList |> List.map RecordField.toDT)
+              Items(fields |> List.map RecordField.toDT)
             ) ]
 
         | PT.TypeDeclaration.Enum cases ->
@@ -1593,14 +1593,8 @@ module TypeDeclaration =
       | DEnum(_, _, [], "Alias", [ typeRef ]) ->
         PT.TypeDeclaration.Alias(TypeReference.fromDT typeRef)
 
-      | DEnum(_,
-              _,
-              [],
-              "Record",
-              [ DList(_vtTODO, Items(firstField :: additionalFields)) ]) ->
-        PT.TypeDeclaration.Record(
-          NEList.ofList firstField additionalFields |> NEList.map RecordField.fromDT
-        )
+      | DEnum(_, _, [], "Record", [ DList(_vtTODO, Items fields) ]) ->
+        PT.TypeDeclaration.Record(List.map RecordField.fromDT fields)
 
       | DEnum(_,
               _,

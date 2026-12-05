@@ -4328,12 +4328,6 @@ and parseTypeDefinition (state : ParserState) (i : int) : WT.TypeDefinition * in
 
 and parseRecordDef (state : ParserState) (i : int) : WT.TypeDefinition * int =
   let (fieldsRev, k) = parseRecordDefFields state [] (i + 1)
-  // `type X = {}` — an empty record isn't valid. Diagnose so the `"_"` placeholder
-  // the normalizer inserts (records need ≥1 field) is honest recovery, not a
-  // silently-accepted phantom field. (A `{ garbage }` already errored in the loop
-  // and won't be at `}` here, so this only fires for a genuinely empty record.)
-  if List.isEmpty fieldsRev && tok state k = TRBrace then
-    err state DiagnosticCode.expected k "a record type needs at least one field"
   let kk =
     if tok state k = TRBrace then
       k + 1

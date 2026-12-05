@@ -250,7 +250,7 @@ let private recordFieldType
     match Types.find types typeName with
     | Some({ definition = TypeDeclaration.Record defs } as decl) ->
       fun name ->
-        match defs |> NEList.find (fun d -> d.name = name) with
+        match defs |> List.tryFind (fun d -> d.name = name) with
         | Some d -> Types.substitute decl.typeParams typeArgs d.typ
         | None -> unknownType
     | _ -> fun _ -> unknownType
@@ -266,7 +266,7 @@ let private recordFieldOrder
   | TCustomType({ resolved = Ok typeName }, _) ->
     match Types.find types typeName with
     | Some({ definition = TypeDeclaration.Record defs }) ->
-      defs |> NEList.toList |> List.map (fun d -> d.name) |> Some
+      defs |> List.map (fun d -> d.name) |> Some
     | _ -> None
   | _ -> None
 
@@ -1132,7 +1132,6 @@ let parse
           // definition's fields and look each one up in the JSON.
           let fields =
             fields
-            |> NEList.toList
             |> List.map (fun def ->
               let typ = Types.substitute decl.typeParams typeArgs def.typ
               let path = JsonPath.Part.Field def.name :: pathSoFar

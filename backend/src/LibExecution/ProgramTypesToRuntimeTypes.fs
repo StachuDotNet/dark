@@ -1279,9 +1279,6 @@ module Expr =
     | PT.ERecord(_id, { resolved = Ok { name = typeName } }, typeArgs, fields) ->
       let recordReg, rc = rc, rc + 1
 
-      // CLEANUP: complain if there are no fields
-      // , or maybe that should happen during interpretation?
-      // - actually- is there anything _wrong_ with a fieldless record?
       let (rcAfterFields, instrs, fields) =
         fields
         |> List.fold
@@ -1418,7 +1415,7 @@ module TypeDeclaration =
         RT.TypeDeclaration.Alias(TypeReference.toRT typ)
 
       | PT.TypeDeclaration.Record fields ->
-        RT.TypeDeclaration.Record(NEList.map RecordField.toRT fields)
+        RT.TypeDeclaration.Record(List.map RecordField.toRT fields)
 
       | PT.TypeDeclaration.Enum cases ->
         RT.TypeDeclaration.Enum(NEList.map EnumCase.toRT cases)

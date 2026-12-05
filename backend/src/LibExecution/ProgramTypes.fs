@@ -730,7 +730,7 @@ module TypeDeclaration =
     | Alias of TypeReference
 
     /// `type MyRecord = { a : int; b : string }`
-    | Record of NEList<RecordField>
+    | Record of List<RecordField>
 
     /// `type MyEnum = A | B of int | C of int * (label: string)`
     | Enum of NEList<EnumCase>

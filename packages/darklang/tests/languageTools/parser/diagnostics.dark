@@ -386,7 +386,7 @@ test emptyAndMalformedForms =
 
       rejects("{ x with }")
       clean("{ r with f = 1 }")
-      rejects("type X = {}")
+      clean("type X = {}")
       rejects("type X = |")
       clean("type X = { a: Int64 }")
       clean("type X = A | B")

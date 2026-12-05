@@ -22,6 +22,18 @@ test construction =
   |> Stdlib.Test.equal(Cols2 { col1 = 1, col2 = 3 })
 
 
+type NoFields =
+  {}
+
+
+test noFields = NoFields {} |> Stdlib.Test.equal(NoFields {})
+
+
+test noFieldsRejectsAField =
+  NoFields { col1 = 1 }
+  => raises "No field named `col1`"
+
+
 test fieldErrorRaises =
   Cols2 { col1 = 2, col2 = Language.Tests.raiseRuntimeError("test") }
   => raises "Uncaught exception: test"

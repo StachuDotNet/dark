@@ -429,13 +429,9 @@ let person : (PT.PackageType.PackageType * PT.PackageLocation) =
           bounds = []
           definition =
             PT.TypeDeclaration.Record(
-              { head =
-                  { name = "name"; typ = PT.TypeReference.TString; description = "" }
-                tail =
-                  [ { name = "age"; typ = PT.TypeReference.TInt64; description = "" }
-                    { name = "hasPet"
-                      typ = PT.TypeReference.TBool
-                      description = "" } ] }
+              [ { name = "name"; typ = PT.TypeReference.TString; description = "" }
+                { name = "age"; typ = PT.TypeReference.TInt64; description = "" }
+                { name = "hasPet"; typ = PT.TypeReference.TBool; description = "" } ]
             ) } }
   let location : PT.PackageLocation =
     { owner = "Tests"; modules = []; name = "Person" }

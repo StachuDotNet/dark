@@ -763,7 +763,7 @@ module TypeDeclaration =
 
   type Definition =
     | Alias of TypeReference
-    | Record of NEList<RecordField>
+    | Record of List<RecordField>
     | Enum of NEList<EnumCase>
 
   type T =
@@ -881,13 +881,7 @@ let typeDefinitionNorm (d : TypeDefinition) : TypeDeclaration.Definition =
   match d with
   | TDAlias t -> TypeDeclaration.Alias t
   | TDRecord fields ->
-    fields
-    |> List.map (fst >> recordFieldNorm)
-    |> NEList.ofListWithDefault (
-      { name = "_"; typ = TUnit synthRange; description = "" }
-      : TypeDeclaration.RecordField
-    )
-    |> TypeDeclaration.Record
+    fields |> List.map (fst >> recordFieldNorm) |> TypeDeclaration.Record
   | TDEnum cases ->
     cases
     |> List.map (snd >> enumCaseNorm)

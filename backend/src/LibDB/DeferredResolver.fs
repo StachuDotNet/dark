@@ -460,7 +460,7 @@ let private reResolveTypeDefinition
 
   | PT.TypeDeclaration.Record fields ->
     let fields =
-      NEList.map
+      List.map
         (fun (f : PT.TypeDeclaration.RecordField) ->
           let typ = reResolveTypeRef contextModules pm f.typ
           { f with typ = typ })

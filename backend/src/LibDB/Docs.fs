@@ -145,11 +145,9 @@ let inType (part : PT.DocPart) (t : PT.PackageType.PackageType) : Option<string>
   match part, t.declaration.definition with
   | PT.WholeItem, _ -> Some t.description
   | PT.RecordField name, PT.TypeDeclaration.Record fields ->
-    named
-      name
-      (fun (f : PT.TypeDeclaration.RecordField) -> f.name)
-      (fun f -> f.description)
-      fields
+    fields
+    |> List.tryFind (fun (f : PT.TypeDeclaration.RecordField) -> f.name = name)
+    |> Option.map (fun f -> f.description)
   | PT.EnumCase name, PT.TypeDeclaration.Enum cases ->
     named
       name
@@ -169,11 +167,9 @@ let onType
   match part, t.declaration.definition with
   | PT.WholeItem, _ -> { t with description = text }
   | PT.RecordField name, PT.TypeDeclaration.Record fields ->
-    redoc
-      name
-      (fun (f : PT.TypeDeclaration.RecordField) -> f.name)
-      (fun f -> { f with description = text })
-      fields
+    fields
+    |> List.map (fun (f : PT.TypeDeclaration.RecordField) ->
+      if f.name = name then { f with description = text } else f)
     |> PT.TypeDeclaration.Record
     |> redefine
   | PT.EnumCase name, PT.TypeDeclaration.Enum cases ->
