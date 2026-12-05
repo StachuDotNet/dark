@@ -397,7 +397,7 @@ let executeFiltered(
   // A module exists only through what it holds, so a root that holds nothing is a typo, and
   // "0 fns across 0 modules" would read as an answer. The same goes for a filter.
   if Stdlib.Bool.not(Query.hasContent(searchResults)) then
-    printErr($"no module named {rootName} on this branch")
+    Stdlib.printError($"no module named {rootName} on this branch")
     failed(state)
   else if matchedNothing then
     let needle = Stdlib.Option.withDefault(filterText, "")
@@ -407,12 +407,12 @@ let executeFiltered(
       else
         "; only types do, so add --types"
 
-    printErr($"no functions in {rootName} match `{needle}`{typesHint}")
+    Stdlib.printError($"no functions in {rootName} match `{needle}`{typesHint}")
     match namedLike(rootName, unfiltered.fns, needle) with
     | [] -> ()
     | names ->
       let shown = Stdlib.String.join(names, ", ")
-      printHint($"Did you mean {shown}?")
+      Stdlib.printHint($"Did you mean {shown}?")
 
     failed(state)
   else
@@ -438,7 +438,7 @@ let executeFiltered(
 
     Stdlib.printLine(Stdlib.Cli.UI.Colors.hint(summary))
     if hiddenTestItems > 0 then
-      printHint(
+      Stdlib.printHint(
         $"{Stdlib.display(hiddenTestItems)} test helpers left out; --include-tests shows them.")
 
     state
@@ -500,7 +500,7 @@ let execute(state: AppState, args: List<String>): AppState =
     isDefaultRoot && Stdlib.List.isEmpty(parsed.filters) && Stdlib.Bool.not(parsed.all)
 
   if Stdlib.Bool.not(Stdlib.List.isEmpty(parsed.parseErrors)) then
-    printErr(FlagParser.parseErrorsMessage(parsed.parseErrors))
+    Stdlib.printError(FlagParser.parseErrorsMessage(parsed.parseErrors))
     Stdlib.printErrorLine(help(state))
     failed(state)
   else if isUnscoped then
@@ -526,7 +526,8 @@ let execute(state: AppState, args: List<String>): AppState =
           listing(acc, Some(filter)))
 
     if finalState.exitCode == 0 && Stdlib.Bool.not(parsed.includeTypes) then
-      printHint("--types includes type definitions; `dark view <name>` shows source and docs.")
+      Stdlib.printHint(
+        "--types includes type definitions; `dark view <name>` shows source and docs.")
 
     finalState
 

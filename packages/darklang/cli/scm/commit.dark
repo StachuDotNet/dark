@@ -66,8 +66,8 @@ let refuseUnknownFlags(args: List<String>): Bool =
   match unknownFlags(args) with
   | [] -> false
   | flags ->
-    flags |> Stdlib.List.iter(fun f -> printErr($"unknown flag \"{f}\"."))
-    printHint("`dark commit --help` lists what it takes.")
+    flags |> Stdlib.List.iter(fun f -> Stdlib.printError($"unknown flag \"{f}\"."))
+    Stdlib.printHint("`dark commit --help` lists what it takes.")
     true
 
 
@@ -229,7 +229,7 @@ let propagateOne(
             LanguageTools.ProgramTypes.Hash.Hash(b.hash)) with
     | Ok(repoints) -> Stdlib.List.length(repoints)
     | Error(e) ->
-      printErr($"propagation failed for {b.name}: {e}")
+      Stdlib.printError($"propagation failed for {b.name}: {e}")
       0
 
 
@@ -472,8 +472,8 @@ let executeJson(state: AppState, args: List<String>): AppState =
   if failure == "" then
     exitWith(state, printed && didCommit)
   else
-    printErr(failure)
-    { state with exitCode = 1 }
+    Stdlib.printError(failure)
+    failed(state)
 
 
 /// Refuse a commit that would put an unresolvable reference into history, and say which names.
@@ -489,7 +489,7 @@ let refuseUnresolved(parsed: Args): Bool =
     match SCM.PackageOps.unresolvedInDraft(SCM.PackageOps.currentBranch()) with
     | [] -> false
     | broken ->
-      printErr("cannot commit: these reference names that don't resolve.")
+      Stdlib.printError("cannot commit: these reference names that don't resolve.")
       broken
       |> Stdlib.List.iter(fun((label, names)) ->
         Stdlib.printErrorLine($"  {label}")
@@ -497,7 +497,9 @@ let refuseUnresolved(parsed: Args): Bool =
         |> Stdlib.List.iter(fun n ->
           Stdlib.printErrorLine(Stdlib.Cli.UI.Colors.error($"    - {n}"))))
 
-      printHint("author what's missing, or `dark commit --allow-unresolved` to record it as-is.")
+      Stdlib.printHint(
+        "author what's missing, or `dark commit --allow-unresolved` to record it as-is.")
+
       true
 
 
@@ -521,7 +523,7 @@ let refuseTypeErrors(parsed: Args): Bool =
     | Checked -> false
     | Incomplete -> false
     | Failed ->
-      printErr("cannot commit: the at-rest type check found definite errors.")
+      Stdlib.printError("cannot commit: the at-rest type check found definite errors.")
 
       // Per ITEM, so the refusal names what to open, with the SAME issue rendering `dark typecheck`
       // uses (it resolves referenced names and dedupes).
@@ -549,7 +551,7 @@ let refuseTypeErrors(parsed: Args): Bool =
         else
           ()
 
-      printHint("fix them, or `dark commit --allow-type-errors` to record them as-is.")
+      Stdlib.printHint("fix them, or `dark commit --allow-type-errors` to record them as-is.")
       true
 
 
@@ -563,13 +565,13 @@ let executePretty(state: AppState, args: List<String>): AppState =
   // commit, and would ship in the seed as somebody else's mystery op.
   // Nothing was committed, so it is a refusal: `dark commit -y && dark push` must not carry on.
   if SCM.PackageOps.draftOpCount() == 0 then
-    printErr("nothing to commit -- your draft is empty.")
-    { state with exitCode = 1 }
+    Stdlib.printError("nothing to commit -- your draft is empty.")
+    failed(state)
   // A commit is what other machines pull, and its message is the one sentence they get. An empty
   // one is nearly always a slipped Enter, so it is refused rather than recorded forever.
   else if parsed.message == "" then
-    printErr("a commit needs a message: `dark commit \"what changed\"`.")
-    { state with exitCode = 1 }
+    Stdlib.printError("a commit needs a message: `dark commit \"what changed\"`.")
+    failed(state)
   // An `--include` naming nothing in the draft is a typo, and the review screen would otherwise show
   // the WHOLE draft over a selection that commits none of it -- the one dishonesty a review screen
   // cannot afford.
@@ -578,13 +580,13 @@ let executePretty(state: AppState, args: List<String>): AppState =
     && Stdlib.Bool.not(Stdlib.List.isEmpty(SCM.PartialCommit.unknownNames(parsed.include)))
   then
     let unknown = Stdlib.String.join(SCM.PartialCommit.unknownNames(parsed.include), ", ")
-    printErr($"--include names things not in your draft: {unknown}.")
-    printHint("names are exact item names; `dark status` lists what the draft holds.")
-    { state with exitCode = 1 }
+    Stdlib.printError($"--include names things not in your draft: {unknown}.")
+    Stdlib.printHint("names are exact item names; `dark status` lists what the draft holds.")
+    failed(state)
   else if refuseUnresolved(parsed) then
-    { state with exitCode = 1 }
+    failed(state)
   else if refuseTypeErrors(parsed) then
-    { state with exitCode = 1 }
+    failed(state)
   else
     let withPrevious = r.withPrevious
     Stderr.ok($"  CHANGED ({Stdlib.display(Stdlib.List.length(changed))})")
@@ -624,14 +626,14 @@ let executePretty(state: AppState, args: List<String>): AppState =
         $"  CONFLICTS ({Stdlib.display(Stdlib.List.length(conflicts))})   auto-resolved, needs your ok")
 
       conflicts |> Stdlib.List.iter(fun c -> Stderr.line(SCM.Conflicts.summaryLine(c)))
-      printHint("`dark conflicts` to inspect / override")
+      Stdlib.printHint("`dark conflicts` to inspect / override")
 
     // Show the requested names before asking for confirmation.
     let _ =
       if Stdlib.List.isEmpty(parsed.include) then
         ()
       else
-        Stderr.note(
+        Stdlib.printNote(
           $"""  --include: only {Stdlib.String.join(parsed.include, ", ")} (and what they pull in) will commit; the rest stays a draft.""")
 
     // `confirmExplicit`, so a piped stdin is a NO: docs promise a review-then-ask, and a script
@@ -646,7 +648,7 @@ let executePretty(state: AppState, args: List<String>): AppState =
       if Stdlib.Cli.UI.Prompt.canAsk() || parsed.autoConfirm then
         Stderr.ok("  left as a draft.")
       else
-        printErr(Prompt.refuseWithoutTerminal("Commit", "dark commit <message>"))
+        Stdlib.printError(Prompt.refuseWithoutTerminal("Commit", "dark commit <message>"))
 
       failed(state)
     else
@@ -658,8 +660,8 @@ let executePretty(state: AppState, args: List<String>): AppState =
 
       match outcome with
       | Error(e) ->
-        printErr(e)
-        { state with exitCode = 1 }
+        Stdlib.printError(e)
+        failed(state)
       | Ok((hash, committed, moved)) ->
         let movedNote = if moved == 0 then "" else $", {Text.plural(moved, "dependent")} repointed"
 
@@ -682,7 +684,7 @@ let execute(state: AppState, args: List<String>): AppState =
   // Before anything: a flag we don't understand means we don't know what was asked for, and this command
   // commits history.
   if refuseUnknownFlags(args) then
-    { state with exitCode = 1 }
+    failed(state)
   else if ScmJson.wantsJson(args) then
     executeJson(state, args)
   else

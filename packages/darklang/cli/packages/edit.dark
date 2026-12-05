@@ -156,10 +156,10 @@ let reportPatchFailure(
   currentSource: String,
   message: String)
   : AppState =
-  printErr(message)
-  Stderr.note("  Dark may change names and spacing when it prints saved code.")
-  Stderr.note("  Patch not applied. The current declaration is on stdout.")
-  printHint($"use the code below to retry, or read it again with `dark view {name} --raw`.")
+  Stdlib.printError(message)
+  Stdlib.printNote("  Dark may change names and spacing when it prints saved code.")
+  Stdlib.printNote("  Patch not applied. The current declaration is on stdout.")
+  Stdlib.printHint($"use the code below to retry, or read it again with `dark view {name} --raw`.")
   Stdlib.printLine(currentSource)
   failed(state)
 
@@ -172,7 +172,7 @@ let applyPatch(
   : AppState =
   match View.rawSource(state.currentBranchId, location) with
   | Error(message) ->
-    printErr(message)
+    Stdlib.printError(message)
     failed(state)
   | Ok(currentSource) ->
     let name =
@@ -193,7 +193,7 @@ let applyPatch(
           View.rawSource(state.currentBranchId, location)
           |> Stdlib.Result.withDefault(currentSource)
 
-        Stderr.note("  The edit reported errors. The current declaration is on stdout.")
+        Stdlib.printNote("  The edit reported errors. The current declaration is on stdout.")
         Stdlib.printLine(savedSource)
         updatedState
       else
@@ -213,21 +213,23 @@ let execute(state: AppState, args: List<String>): AppState =
 
   match parsedArguments with
   | Error(usage) ->
-    printErr("`dark edit` takes a name, then a file or `-`.")
+    Stdlib.printError("`dark edit` takes a name, then a file or `-`.")
     Stderr.usage(usage)
-    printHint("`dark edit <name>` opens $EDITOR; with a <file> it applies that.")
+    Stdlib.printHint("`dark edit <name>` opens $EDITOR; with a <file> it applies that.")
     failed(state)
   | Ok((name, fileArg)) ->
     match Traversal.traverse(branchId, state.packageData.currentLocation, name) with
     | Error(e) ->
-      printErr($"Cannot edit {name}: {e}")
+      Stdlib.printError($"Cannot edit {name}: {e}")
       failed(state)
     | Ok(resolved) ->
       let location = Traversal.preferType(branchId, resolved)
       match itemLocation(location) with
       | None ->
-        printErr($"{name} is a module. `dark edit` takes one fn, type, value, trait, impl or test.")
-        printHint("`dark import <file> /Some.Module` edits a whole module at once.")
+        Stdlib.printError(
+          $"{name} is a module. `dark edit` takes one fn, type, value, trait, impl or test.")
+
+        Stdlib.printHint("`dark import <file> /Some.Module` edits a whole module at once.")
         failed(state)
       | Some(loc) ->
         match fileArg with
@@ -248,37 +250,41 @@ let execute(state: AppState, args: List<String>): AppState =
           // which is what to point at.
           match Stdlib.Cli.Tui.TerminalSupport.current() with
           | Unavailable(reason) ->
-            printErr($"Cannot open an editor: {reason}.")
-            printHint($"`dark view {name} --raw > f`, change f, then `dark edit {name} f`.")
+            Stdlib.printError($"Cannot open an editor: {reason}.")
+            Stdlib.printHint($"`dark view {name} --raw > f`, change f, then `dark edit {name} f`.")
             failed(state)
           | Available ->
             match View.rawSource(branchId, location) with
             | Error(e) ->
-              printErr($"Cannot edit {name}: {e}")
+              Stdlib.printError($"Cannot edit {name}: {e}")
               failed(state)
             | Ok(before) ->
               match Stdlib.Cli.Dir.createTemp() with
               | Error(e) ->
-                printErr($"Cannot edit {name}: no temp directory ({Stdlib.display(e)})")
+                Stdlib.printError($"Cannot edit {name}: no temp directory ({Stdlib.display(e)})")
                 failed(state)
               | Ok(dir) ->
                 let path = $"{dir}/{loc.name}.dark"
                 match Stdlib.Cli.File.writeText(path, before) with
                 | Error(e) ->
-                  printErr($"Cannot edit {name}: could not write {path} ({Stdlib.display(e)})")
+                  Stdlib.printError(
+                    $"Cannot edit {name}: could not write {path} ({Stdlib.display(e)})")
+
                   failed(state)
                 | Ok(_) ->
                   let editor = editorCommand()
                   match Stdlib.Cli.Process.runInteractive(editor, [ path ]) with
                   | Error(e) ->
-                    printErr($"Could not run `{editor}`: {Stdlib.display(e)}")
-                    printHint($"set $EDITOR, or edit {path} and run `dark edit {name} {path}`.")
+                    Stdlib.printError($"Could not run `{editor}`: {Stdlib.display(e)}")
+                    Stdlib.printHint(
+                      $"set $EDITOR, or edit {path} and run `dark edit {name} {path}`.")
+
                     failed(state)
                   | Ok(code) when code != 0 ->
                     // A non-zero editor is how you say "forget it" in most of them. The store
                     // is left alone and so is the file, so a long edit is not thrown away on a
                     // stray exit code.
-                    printErr($"`{editor}` exited {Stdlib.display(code)}; nothing applied.")
+                    Stdlib.printError($"`{editor}` exited {Stdlib.display(code)}; nothing applied.")
                     Stdlib.printErrorLine(
                       Stdlib.Cli.UI.Colors.dimText($"  Your edit is still at {path}."))
 
@@ -286,7 +292,7 @@ let execute(state: AppState, args: List<String>): AppState =
                   | Ok(_) ->
                     match Stdlib.Cli.File.readText(path) with
                     | Error(e) ->
-                      printErr($"Could not read back {path}: {Stdlib.display(e)}")
+                      Stdlib.printError($"Could not read back {path}: {Stdlib.display(e)}")
                       failed(state)
                     | Ok(after) ->
                       if Stdlib.String.trim(after) == Stdlib.String.trim(before) then

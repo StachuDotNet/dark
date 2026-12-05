@@ -260,7 +260,7 @@ let unresolvedTraitCallsText(
         $"    {name}: {callNames}")
       |> Stdlib.String.join("\n")
 
-    View.warningMarker
+    Stdlib.Message.warningMarker
     + "could not choose implementations for these calls:\n"
     + which
     + "\n  Check for missing references or type annotations, then save again."
@@ -358,14 +358,14 @@ let printSaveReport(
   | Failed ->
     Stdlib.List.concat(
       [ ""
-        View.formatError(
+        Stdlib.Message.error(
           "Type check failed. Saved as a draft; "
           + "`dark commit` will refuse it until it is fixed:") ],
       saveReportDetails(branchId, report, unparsed))
     |> Stderr.lines
   | Incomplete ->
     Stdlib.List.concat(
-      [ "", View.formatWarning("Type check was incomplete; saved anyway:") ],
+      [ "", Stdlib.Message.warning("Type check was incomplete; saved anyway:") ],
       saveReportDetails(branchId, report, unparsed))
     |> Stderr.lines
 

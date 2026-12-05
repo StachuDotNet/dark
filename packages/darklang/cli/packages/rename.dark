@@ -51,11 +51,11 @@ let execute(state: AppState, args: List<String>): AppState =
             here,
             newName) with
     | Error(e), _ ->
-      printErr($"the name to rename: {e}")
-      { state with exitCode = 1 }
+      Stdlib.printError($"the name to rename: {e}")
+      failed(state)
     | _, Error(e) ->
-      printErr($"the new name: {e}")
-      { state with exitCode = 1 }
+      Stdlib.printError($"the new name: {e}")
+      failed(state)
     | Ok(oldLoc), Ok(newLoc) ->
       let dotted(l: LanguageTools.ProgramTypes.PackageLocation): String =
         PrettyPrinter.ProgramTypes.PackageLocation.packageLocation(l)
@@ -66,34 +66,34 @@ let execute(state: AppState, args: List<String>): AppState =
       else
         match referenceAt(state.currentBranchId, oldLoc) with
         | None ->
-          printErr($"nothing here is named {dotted(oldLoc)}.")
-          printHint("`dark ls` lists what is; `dark search <text>` looks wider.")
-          { state with exitCode = 1 }
+          Stdlib.printError($"nothing here is named {dotted(oldLoc)}.")
+          Stdlib.printHint("`dark ls` lists what is; `dark search <text>` looks wider.")
+          failed(state)
         | Some(reference) ->
           // Refused rather than silently rebound: one name holds one item, so binding over a live
           // name would take the other item off the shelf as a side effect of renaming this one.
           match referenceAt(state.currentBranchId, newLoc) with
           | Some(_) ->
-            printErr($"{dotted(newLoc)} already names something.")
-            printHint("pick another name, or retire that one first (`dark delete`).")
-            { state with exitCode = 1 }
+            Stdlib.printError($"{dotted(newLoc)} already names something.")
+            Stdlib.printHint("pick another name, or retire that one first (`dark delete`).")
+            failed(state)
           | None ->
             let changes = ops(state.currentBranchId, oldLoc, newLoc, reference)
             match SCM.PackageOps.add(state.currentBranchId, changes) with
             | Ok(_) ->
               printOk($"renamed {dotted(oldLoc)} -> {dotted(newLoc)}.")
-              Stderr.note(
+              Stdlib.printNote(
                 "  callers now use the new name; content hashes are unchanged. `dark status` shows the change.")
 
               state
             | Error(e) ->
-              printErr($"couldn't rename: {e}")
-              { state with exitCode = 1 }
+              Stdlib.printError($"couldn't rename: {e}")
+              failed(state)
   | _ ->
-    printErr("`dark rename` takes a name and a new name.")
+    Stdlib.printError("`dark rename` takes a name and a new name.")
     Stderr.usage("rename <name> <new-name>")
-    Stderr.note("  both names are relative to where you are (`dark nav` moves).")
-    { state with exitCode = 1 }
+    Stdlib.printNote("  both names are relative to where you are (`dark nav` moves).")
+    failed(state)
 
 
 let help(_state: AppState): String =

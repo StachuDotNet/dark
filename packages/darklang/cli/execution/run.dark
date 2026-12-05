@@ -142,10 +142,10 @@ let executeOptions(
   | ["--allow", rules, ...rest] ->
     match Permissions.Command.replacePolicy([ rules ]) with
     | Error(message) ->
-      printErr(message)
+      Stdlib.printError(message)
       failed(state)
     | Ok(grants) when Stdlib.Bool.not(Stdlib.List.isEmpty(grants.deny)) ->
-      printErr(
+      Stdlib.printError(
         "--allow takes allow rules only; use --sandbox, or `permissions deny` for the instance policy")
 
       failed(state)
@@ -167,8 +167,10 @@ let executeOptions(
       Stdlib.printLine(help(state))
       failed(state)
   | [flag, ...] ->
-    printErr($"Unknown run-script option: {flag}.")
-    printHint("put script arguments after the file path; use -- before a path starting with '-'.")
+    Stdlib.printError($"Unknown run-script option: {flag}.")
+    Stdlib.printHint(
+      "put script arguments after the file path; use -- before a path starting with '-'.")
+
     failed(state)
 
 
@@ -189,7 +191,7 @@ let executeStdinScript(
   : AppState =
   match Stdlib.Cli.Stdin.readAll() with
   | Error(message) ->
-    printErr(message)
+    Stdlib.printError(message)
     failed(state)
   | Ok(source) ->
     runScriptMeasured(
@@ -219,13 +221,13 @@ let executeScript(
     executePackageFn(state, scriptPath, args, options, stats)
   | Error(e) ->
     match Stdlib.Cli.Posix.Error.kind(e) with
-    | NotFound | NotADirectory -> printErr($"Script not found: {scriptPath}")
-    | PermissionDenied -> printErr($"Permission denied: {scriptPath}")
-    | _ -> printErr($"Could not read script {scriptPath}: {Stdlib.display(e)}")
+    | NotFound | NotADirectory -> Stdlib.printError($"Script not found: {scriptPath}")
+    | PermissionDenied -> Stdlib.printError($"Permission denied: {scriptPath}")
+    | _ -> Stdlib.printError($"Could not read script {scriptPath}: {Stdlib.display(e)}")
 
     // Every branch above printed a reason the script did not run, so this is a failure. Saying
     // so in the exit code is the only part a script or an agent can read.
-    { state with exitCode = 1 }
+    failed(state)
   | Ok(script) ->
     let scriptSourceCode = Stdlib.Utf8.decodeWithReplacement(script)
     runScriptMeasured(
@@ -313,12 +315,12 @@ let executePackageFn(
   : AppState =
   match entry(state.currentBranchId, name) with
   | Error(NoFn) ->
-    printErr($"No script file or function named {name}")
-    { state with exitCode = 1 }
+    Stdlib.printError($"No script file or function named {name}")
+    failed(state)
   | Error(OtherParameters(shown)) ->
-    printErr($"{name} takes ({shown}); `run` passes the words as a List<String>.")
-    printHint($"call it with: dark eval '{name}(…)'")
-    { state with exitCode = 1 }
+    Stdlib.printError($"{name} takes ({shown}); `run` passes the words as a List<String>.")
+    Stdlib.printHint($"call it with: dark eval '{name}(…)'")
+    failed(state)
   | Ok(found) ->
     let branchId = state.currentBranchId
     let location = LanguageTools.ProgramTypes.parsePackageLocation(found.name)
@@ -332,8 +334,8 @@ let executePackageFn(
     match deprecation with
     | Some((WithReplacement(reference), _)) ->
       let replacement = Packages.View.resolveReplacementName(branchId, reference)
-      printWarning($"{found.name} is deprecated. Use {replacement} instead.")
-    | Some(_) -> printWarning($"{found.name} is deprecated.")
+      Stdlib.printWarning($"{found.name} is deprecated. Use {replacement} instead.")
+    | Some(_) -> Stdlib.printWarning($"{found.name} is deprecated.")
     | None -> ()
 
     match Permissions.Command.carryApprovalForward(state.accountID, branchId, found.name) with
@@ -375,8 +377,8 @@ let runNullary(
       stats,
       ExecutionError.Entry.Call)
   | _ ->
-    printErr($"{name} takes no arguments")
-    { state with exitCode = 1 }
+    Stdlib.printError($"{name} takes no arguments")
+    failed(state)
 
 
 /// The host supplies these exact requests; guest text cannot supply approval rules.
@@ -452,7 +454,7 @@ let printScriptError(
     Stdlib.List.iter(ExecutionError.whereLines(state.currentBranchId, e, entry), fun line ->
       Stdlib.printErrorLine(line))
 
-  { state with exitCode = 1 }
+  failed(state)
 
 
 /// Run a script with exact access review before protected operations.
@@ -544,8 +546,8 @@ let noteMisplacedAllow(state: AppState, name: String, args: List<String>): Unit 
     Stdlib.List.any(args, fun arg -> arg == "--allow" || Stdlib.String.startsWith(arg, "--allow="))
 
   if state.exitCode != 0 && misplaced then
-    printWarning($"`--allow` came after {name}, so the program got it as an argument.")
-    printHint($"flags for `run` go before the name: dark run --allow \"<rules>\" {name} …")
+    Stdlib.printWarning($"`--allow` came after {name}, so the program got it as an argument.")
+    Stdlib.printHint($"flags for `run` go before the name: dark run --allow \"<rules>\" {name} …")
   else
     ()
 
@@ -562,8 +564,10 @@ let handleResult(
     { state with exitCode = Stdlib.UInt8.fromInt64(exitCode) |> Stdlib.Option.withDefault(1) }
   | Ok(exitCode) ->
     // the OS keeps only the low 8 bits, so 256 would read as success
-    printErr($"Script returned {Stdlib.display(exitCode)}, but an exit code must be 0-255.")
-    { state with exitCode = 1 }
+    Stdlib.printError(
+      $"Script returned {Stdlib.display(exitCode)}, but an exit code must be 0-255.")
+
+    failed(state)
   | Error(e) -> printScriptError(state, e, entry)
 
 

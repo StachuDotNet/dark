@@ -45,7 +45,7 @@ let runUninstall(host: Stdlib.Cli.Host.Host): Result<Unit, String> =
 let execute(state: AppState, args: List<String>): AppState =
   match Stdlib.Cli.Host.getRuntimeHost() with
   | Error(e) ->
-    printErr(e)
+    Stdlib.printError(e)
     failed(state)
   | Ok(host) ->
     let confirm =
@@ -57,7 +57,7 @@ let execute(state: AppState, args: List<String>): AppState =
       // Exit after successful uninstall since the executable is being removed
       { state with isExiting = true }
     | Error(e) ->
-      printErr(e)
+      Stdlib.printError(e)
       failed(state)
 
 

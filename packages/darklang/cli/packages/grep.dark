@@ -47,9 +47,9 @@ let execute(state: AppState, args: List<String>): AppState =
   | [text, scope] -> search(state, text, Stdlib.String.split(scope, "."))
   | _ ->
     // every item's source is printed on each run, which takes a while for a whole owner
-    printErr("`dark grep` takes the text to look for and the module to look in.")
+    Stdlib.printError("`dark grep` takes the text to look for and the module to look in.")
     Stderr.usage("grep <text> <module>")
-    Stderr.note("  `dark grep <text> Darklang` searches everything Darklang ships, slowly.")
+    Stdlib.printNote("  `dark grep <text> Darklang` searches everything Darklang ships, slowly.")
     failed(state)
 
 
@@ -57,8 +57,8 @@ let search(state: AppState, text: String, scope: List<String>): AppState =
   let branchId = state.currentBranchId
   let items = itemsUnder(branchId, scope)
   if Stdlib.List.isEmpty(items) then
-    printErr($"nothing live under {Stdlib.String.join(scope, ".")}.")
-    printHint("`dark ls` lists modules; a module is spelled the way `dark nav` takes it.")
+    Stdlib.printError($"nothing live under {Stdlib.String.join(scope, ".")}.")
+    Stdlib.printHint("`dark ls` lists modules; a module is spelled the way `dark nav` takes it.")
     failed(state)
   else
     let results =
@@ -88,7 +88,7 @@ let search(state: AppState, text: String, scope: List<String>): AppState =
     match unreadable with
     | [] -> state
     | names ->
-      printWarning(
+      Stdlib.printWarning(
         $"{Stdlib.display(Stdlib.List.length(names))} item(s) could not be printed, so were not searched:")
 
       names

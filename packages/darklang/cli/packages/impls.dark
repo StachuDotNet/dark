@@ -260,13 +260,13 @@ let execute(state: AppState, args: List<String>): AppState =
   | [traitPath] ->
     match resolveTrait(state, traitPath) with
     | Error(msg) ->
-      printErr(msg)
+      Stdlib.printError(msg)
       if json then
         ()
       else
-        printHint($"`dark search {traitPath} --trait` looks for a trait by name")
+        Stdlib.printHint($"`dark search {traitPath} --trait` looks for a trait by name")
 
-      { state with exitCode = 1 }
+      failed(state)
     | Ok(traitHash) ->
       let candidates = LanguageTools.PackageManager.Trait.impls(state.currentBranchId, traitHash)
       if json then
@@ -321,15 +321,15 @@ let execute(state: AppState, args: List<String>): AppState =
 
       state
   | _ ->
-    printErr("`dark impls` takes one trait.")
+    Stdlib.printError("`dark impls` takes one trait.")
     Stderr.usage("impls <trait> [--json]          e.g. `dark impls Display`")
     if json then
       ()
     else
-      printHint(
+      Stdlib.printHint(
         "`dark ls Stdlib` has a Traits section; `dark search <name> --trait` finds one anywhere")
 
-    { state with exitCode = 1 }
+    failed(state)
 
 
 let help(_state: AppState): String =

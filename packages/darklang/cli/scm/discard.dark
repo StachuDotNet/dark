@@ -61,8 +61,8 @@ let restoreCallers(
             None)
         |> Stdlib.List.unique
         |> Stdlib.List.iter(fun caller ->
-          printWarning($"{caller} still uses the discarded {dotted}."))
-      | Error(e) -> printWarning($"Couldn't check callers of {dotted}: {e}")
+          Stdlib.printWarning($"{caller} still uses the discarded {dotted}."))
+      | Error(e) -> Stdlib.printWarning($"Couldn't check callers of {dotted}: {e}")
     else
       ()
 
@@ -85,7 +85,7 @@ let execute(state: AppState, args: List<String>): AppState =
   | [arg] ->
     match Packages.Location.parseRelativeTo(state.packageData.currentLocation, arg) with
     | Error(e) ->
-      printErr(e)
+      Stdlib.printError(e)
       failed(state)
     | Ok(loc) ->
       let dotted = PropagateCmd.dotted(loc)
@@ -105,7 +105,7 @@ let execute(state: AppState, args: List<String>): AppState =
 
       if Stdlib.List.isEmpty(inDraft) && Stdlib.Bool.not(isRenamed) then
         Stderr.ok($"{dotted} isn't in your draft on {scope} -- nothing to discard.")
-        printHint("`dark status` lists what is.")
+        Stdlib.printHint("`dark status` lists what is.")
         state
       else if
         Stdlib.Bool.not(
@@ -116,7 +116,7 @@ let execute(state: AppState, args: List<String>): AppState =
         if Stdlib.Cli.UI.Prompt.canAsk() then
           Stderr.ok("  kept.")
         else
-          printErr(Prompt.refuseWithoutTerminal("Discard", $"dark discard {dotted}"))
+          Stdlib.printError(Prompt.refuseWithoutTerminal("Discard", $"dark discard {dotted}"))
 
         failed(state)
       else
@@ -142,18 +142,18 @@ let execute(state: AppState, args: List<String>): AppState =
             if Stdlib.List.isEmpty(affected) then
               ()
             else
-              printWarning($"Callers still use another version of {dotted}:")
+              Stdlib.printWarning($"Callers still use another version of {dotted}:")
               Stdlib.List.iter(affected, fun finding -> Stderr.line(ConstraintsCmd.line(finding)))
-              printHint("`dark constraints` lists these references and how to resolve them.")
-          | Error(e) -> printWarning($"Couldn't check callers of {dotted}: {e}")
+              Stdlib.printHint("`dark constraints` lists these references and how to resolve them.")
+          | Error(e) -> Stdlib.printWarning($"Couldn't check callers of {dotted}: {e}")
 
           state
         | Error(e) ->
-          printErr($"couldn't drop {dotted}: {e}")
+          Stdlib.printError($"couldn't drop {dotted}: {e}")
           failed(state)
   | [_, _, ...] ->
-    printErr("dark discard takes at most one name.")
-    printHint("`dark discard` drops the whole draft; `dark discard <name>` drops one item.")
+    Stdlib.printError("dark discard takes at most one name.")
+    Stdlib.printHint("`dark discard` drops the whole draft; `dark discard <name>` drops one item.")
     failed(state)
   | [] ->
     let changed = SCM.PackageOps.draftBindings()
@@ -201,7 +201,7 @@ let execute(state: AppState, args: List<String>): AppState =
         if Stdlib.Cli.UI.Prompt.canAsk() then
           Stderr.ok("  kept.")
         else
-          printErr(Prompt.refuseWithoutTerminal("Discard", "dark discard"))
+          Stdlib.printError(Prompt.refuseWithoutTerminal("Discard", "dark discard"))
 
         failed(state)
       else
@@ -210,7 +210,7 @@ let execute(state: AppState, args: List<String>): AppState =
           Stderr.ok($"discarded {Text.plural(n, "op")} -- {scope} is back to its last commit.")
           state
         | Error(e) ->
-          printErr($"couldn't discard: {e}")
+          Stdlib.printError($"couldn't discard: {e}")
           failed(state)
 
 

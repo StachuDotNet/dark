@@ -159,7 +159,7 @@ let moduleSource(branchId: Uuid, path: List<String>): Result<String, String> =
 let printRaw(branchId: Uuid, location: PackageLocation): Unit =
   match rawSource(branchId, location) with
   | Ok(src) -> Stdlib.printLine(src)
-  | Error(e) -> printErr(e)
+  | Error(e) -> Stdlib.printError(e)
 
 
 /// Build a deprecation header for the item at a name, if any.
@@ -676,7 +676,7 @@ let astRows(
 /// Render one of the compiler views of the function at <param location>.
 let viewCompiled(branchId: Uuid, location: PackageLocation, mode: ViewMode): Unit =
   match fnAt(branchId, location) with
-  | Error(e) -> printErr($"Cannot {modeName(mode)}: {e}")
+  | Error(e) -> Stdlib.printError($"Cannot {modeName(mode)}: {e}")
   | Ok(fn) ->
     let title = Stdlib.Cli.UI.Colors.boldText(formatLocation(location))
     Stdlib.printLine(title)
@@ -753,7 +753,7 @@ let printTraceHintWith(branchId: Uuid, location: PackageLocation, after: String)
       let n = Stdlib.List.length(traces)
       let count = if n == 25 then "25 or more traces" else Text.plural(n, "trace")
       Stdlib.printErrorLine("")
-      printHint($"{count} went through this: dark traces show {name}{after}")
+      Stdlib.printHint($"{count} went through this: dark traces show {name}{after}")
 
 
 let printTraceHint(branchId: Uuid, location: PackageLocation): Unit =
@@ -781,10 +781,10 @@ let viewOne(
 
   match locationResult with
   | Error(errorMsg) ->
-    printErr(failure + errorMsg)
+    Stdlib.printError(failure + errorMsg)
     // Nonzero: `dark view X` in a script is asking a question whose answer here is "there is no
     // such thing", and a zero exit says the opposite to everything downstream of it.
-    { state with exitCode = 1 }
+    failed(state)
   | Ok(location) ->
     match mode with
     | Raw ->
@@ -793,8 +793,8 @@ let viewOne(
         Stdlib.printLine(src)
         state
       | Error(e) ->
-        printErr(e)
-        { state with exitCode = 1 }
+        Stdlib.printError(e)
+        failed(state)
     | Source ->
       viewEntity(branchId, location, Tests.showIf(includeTests))
       // Show the trace hint only for the human-readable source view.
@@ -808,9 +808,9 @@ let viewOne(
 let execute(state: AppState, args: List<String>): AppState =
   match parseArgs(args) with
   | Error(e) ->
-    printErr(e)
+    Stdlib.printError(e)
     Stdlib.printErrorLine(help(state))
-    { state with exitCode = 1 }
+    failed(state)
   | Ok(parsed) ->
     let (paths, mode, includeTests) = parsed
 

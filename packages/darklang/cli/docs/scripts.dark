@@ -79,9 +79,10 @@ Parse errors, runtime errors, permission denials and missing files also exit non
 `dark eval '<expression>'` displays the result and exits 0 when evaluation succeeds,
 even if the result is a nonzero integer. Use a script to return an exit code.
 
-Print the answer with `Stdlib.printLine` and everything else (usage, refusals,
-progress) with `Stdlib.printErrorLine`, so `dark run greet.dark Ada | next` hands
-`next` only the greeting. `Stdlib.Cli.Log.*` and runtime errors go to stderr too.
+Print the answer with `Stdlib.printLine` and everything else on stderr, so
+`dark run greet.dark Ada | next` hands `next` only the greeting: problems with
+`Stdlib.printError`, `printWarning` and `printHint` (`error: ...`, `warning: ...`,
+`  hint: ...`), anything else with `Stdlib.printErrorLine`. Runtime errors go to stderr too.
 
 ## Permissions
 

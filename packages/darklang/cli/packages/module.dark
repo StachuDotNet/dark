@@ -188,14 +188,14 @@ let printLeftOut(source: String, leftOut: List<LanguageTools.Parser.Range>, mode
       |> Stdlib.String.trim
 
     let line = Stdlib.display(range.start.row + 1)
-    printHint($"`{Text.oneLineAt(40, text)}` on line {line} was not saved{run}")
+    Stdlib.printHint($"`{Text.oneLineAt(40, text)}` on line {line} was not saved{run}")
   | _ ->
     let lines =
       leftOut
       |> Stdlib.List.map(fun range -> Stdlib.display(range.start.row + 1))
       |> Stdlib.String.join(", ")
 
-    printHint($"the expressions on lines {lines} were not saved{run}")
+    Stdlib.printHint($"the expressions on lines {lines} were not saved{run}")
 
 
 let save(state: AppState, modulePath: String, source: String, mode: SaveMode): AppState =
@@ -238,15 +238,15 @@ let save(state: AppState, modulePath: String, source: String, mode: SaveMode): A
     let duplicateNames = duplicateDeclarationNames(declarations)
     if Stdlib.List.isEmpty(declarations) then
       if parseFailed then
-        printErr("Nothing was saved. No declarations could be recovered.")
+        Stdlib.printError("Nothing was saved. No declarations could be recovered.")
       else
-        printErr("Package source contains no declarations")
+        Stdlib.printError("Package source contains no declarations")
 
-      { state with exitCode = 1 }
+      failed(state)
     else if Stdlib.Bool.not(Stdlib.List.isEmpty(duplicateNames)) then
-      printErr("Package source contains duplicate declaration names:")
+      Stdlib.printError("Package source contains duplicate declaration names:")
       duplicateNames |> Stdlib.List.iter(fun name -> Stderr.line($"  - {name}"))
-      { state with exitCode = 1 }
+      failed(state)
     else
       // Resolve a synthetic item path below the requested module so the
       // module path follows the same rules as `fn`, `type`, and `val`.
@@ -256,7 +256,7 @@ let save(state: AppState, modulePath: String, source: String, mode: SaveMode): A
               state.packageData.currentLocation,
               locationInput) with
       | Error(message) ->
-        printErr($"Invalid module location: {message}")
+        Stdlib.printError($"Invalid module location: {message}")
         failed(state)
       | Ok(baseLocation) ->
         let basePm = LanguageTools.PackageManager.pm()
@@ -301,8 +301,8 @@ let save(state: AppState, modulePath: String, source: String, mode: SaveMode): A
           // Stabilize and store the module as one mutually recursive batch.
           match SCM.PackageOps.addAuthored(branchId, ops) with
           | Error(message) ->
-            printErr($"Not saved: {message}")
-            { state with exitCode = 1 }
+            Stdlib.printError($"Not saved: {message}")
+            failed(state)
           | Ok(authored) ->
             let report = authored.report
             let followed =
@@ -422,9 +422,12 @@ let save(state: AppState, modulePath: String, source: String, mode: SaveMode): A
                 Stdlib.printLine($"  effects of {name}: {summary}"))
 
             if parseFailed then
-              Stderr.note("  Fix and resend only the declarations that failed to parse.")
-              Stderr.note("  Use `import` for one or more declarations or `fn` for a function.")
-              Stderr.note("  Use `edit` only if the item already had a saved version.")
+              Stdlib.printNote("  Fix and resend only the declarations that failed to parse.")
+
+              Stdlib.printNote(
+                "  Use `import` for one or more declarations or `fn` for a function.")
+
+              Stdlib.printNote("  Use `edit` only if the item already had a saved version.")
             else
               ()
 
@@ -483,14 +486,14 @@ let save(state: AppState, modulePath: String, source: String, mode: SaveMode): A
             if Stdlib.List.isEmpty(missing) then
               state
             else
-              printErr($"""not defined: {Stdlib.String.join(missing, ", ")}""")
+              Stdlib.printError($"""not defined: {Stdlib.String.join(missing, ", ")}""")
               Stdlib.printErrorLine(
                 Stdlib.Cli.UI.Colors.hint(
                   "  the rest of the module was defined; fix these and run it again."))
 
               failed(state)
   | _ ->
-    if moduleCommand then printErr("Nothing was saved.") else ()
+    if moduleCommand then Stdlib.printError("Nothing was saved.") else ()
     failed(state)
 
 
@@ -504,7 +507,7 @@ let readAndSave(state: AppState, modulePath: String, sourcePath: String, mode: S
 
   match input with
   | Error(message) ->
-    printErr(message)
+    Stdlib.printError(message)
     failed(state)
   | Ok(source) -> save(state, modulePath, source, mode)
 

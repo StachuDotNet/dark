@@ -30,11 +30,11 @@ let execute(state: AppState, args: List<String>): AppState =
   | [modulePath, ...definitionParts] ->
     match definitionFromArgs(definitionParts) with
     | Error(message) ->
-      printErr(message)
+      Stdlib.printError(message)
       failed(state)
     | Ok(inlineDefinition) ->
       if Stdlib.String.isEmpty(inlineDefinition) then
-        [ View.formatError("Implementation required")
+        [ Stdlib.Message.error("Implementation required")
           ""
           "Pass it inline, a file that holds it, or `-` to read from stdin:"
           "  impl <module> <Trait for Type = members>"
@@ -46,7 +46,7 @@ let execute(state: AppState, args: List<String>): AppState =
           "" ]
         |> Stderr.lines
 
-        { state with exitCode = 1 }
+        failed(state)
       else
         createImplInline(state, modulePath, inlineDefinition)
 
@@ -69,7 +69,7 @@ let implSource(definition: String): String =
 
 let createImplInline(state: AppState, modulePath: String, definition: String): AppState =
   let hint =
-    [ View.formatError("Expected exactly one impl declaration")
+    [ Stdlib.Message.error("Expected exactly one impl declaration")
       ""
       "Example:"
       "  dark impl Me.Demo 'Display for Point = let display(p: Point): String = Stdlib.display(p.x)'"
@@ -117,7 +117,7 @@ let saveImpl(
   match traitTakesTheName(state.currentBranchId, location) with
   | Some(fullName) ->
     [ ""
-      View.formatError(
+      Stdlib.Message.error(
         $"A trait is already called {fullName}, so this implementation cannot take that name.")
 
       ""
@@ -158,8 +158,8 @@ let saveImpl(
           | Error(_) -> true
 
         if traitUnresolved then
-          printErr($"There is no trait called {traitName}.")
-          printHint(
+          Stdlib.printError($"There is no trait called {traitName}.")
+          Stdlib.printHint(
             "`dark search <name> --trait` finds one; `dark trait` writes one; `docs traits` explains them.")
 
           None

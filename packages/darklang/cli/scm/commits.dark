@@ -60,7 +60,7 @@ let executeList(state: AppState, limit: Int64, housekeeping: Housekeeping): AppS
     printOk(header)
     Stdlib.Cli.UI.Table.print([ "commit", "ops", "message" ], commits |> Stdlib.List.map(commitRow))
     if hidden > 0 then
-      Stderr.note(
+      Stdlib.printNote(
         $"  {Stdlib.display(hidden)} housekeeping commit(s) (branch archives) hidden -- `dark commits --all` shows them")
 
     state
@@ -97,7 +97,8 @@ let executeDetailed(state: AppState, limit: Int64, housekeeping: Housekeeping): 
           $"    {PrettyPrinter.ProgramTypes.PackageOp.packageOp(state.currentBranchId, op)}"))
 
       if n > 50 then
-        Stderr.note($"    ... {Stdlib.display(n - 50)} more -- `dark ops` walks the log in full."))
+        Stdlib.printNote(
+          $"    ... {Stdlib.display(n - 50)} more -- `dark ops` walks the log in full."))
 
     state
 
@@ -141,12 +142,12 @@ let execute(state: AppState, args: List<String>): AppState =
   // the help, or defaulting the count, would be answering plausibly rather than refusing.
   match args, limit with
   | [n], Some(l) when l <= 0 ->
-    printErr($"`dark commits` takes a positive count; got {n}.")
+    Stdlib.printError($"`dark commits` takes a positive count; got {n}.")
     failed(state)
   | [n], None ->
-    printErr("`dark commits` takes a count, not a branch name.")
-    Stderr.note("  this branch's commits:  dark commits")
-    Stderr.note($"  that branch's history:  dark log {n}")
+    Stdlib.printError("`dark commits` takes a count, not a branch name.")
+    Stdlib.printNote("  this branch's commits:  dark commits")
+    Stdlib.printNote($"  that branch's history:  dark log {n}")
     failed(state)
   | _, _ ->
     let limit = limit |> Stdlib.Option.withDefault(20)
@@ -190,7 +191,7 @@ let showCommit(state: AppState, c: SCM.Commits.Commit): Unit =
 
   if n > 50 then
     Stdlib.printErrorLine("")
-    Stderr.note(
+    Stdlib.printNote(
       $"  showing the first 50 of {Stdlib.display(n)} -- `dark ops` walks the log in full.")
 
 
@@ -210,7 +211,7 @@ let helpShow(_state: AppState): String =
 let executeShow(state: AppState, args: List<String>): AppState =
   match args with
   | [] ->
-    printErr("`dark show` needs a commit hash or an op id.")
+    Stdlib.printError("`dark show` needs a commit hash or an op id.")
     Stdlib.printErrorLine(helpShow(state))
     failed(state)
   | [prefix] ->
@@ -221,14 +222,14 @@ let executeShow(state: AppState, args: List<String>): AppState =
     | None ->
       match SCM.PackageOps.getByIdPrefix(prefix) with
       | [] ->
-        printErr($"nothing matching {prefix} -- not a commit, not an op.")
+        Stdlib.printError($"nothing matching {prefix} -- not a commit, not an op.")
         // A dotted argument is someone asking about an ITEM, and `view` is the command for that.
         // Answering only with the commit/op vocabulary sends them to two listings that cannot hold
         // what they asked for.
         if Stdlib.String.contains(prefix, ".") then
-          printHint($"looks like an item name -- try `dark view {prefix}`.")
+          Stdlib.printHint($"looks like an item name -- try `dark view {prefix}`.")
         else
-          printHint("`dark commits` lists commits, `dark ops` lists ops.")
+          Stdlib.printHint("`dark commits` lists commits, `dark ops` lists ops.")
 
         failed(state)
       | ops ->
@@ -239,7 +240,7 @@ let executeShow(state: AppState, args: List<String>): AppState =
 
         state
   | _ ->
-    printErr("`dark show` takes one id.")
+    Stdlib.printError("`dark show` takes one id.")
     Stdlib.printErrorLine(helpShow(state))
     failed(state)
 

@@ -82,7 +82,7 @@ let execute(state: AppState, args: List<String>): AppState =
     let name = TraceVerbs.canonicalFnName(state.currentBranchId, name)
     match Permissions.Command.resolveVersionArg(state, name) with
     | None ->
-      printErr($"Unknown function: {name}")
+      Stdlib.printError($"Unknown function: {name}")
       failed(state)
     | Some(hash) ->
       let (complete, reasons) = Effects.reasons(hash)
@@ -96,11 +96,11 @@ let execute(state: AppState, args: List<String>): AppState =
       if complete then
         ()
       else
-        printWarning("some calls could not be resolved, so more effects may occur.")
+        Stdlib.printWarning("some calls could not be resolved, so more effects may occur.")
 
       state
   | _ ->
-    printErr("`dark effects` takes one function.")
+    Stdlib.printError("`dark effects` takes one function.")
     Stderr.usage("effects <function>")
     failed(state)
 

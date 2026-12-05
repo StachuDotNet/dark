@@ -9,11 +9,11 @@ let execute(state: AppState, args: List<String>): AppState =
     match Registry.findCommand(state.allCommandsCache, commandName) with
     | Ok(_) -> Registry.executeCommandHelp(commandName, state)
     | Error(near) ->
-      printErr($"No command called `{commandName}`.{Accepts.nearHint(near)}")
-      printHint("`dark help` lists them.")
+      Stdlib.printError($"No command called `{commandName}`.{Accepts.nearHint(near)}")
+      Stdlib.printHint("`dark help` lists them.")
       failed(state)
   | _ ->
-    printErr("`dark help` takes at most one command.")
+    Stdlib.printError("`dark help` takes at most one command.")
     Stderr.usage("help [command]")
     failed(state)
 

@@ -9,7 +9,7 @@ let execute(state: AppState, args: List<String>): AppState =
   let flags = args |> Stdlib.List.filter(fun a -> Stdlib.String.startsWith(a, "--"))
   if Stdlib.Bool.not(Stdlib.List.isEmpty(flags)) then
     let f = Stdlib.String.join(flags, " ")
-    printErr($"undo takes no flags, and {f} isn't a name.")
+    Stdlib.printError($"undo takes no flags, and {f} isn't a name.")
     Stderr.usage("undo <name>")
     failed(state)
   else
@@ -17,13 +17,13 @@ let execute(state: AppState, args: List<String>): AppState =
     | [arg] ->
       match Packages.Location.parseRelativeTo(state.packageData.currentLocation, arg) with
       | Error(e) ->
-        printErr(e)
+        Stdlib.printError(e)
         failed(state)
       | Ok(loc) ->
         match SCM.Propagation.kindAt(loc) with
         | None ->
-          printErr($"nothing named {PropagateCmd.dotted(loc)}.")
-          printHint(
+          Stdlib.printError($"nothing named {PropagateCmd.dotted(loc)}.")
+          Stdlib.printHint(
             "`dark ls <module>` lists what's there; `dark status` shows what you've changed.")
 
           failed(state)
@@ -35,17 +35,17 @@ let execute(state: AppState, args: List<String>): AppState =
 
           match SCM.PackageOps.previousRevision(state.currentBranchId, loc) with
           | None ->
-            printErr(
+            Stdlib.printError(
               $"{PropagateCmd.dotted(loc)} is at its first version -- nothing further to undo.")
 
-            printHint(
+            Stdlib.printHint(
               $"to remove it from your draft entirely: dark discard {PropagateCmd.dotted(loc)}")
 
             failed(state)
           | Some((revision, snapshot)) ->
             match SCM.PackageOps.restoreRevision(state.currentBranchId, revision, snapshot) with
             | Error(error) ->
-              printErr($"couldn't undo: {error}")
+              Stdlib.printError($"couldn't undo: {error}")
               failed(state)
             | Ok(_) ->
               let prev = LanguageTools.ProgramTypes.Reference.hash(snapshot.target)
@@ -65,9 +65,9 @@ let execute(state: AppState, args: List<String>): AppState =
 
               exitWith(state, followed)
     | _ ->
-      printErr("`dark undo` takes one name.")
+      Stdlib.printError("`dark undo` takes one name.")
       Stderr.usage("undo <name>")
-      Stderr.note("  steps that item back to the version it had before your last change.")
+      Stdlib.printNote("  steps that item back to the version it had before your last change.")
       failed(state)
 
 
