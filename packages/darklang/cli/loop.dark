@@ -234,7 +234,7 @@ let handleKeyInput(
           // TUI. Either way its output is about to be covered by the alternate screen, so hold
           // until acknowledged rather than flashing it away.
           let _ =
-            Stdlib.printError(
+            Stdlib.Cli.Stderr.write(
               Stdlib.Cli.UI.Colors.dimText("\n-- Enter to return to the workbench --"))
 
           let _ = Stdlib.Cli.Stdin.checkedReadLine()

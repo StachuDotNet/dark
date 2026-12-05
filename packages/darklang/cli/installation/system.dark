@@ -50,7 +50,7 @@ let addBinToPath(host: Stdlib.Cli.Host.Host): Unit =
   match Stdlib.Cli.Unix.addToPath(host.defaultShell, "$HOME/.darklang/bin/") with
   | Ok(_) -> ()
   | Error(e) ->
-    printWarning(
+    Stdlib.printWarning(
       $"Couldn't add ~/.darklang/bin to your PATH ({e}). Add it in your shell's config to run `dark` from anywhere.")
 
 
