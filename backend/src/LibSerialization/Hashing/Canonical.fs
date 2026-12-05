@@ -716,7 +716,7 @@ let writeTypeDeclaration
     writeTypeReference mode w typeRef
   | PT.TypeDeclaration.Record fields ->
     w.Write(1uy)
-    Common.NEList.write (writeRecordField mode) w fields
+    Common.List.write w (writeRecordField mode) fields
   | PT.TypeDeclaration.Enum cases ->
     w.Write(2uy)
     Common.NEList.write (writeEnumCase mode) w cases

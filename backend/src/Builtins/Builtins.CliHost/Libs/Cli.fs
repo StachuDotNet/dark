@@ -983,7 +983,7 @@ let private meetsOtherNumbers
     match d with
     | PT.TypeDeclaration.Alias t -> [ Declared t ]
     | PT.TypeDeclaration.Record fields ->
-      fields |> NEList.toList |> List.map (fun f -> Declared f.typ)
+      fields |> List.map (fun f -> Declared f.typ)
     | PT.TypeDeclaration.Enum cases ->
       cases
       |> NEList.toList

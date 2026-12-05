@@ -1340,7 +1340,7 @@ module DvalCreator =
     (definition : TypeDeclaration.Definition)
     : struct (FQTypeName.FQTypeName *
       List<string * ValueType> *
-      NEList<TypeDeclaration.RecordField>)
+      List<TypeDeclaration.RecordField>)
     =
     match definition with
     | TypeDeclaration.Record fields -> struct (resolvedName, typeArgs, fields)
@@ -1762,7 +1762,7 @@ module DvalCreator =
     (typeArgs : List<ValueType>)
     : struct (FQTypeName.FQTypeName *
       List<string * ValueType> *
-      NEList<TypeDeclaration.RecordField>)
+      List<TypeDeclaration.RecordField>)
     =
     let resolved = resolveType types threadID TST.empty typeName typeArgs
 
@@ -1780,14 +1780,6 @@ module DvalCreator =
     | [] -> ValueNone
     | f :: rest -> if f.name = name then ValueSome f else findFieldIn rest name
 
-  let private findExpectedField
-    (fields : NEList<TypeDeclaration.RecordField>)
-    (name : string)
-    : TypeDeclaration.RecordField voption =
-    if fields.head.name = name then
-      ValueSome fields.head
-    else
-      findFieldIn fields.tail name
 
 
   /// One field of a record being constructed: validate it, unify it against the declared field
@@ -1803,7 +1795,7 @@ module DvalCreator =
   let rec private checkRecordFields
     (types : Types)
     (threadID : ThreadID)
-    (expectedFields : NEList<TypeDeclaration.RecordField>)
+    (expectedFields : List<TypeDeclaration.RecordField>)
     (entries : (struct (string * Dval))[])
     (i : int)
     (currentTypeArgs : List<string * ValueType>)
@@ -1818,7 +1810,7 @@ module DvalCreator =
       if not (RecordFields.insertSorted entries i) then
         RTE.Records.CreationDuplicateField fieldName |> RTE.Record |> raiseRTE
 
-      match findExpectedField expectedFields fieldName with
+      match findFieldIn expectedFields fieldName with
       | ValueNone ->
         RTE.Records.CreationFieldNotExpected fieldName |> RTE.Record |> raiseRTE
 
@@ -1933,7 +1925,7 @@ module DvalCreator =
   let rec private updateRecordFields
     (types : Types)
     (threadID : ThreadID)
-    (expectedFields : NEList<TypeDeclaration.RecordField>)
+    (expectedFields : List<TypeDeclaration.RecordField>)
     (updates : (struct (string * Dval))[])
     (i : int)
     (fieldsSoFar : (struct (string * Dval))[])
@@ -1950,7 +1942,7 @@ module DvalCreator =
       if namedBefore updates fieldName i then
         RTE.Records.UpdateDuplicateField fieldName |> RTE.Record |> raiseRTE
 
-      match findExpectedField expectedFields fieldName with
+      match findFieldIn expectedFields fieldName with
       | ValueNone ->
         RTE.Records.UpdateFieldNotExpected fieldName |> RTE.Record |> raiseRTE
 
@@ -2050,13 +2042,13 @@ module DvalCreator =
   let private finishRecord
     (sourceTypeName : FQTypeName.FQTypeName)
     (resolvedTypeName : FQTypeName.FQTypeName)
-    (expectedFields : NEList<TypeDeclaration.RecordField>)
+    (expectedFields : List<TypeDeclaration.RecordField>)
     (entries : (struct (string * Dval))[])
     (finalTypeArgs : List<string * ValueType>)
     : Dval =
     // Every field given is a declared one and none is given twice, so none is missing exactly
     // when there are as many as were declared.
-    if entries.Length = NEList.length expectedFields then
+    if entries.Length = List.length expectedFields then
       DRecord(
         sourceTypeName,
         resolvedTypeName,
@@ -2066,7 +2058,7 @@ module DvalCreator =
     else
       match
         expectedFields
-        |> NEList.find (fun f -> RecordFields.indexOf entries f.name < 0)
+        |> List.tryFind (fun f -> RecordFields.indexOf entries f.name < 0)
       with
       | Some missing ->
         RTE.Records.CreationMissingField missing.name |> RTE.Record |> raiseRTE
@@ -2083,7 +2075,7 @@ module DvalCreator =
     (fields : (struct (string * Dval))[])
     (resolvedTypeName : FQTypeName.FQTypeName)
     (resolvedTypeArgs : List<string * ValueType>)
-    (expectedFields : NEList<TypeDeclaration.RecordField>)
+    (expectedFields : List<TypeDeclaration.RecordField>)
     : Dval =
     let tst =
       resolvedTypeArgs |> List.fold (fun acc (name, vt) -> TST.add name vt acc) tst
@@ -2157,7 +2149,7 @@ module DvalCreator =
     (currentFields : RecordFields)
     (fieldUpdates : (struct (string * Dval))[])
     (resolvedTypeArgs : List<string * ValueType>)
-    (expectedFields : NEList<TypeDeclaration.RecordField>)
+    (expectedFields : List<TypeDeclaration.RecordField>)
     : Dval =
     // A record built outside the interpreter (by a builtin, or converted from an F# value) can
     // carry no type args for a generic type. Treat each as unknown and let the update infer it,

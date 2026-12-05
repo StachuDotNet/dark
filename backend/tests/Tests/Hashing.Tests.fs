@@ -166,7 +166,7 @@ let private typeHashTests =
         let typ =
           makeType (
             PT.TypeDeclaration.Record(
-              NEList.singleton { name = "x"; typ = PT.TInt64; description = "field" }
+              [ { name = "x"; typ = PT.TInt64; description = "field" } ]
             )
           )
         let h1 = Hashing.computeTypeHash Hashing.Normal typ
@@ -178,13 +178,13 @@ let private typeHashTests =
         let typ1 =
           makeType (
             PT.TypeDeclaration.Record(
-              NEList.singleton { name = "x"; typ = PT.TInt64; description = "" }
+              [ { name = "x"; typ = PT.TInt64; description = "" } ]
             )
           )
         let typ2 =
           makeType (
             PT.TypeDeclaration.Record(
-              NEList.singleton { name = "y"; typ = PT.TString; description = "" }
+              [ { name = "y"; typ = PT.TString; description = "" } ]
             )
           )
         let h1 = Hashing.computeTypeHash Hashing.Normal typ1
@@ -197,7 +197,7 @@ let private typeHashTests =
       test "the description does not affect the hash" {
         let def =
           PT.TypeDeclaration.Record(
-            NEList.singleton { name = "a"; typ = PT.TBool; description = "" }
+            [ { name = "a"; typ = PT.TBool; description = "" } ]
           )
         let typ1 = { makeType def with description = "first" }
         let typ2 = { makeType def with description = "second" }
@@ -213,13 +213,13 @@ let private typeHashTests =
         let typ1 =
           makeType (
             PT.TypeDeclaration.Record(
-              NEList.singleton { name = "a"; typ = PT.TBool; description = "first" }
+              [ { name = "a"; typ = PT.TBool; description = "first" } ]
             )
           )
         let typ2 =
           makeType (
             PT.TypeDeclaration.Record(
-              NEList.singleton { name = "a"; typ = PT.TBool; description = "second" }
+              [ { name = "a"; typ = PT.TBool; description = "second" } ]
             )
           )
         let h1 = Hashing.computeTypeHash Hashing.Normal typ1
@@ -762,17 +762,14 @@ let private sccBatchTests =
         let typ =
           { (makeType (
               PT.TypeDeclaration.Record(
-                NEList.ofListUnsafe
-                  ""
-                  []
-                  [ { name = "value"; typ = PT.TInt64; description = "" }
-                    { name = "next"
-                      typ =
-                        PT.TCustomType(
-                          PT.NameResolution.ok (PT.FQTypeName.fqPackage idTStr),
-                          []
-                        )
-                      description = "" } ]
+                [ { name = "value"; typ = PT.TInt64; description = "" }
+                  { name = "next"
+                    typ =
+                      PT.TCustomType(
+                        PT.NameResolution.ok (PT.FQTypeName.fqPackage idTStr),
+                        []
+                      )
+                    description = "" } ]
               )
             )) with
               hash = idT }

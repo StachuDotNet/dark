@@ -146,8 +146,7 @@ let private darkShape (decl : PT.TypeDeclaration.T) : Shape =
   | PT.TypeDeclaration.Definition.Alias _ -> alias
   | PT.TypeDeclaration.Definition.Record fields ->
     { kind = "record"
-      members =
-        fields |> NEList.toList |> List.map (fun f -> (f.name, 0)) |> Map.ofList }
+      members = fields |> List.map (fun f -> (f.name, 0)) |> Map.ofList }
   | PT.TypeDeclaration.Definition.Enum cases ->
     { kind = "union"
       members =

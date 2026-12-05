@@ -3170,6 +3170,7 @@ let customTypeDoc(
   : Stdlib.Pretty.Doc =
   match d.definition with
   | Alias(typeRef) -> typeReferenceDoc(ctx, typeRef)
+  | Record([]) -> Stdlib.Pretty.text("{}")
   | Record(fields) ->
     let fieldsPart =
       fields

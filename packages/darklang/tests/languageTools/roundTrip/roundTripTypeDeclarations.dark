@@ -59,6 +59,8 @@ test typeDeclarationsUnit =
         "type Generic<'a> = { x: 'a }",
         "type Generic<'a> =\n  { x: 'a }")
 
+      roundTrip("record, no fields", "type Empty = {}", "type Empty =\n  {}")
+
       roundTrip(
         "record, 1 field",
         "type Person = {name: String}",

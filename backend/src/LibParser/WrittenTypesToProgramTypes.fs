@@ -1026,7 +1026,7 @@ module TypeDeclaration =
         PT.TypeDeclaration.Alias typ
 
       | WT.TypeDeclaration.Record fields ->
-        let fields = NEList.map (RecordField.toPT pm onMissing currentModule) fields
+        let fields = List.map (RecordField.toPT pm onMissing currentModule) fields
         PT.TypeDeclaration.Record fields
 
       | WT.TypeDeclaration.Enum cases ->

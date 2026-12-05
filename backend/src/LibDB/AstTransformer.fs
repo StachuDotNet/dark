@@ -619,7 +619,7 @@ let private transformTypeDefinition
 
   | PT.TypeDeclaration.Record fields ->
     PT.TypeDeclaration.Record(
-      fields |> NEList.map (fun f -> { f with typ = transformTypeRef mapping f.typ })
+      fields |> List.map (fun f -> { f with typ = transformTypeRef mapping f.typ })
     )
 
   | PT.TypeDeclaration.Enum cases ->

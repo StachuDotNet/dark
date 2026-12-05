@@ -530,9 +530,7 @@ module AliasChecks =
         testTask "aliases of records and enums use the nominal fast path" {
           let target = reference targetName []
           let cases =
-            [ RT.TypeDeclaration.Record(
-                NEList.singleton { name = "field"; typ = RT.TInt64 }
-              ),
+            [ RT.TypeDeclaration.Record([ { name = "field"; typ = RT.TInt64 } ]),
               RT.DRecord(
                 targetName,
                 targetName,

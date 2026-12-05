@@ -3837,10 +3837,6 @@ module RuntimeError =
 
 
   module Records =
-    // CLEANUP _maybe_ "Record must have at least one field" (Q: for defs, or instances?)
-    // I'm not totally convinced, though - `type WIP = {}` seems useful.
-    // Later note -- this^ should be in some separate error tree for _dev-time_ errors
-
     type Error =
       // -- Creation --
       | CreationTypeNotRecord of name : FQTypeName.FQTypeName
@@ -4166,7 +4162,7 @@ module TypeDeclaration =
 
   type Definition =
     | Alias of TypeReference
-    | Record of NEList<RecordField>
+    | Record of List<RecordField>
     | Enum of NEList<EnumCase>
 
   type T = { typeParams : List<string>; definition : Definition }
