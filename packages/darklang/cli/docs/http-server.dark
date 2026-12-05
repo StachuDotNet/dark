@@ -158,9 +158,17 @@ since it may carry a token. Not in the defaults:
 `Access-Control-Allow-Origin` to everything else it sends one.
 
 `Server: darklang` is on every response whatever the list. Behind a proxy that
-sets `X-Forwarded-Proto`, add `Middleware.trustForwardedProto()` so the handler
-sees the `https://` url the client used; it is not a default, since any client
-can send that header.
+sets `X-Forwarded-Proto` and `X-Forwarded-Host`, add
+`Middleware.trustForwardedProto()` and `Middleware.trustForwardedHost()` so the
+handler sees the `https://example.com` url the client used (`dark serve
+--behind-proxy` adds both); neither is a default, since any client can send
+those headers. A server bound to 127.0.0.1 answers only `Host: localhost` or
+`127.0.0.1`, which keeps a web page from reaching it through DNS rebinding, so
+the proxy sends that Host; in Caddy:
+
+  reverse_proxy localhost:9000 {
+    header_up Host {upstream_hostport}
+  }
 
 Change the list with a record update:
 

@@ -67,3 +67,14 @@ test aRouteTheRouterDoesNotHaveIsItsAnswer = Instance.withInstance(fun i ->
   Stdlib.Test.all(
     [ Instance.exitedWith(code, 0, "a 404 is an answer, not a failure")
       Instance.says(out, "404 Not Found", "the status") ]))
+
+
+test serveTakesBehindProxy =
+  let parse = fun args ->
+    Cli.Http.Serve.parseArgs(args, Cli.Http.Serve.defaultArgs())
+
+  Stdlib.Test.all(
+    [ (parse([ "My.router", "--behind-proxy" ])).behindProxy
+      |> Stdlib.Test.equal(true)
+
+      (parse([ "My.router" ])).behindProxy |> Stdlib.Test.equal(false) ])

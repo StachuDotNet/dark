@@ -207,6 +207,38 @@ test forwardedProtoRewritesTheUrl =
       urlFor([]) |> Stdlib.Test.equal("http://a.test:8080/p?q=1") ])
 
 
+test forwardedHostRewritesTheUrl =
+  let urlFor = fun headers ->
+    Stdlib.Utf8.decodeWithReplacement(
+      (__run(
+         [ Stdlib.HttpServer.Middleware.trustForwardedHost() ],
+         __req("http://localhost:8080/p?q=1", headers))).body)
+
+  Stdlib.Test.all(
+    [ urlFor([ ("X-Forwarded-Host", "example.com") ])
+      |> Stdlib.Test.equal("http://example.com/p?q=1")
+
+      urlFor([ ("x-forwarded-host", " example.com:8443, proxy.internal ") ])
+      |> Stdlib.Test.equal("http://example.com:8443/p?q=1")
+
+      urlFor([ ("X-Forwarded-Host", "") ])
+      |> Stdlib.Test.equal("http://localhost:8080/p?q=1")
+
+      urlFor([]) |> Stdlib.Test.equal("http://localhost:8080/p?q=1") ])
+
+
+test forwardedProtoAndHostTogether =
+  Stdlib.Utf8.decodeWithReplacement(
+    (__run(
+       [ Stdlib.HttpServer.Middleware.trustForwardedProto()
+         Stdlib.HttpServer.Middleware.trustForwardedHost() ],
+       __req(
+         "http://localhost:8080/p",
+         [ ("X-Forwarded-Proto", "https")
+           ("X-Forwarded-Host", "example.com") ]))).body)
+  |> Stdlib.Test.equal("https://example.com/p")
+
+
 test logRequestsPassesTheResponseThrough =
   let r =
     __run(

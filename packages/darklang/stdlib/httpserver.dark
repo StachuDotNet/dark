@@ -258,6 +258,35 @@ module Middleware =
         req)
 
 
+  /// A request that came through a proxy naming the host the client asked for
+  /// ({{X-Forwarded-Host}}) has its url's host and port rewritten to that one. Not in
+  /// <fn defaults>, for the reason <fn trustForwardedProto> is not.
+  let trustForwardedHost(): Middleware =
+    onRequest(fun req ->
+      let forwarded =
+        List.findFirst(req.headers, fun h ->
+          String.toLowercase(Tuple2.first(h)) == "x-forwarded-host")
+
+      match forwarded with
+      | None -> req
+      | Some((_, value)) ->
+        // a proxy chain lists every hop; the first is the client's
+        let first =
+          value
+          |> String.split(",")
+          |> List.head
+          |> Option.withDefault("")
+          |> String.trim
+
+        match Url.parse(req.url), Url.parse($"http://{first}/") with
+        | Ok(u), Ok(f) ->
+          match f.host with
+          | Some(h) when h != "" ->
+            { req with url = Url.toString({ u with host = f.host, port = f.port }) }
+          | _ -> req
+        | _ -> req)
+
+
   /// A line on stderr per request the handler answers: method, path, status and how long it
   /// took, as {{[HttpServer] GET /a 200 3ms}}. The query is left out, since it may carry a
   /// token. In <fn defaults>. A response the server writes itself (a body over the limit, a
