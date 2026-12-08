@@ -147,7 +147,10 @@ let request(
   let n = Stdlib.List.length(tools)
   // a declined request is re-run on a fallback model chosen by the API; Haiku has none
   let fallbacks =
-    if Stdlib.String.startsWith(config.model, "claude-haiku") then
+    if
+      Stdlib.String.startsWith(config.model, "claude-haiku")
+      || Stdlib.Bool.not(Stdlib.String.startsWith(config.model, "claude-"))
+    then
       []
     else
       [ ("fallbacks", str("default")) ]

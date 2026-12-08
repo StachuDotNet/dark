@@ -77,13 +77,19 @@ let settings : List<string> =
     "trace.keep"
     "trace.maxMb"
     "instance.name"
-    "agent.baseUrl" ]
+    "agent.baseUrl"
+    "agent.ladder" ]
 
-/// The settings that open HTTP's network guard or decide what traces record. They are the
+/// The settings that open HTTP's network guard, decide what traces record, or where the agent's
+/// calls (and key) go. They are the
 /// person's to change, like the permission policy: `dark config set` or the `DARK_CONFIG_*`
 /// variables, never code Dark runs, whatever that code was granted.
 let personOnly : List<string> =
-  [ "http.loopback"; "http.private"; "trace.record"; "agent.baseUrl" ]
+  [ "http.loopback"
+    "http.private"
+    "trace.record"
+    "agent.baseUrl"
+    "agent.ladder" ]
 
 /// Records only a person writes, through the CLI: a code approval, and an access request, which
 /// an agent files and a person answers. Code an agent runs must not approve or grant for itself.
@@ -185,6 +191,11 @@ let check
       Ok()
     else
       Error $"{key} is an http:// or https:// address, not {value}"
+  elif key = "agent.ladder" then
+    if value.Split ',' |> Array.exists (fun (m : string) -> m.Trim() <> "") then
+      Ok()
+    else
+      Error $"{key} is model names separated by commas, cheapest first"
   elif key = "instance.id" then
     Error "instance.id is made once for this install, and cannot be set"
   elif key = "current_branch" || key = "current_branch_name" then

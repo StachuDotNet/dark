@@ -97,6 +97,8 @@ let tests =
         Expect.isOk (check "instance.name" "laptop") "a name"
         Expect.isOk (check "agent.baseUrl" "http://127.0.0.1:8742") "an address"
         Expect.isError (check "agent.baseUrl" "127.0.0.1:8742") "with its scheme"
+        Expect.isOk (check "agent.ladder" "local:qwen3-8b,claude-opus-5-5") "a ladder"
+        Expect.isError (check "agent.ladder" " , ") "with a model on it"
       }
 
       testTask "instance.id is made once, and kept" {

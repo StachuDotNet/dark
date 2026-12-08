@@ -106,7 +106,12 @@ let settings(): List<Setting> =
     Setting
       { key = "agent.baseUrl"
         what = "Where `agent` sends its model calls (the API key goes there too)"
-        byDefault = "https://api.anthropic.com" } ]
+        byDefault = "https://api.anthropic.com" }
+
+    Setting
+      { key = "agent.ladder"
+        what = "Models `agent` tries, cheapest first, moving up when Dark's checks keep failing"
+        byDefault = "none: one model" } ]
 
 
 /// One row of `config list`: the value in effect, and where it came from.

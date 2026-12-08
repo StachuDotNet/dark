@@ -56,6 +56,9 @@ type Options =
 
     baseUrl: String
 
+    /// models to try, cheapest first, moving up when Dark's checks keep failing; empty: `model` only
+    ladder: List<String>
+
     effort: String
 
     toolset: Toolset
@@ -430,6 +433,29 @@ let compact(run: Run, messages: List<Agent.Message>): (Run * List<Agent.Message>
     | _ -> (r, messages)
 
 
+/// What the model before this one got wrong: the last few failed tool results and checks, for
+/// the model that takes over.
+let missesNote(messages: List<Agent.Message>): String =
+  let misses =
+    messages
+    |> Stdlib.List.map(fun m ->
+      m.content
+      |> Stdlib.List.filterMap(fun b ->
+        match b with
+        | ToolResult(_id, content, true) -> Some(Stdlib.String.first(content, 800))
+        | Text(t) when m.role == Agent.Role.User -> Some(Stdlib.String.first(t, 800))
+        | _ -> None))
+    |> Stdlib.List.flatten
+    |> Stdlib.List.drop(1)
+
+  let last = misses |> Stdlib.List.reverse |> Stdlib.List.take(3) |> Stdlib.List.reverse
+  Stdlib.String.join(
+    Stdlib.List.prepend(
+      last,
+      "A cheaper model worked on this first and did not get it to pass Dark's checks. What it last got back:"),
+    "\n\n")
+
+
 let save(run: Run): Run =
   let conversation =
     { withMessages(run.conversation, run.loop.messages) with usage = run.loop.usage }
@@ -479,6 +505,17 @@ let perform(run: Run, command: Agent.Command): Run =
   | Compact(messages) ->
     let (r, compacted) = compact(run, messages)
     feed(r, Agent.Event.Compacted(compacted))
+  | Climb(model, messages) ->
+    let _ =
+      if run.format == Format.PlainText then Stdlib.printErrorLine($"· up the ladder: {model}") else ()
+
+    let provider =
+      match run.provider with
+      | Live(config) -> Provider.Live({ config with model = model })
+      | other -> other
+
+    let r = { run with provider = provider }
+    feed(r, Agent.Event.Climbed([ compactedFirst(r, messages, missesNote(messages)) ]))
   | Finish(ending) -> { run with ending = Some(ending) }
 
 
@@ -500,7 +537,11 @@ let parseArgs(args: List<String>, o: Options): Result<Options, String> =
   | [] -> Ok(o)
   | ["-p", ...rest] -> parseArgs(rest, o)
   | ["--print", ...rest] -> parseArgs(rest, o)
-  | ["--model", m, ...rest] -> parseArgs(rest, { o with model = m })
+  | ["--model", m, ...rest] -> parseArgs(rest, { o with model = m, ladder = [] })
+  | ["--ladder", models, ...rest] ->
+    match ladderOf(models) with
+    | [] -> Error($"--ladder takes model names separated by commas, not {models}")
+    | ladder -> parseArgs(rest, { o with ladder = ladder })
   | ["--small-model", m, ...rest] -> parseArgs(rest, { o with smallModel = m })
   | ["--resume", id, ...rest] -> parseArgs(rest, { o with resume = Some(id) })
   | ["--continue", ...rest] ->
@@ -594,6 +635,10 @@ let defaultOptions(): Options =
       baseUrl =
         LanguageTools.LocalStore.configGet("agent.baseUrl")
         |> Stdlib.Option.withDefault("https://api.anthropic.com")
+      ladder =
+        LanguageTools.LocalStore.configGet("agent.ladder")
+        |> Stdlib.Option.map(fun l -> ladderOf(l))
+        |> Stdlib.Option.withDefault([])
       effort = "high"
       toolset = Toolset.StoreTools
       checks = 2
@@ -766,8 +811,21 @@ let execute(state: AppState, args: List<String>): AppState =
   run(state, args)
 
 
+let ladderOf(models: String): List<String> =
+  Stdlib.String.split(models, ",")
+  |> Stdlib.List.map(fun m -> Stdlib.String.trim(m))
+  |> Stdlib.List.filter(fun m -> m != "")
+
+
+/// A ladder's first model is the one the run starts on.
+let onLadder(o: Options): Options =
+  match o.ladder with
+  | [first, ..._] -> { o with model = first }
+  | [] -> o
+
+
 let run(state: AppState, args: List<String>): AppState =
-  match parseArgs(args, defaultOptions()) with
+  match parseArgs(args, defaultOptions()) |> Stdlib.Result.map(fun o -> onLadder(o)) with
   | Error(why) ->
     printErr(why)
     { state with exitCode = 2 }
@@ -914,7 +972,7 @@ let prepare(state: AppState, o: Options, text: TextShown): Result<Run, String> =
     let loop = Agent.start(Sessions.messagesOf(conversation), o.maxTurns)
     Ok(
       Run
-        { loop = { loop with checksLeft = o.checks, compactAt = o.compactAt }
+        { loop = { loop with checksLeft = o.checks, compactAt = o.compactAt, ladder = o.ladder }
           queue = []
           ctx = ctx
           conversation = conversation
@@ -1324,6 +1382,9 @@ let help(_state: AppState): String =
     "  --rerun <id>               run session <id>'s model turns again on a new branch, against today's code"
     "                             and tools, and say which tool results changed"
     "  --base-url <url>           the Messages API's address (default: config agent.baseUrl, else https://api.anthropic.com)"
+    "  --ladder <m1,m2,...>       start on m1 and move up a model when Dark's checks keep failing: three"
+    "                             failed tools, a failed done-check, a failed call, or 12 calls on one model"
+    "                             (default: config agent.ladder; --model runs one model)"
     ""
     "The API key is read from secrets/anthropic.key beside the store." ]
   |> Stdlib.String.join("\n")

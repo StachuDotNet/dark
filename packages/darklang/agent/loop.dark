@@ -83,6 +83,9 @@ type Event =
   /// A person said something to the session (`dark session say`): it goes with the next message.
   | Heard(String)
 
+  /// The conversation the next model up the ladder starts from.
+  | Climbed(messages: List<Message>)
+
 
 /// How the session ended, for the runner's last word and its exit code.
 type Ending =
@@ -107,6 +110,9 @@ type Command =
   /// replace the conversation with a shorter one; the runner answers with `Compacted`
   | Compact(List<Message>)
 
+  /// go on with <param model>, from a fresh conversation; the runner answers with `Climbed`
+  | Climb(model: String, messages: List<Message>)
+
   | Finish(Ending)
 
 
@@ -122,6 +128,8 @@ type Status =
   | Checking(answer: String)
 
   | Compacting
+
+  | Climbing
 
   | Done(Ending)
 
@@ -151,7 +159,20 @@ type State =
     compactedAt: Int64
 
     /// what a person said to the session that the model has not been sent yet
-    heard: List<String> }
+    heard: List<String>
+
+    /// models to try, cheapest first; empty means one model for the whole run
+    ladder: List<String>
+
+    /// where on the ladder the run is
+    rung: Int64
+
+    /// Dark's checks that failed on this rung: a tool that failed (a save that does not parse or
+    /// typecheck, a failing test, a malformed call)
+    misses: Int64
+
+    /// model calls on this rung
+    rungTurns: Int64 }
 
 
 let noUsage(): Usage =
@@ -169,7 +190,11 @@ let start(messages: List<Message>, maxTurns: Int64): State =
       compactAt = 0
       lastInput = 0
       compactedAt = -1000
-      heard = [] }
+      heard = []
+      ladder = []
+      rung = 0
+      misses = 0
+      rungTurns = 0 }
 
 
 let addUsage(a: Usage, b: Usage): Usage =
@@ -208,8 +233,30 @@ let callModel(state: State): (State * List<Command>) =
     finish(state, Ending.TurnLimit(state.turns))
   else
     (
-      { state with status = Status.WaitingForModel, turns = state.turns + 1 },
+      { state with
+          status = Status.WaitingForModel
+          turns = state.turns + 1
+          rungTurns = state.rungTurns + 1 },
       [ Command.CallModel(state.messages) ])
+
+
+/// Misses on one rung before the run moves up the ladder.
+val missesToClimb = 3
+
+/// Model calls on one rung before the run moves up the ladder.
+val turnsToClimb = 12
+
+
+let canClimb(state: State): Bool =
+  state.rung + 1 < Stdlib.List.length(state.ladder)
+
+
+/// Move up the ladder: the next model starts from a fresh conversation the runner writes.
+let climb(state: State): (State * List<Command>) =
+  match Stdlib.List.getAt(state.ladder, state.rung + 1) with
+  | Some(model) ->
+    ({ state with status = Status.Climbing }, [ Command.Climb(model, state.messages) ])
+  | None -> callModel(state)
 
 
 let append(state: State, m: Message): State =
@@ -239,6 +286,11 @@ val roundsBetweenCompactions = 4
 /// past `compactAt`, otherwise ask the model again.
 let continueAfterTools(state: State): (State * List<Command>) =
   if
+    canClimb(state)
+    && (state.misses >= missesToClimb || state.rungTurns >= turnsToClimb)
+  then
+    climb(state)
+  else if
     state.compactAt > 0
     && state.lastInput > state.compactAt
     && state.turns - state.compactedAt >= roundsBetweenCompactions
@@ -289,11 +341,13 @@ let step(state: State, event: Event): (State * List<Command>) =
       let ids = uses |> Stdlib.List.map(fun((id, _name, _input)) -> id)
       let runs = uses |> Stdlib.List.map(fun((id, name, input)) -> Command.RunTool(id, name, input))
       ({ state with status = Status.WaitingForTools(ids, []) }, Stdlib.List.concat(shown, runs))
+  | WaitingForModel, ModelFailed(_) when canClimb(state) -> climb(state)
   | WaitingForModel, ModelFailed(why) -> finish(state, Ending.Failed(why))
   | WaitingForTools(pending, results), ToolFinished(id, output)
     when Stdlib.List.contains(pending, id) ->
     let results = Stdlib.List.append(results, Block.ToolResult(id, output.text, output.isError))
     let pending = pending |> Stdlib.List.filter(fun p -> p != id)
+    let state = if output.isError then { state with misses = state.misses + 1 } else state
     if Stdlib.List.isEmpty(pending) then
       // every result goes back in one message, in the order the model asked
       let (state, content) = withHeard(state, results)
@@ -303,10 +357,25 @@ let step(state: State, event: Event): (State * List<Command>) =
     else
       ({ state with status = Status.WaitingForTools(pending, results) }, [])
   | Checking(answer), Checked(None) -> finish(state, Ending.Answered(answer))
+  | Checking(_), Checked(Some(problem)) when canClimb(state) ->
+    // the cheaper model's answer did not pass: the next one up takes over
+    climb(append(state, userText(problem)))
   | Checking(_), Checked(Some(problem)) ->
     let m = userText(problem)
     let (s, commands) = callModel(append({ state with checksLeft = state.checksLeft - 1 }, m))
     (s, Stdlib.List.concat([ Command.Show(m), Command.Save ], commands))
+  | Climbing, Climbed(messages) ->
+    let climbed =
+      { state with
+          messages = messages
+          rung = state.rung + 1
+          misses = 0
+          rungTurns = 0
+          lastInput = 0
+          compactedAt = state.turns }
+
+    let (s, commands) = callModel(climbed)
+    (s, Stdlib.List.prepend(commands, Command.Save))
   | Compacting, Compacted(messages) ->
     let (s, commands) =
       callModel({ state with messages = messages, lastInput = 0, compactedAt = state.turns })
