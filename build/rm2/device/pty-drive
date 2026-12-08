@@ -62,6 +62,10 @@ for line in lines:
     os.write(fd, keys.encode() + (b"" if line.endswith(("\\e", "\\t")) else b"\r"))
     alive = drain(wait)
     out.extend(f"\n[pty-drive: '{line}' last output {max(0.0, last[0] - t):.2f}s after the keys]\n".encode())
+# closing the terminal hangs the command up: give a quiet one <wait> s more to finish
+end = time.time() + wait
+while alive and time.time() < end and os.waitpid(pid, os.WNOHANG) == (0, 0):
+    alive = drain(0.5)
 text = out.decode("utf-8", "replace")
 if not raw:
     text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b[()][A-Z0-9]|\x1b[=>]|\r", "", text)
