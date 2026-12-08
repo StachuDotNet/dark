@@ -95,6 +95,8 @@ let tests =
         Expect.isOk (check "test.anything" "") "a test key may hold empty"
         Expect.isError (check "instance.name" "  ") "a name is not blank"
         Expect.isOk (check "instance.name" "laptop") "a name"
+        Expect.isOk (check "agent.baseUrl" "http://127.0.0.1:8742") "an address"
+        Expect.isError (check "agent.baseUrl" "127.0.0.1:8742") "with its scheme"
       }
 
       testTask "instance.id is made once, and kept" {

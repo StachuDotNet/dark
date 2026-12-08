@@ -27,7 +27,8 @@ system prompt, the last tool and the last message; `output_config.effort`; serve
 `fallbacks`), and a fold of the SSE events into a `Reply`. The fold is pure, so a recorded stream
 tests it; `--replay <file>` runs a whole session from recorded streams. A 429, 5xx or overloaded
 answer is retried after 2, 4 and 8 seconds. The key is read from `secrets/anthropic.key` beside the
-store.
+store. Calls go to `dark config set agent.baseUrl <url>` when that is set (a proxy that adds the
+key, say), and `--base-url` picks one for a single run.
 
 ## Tools and effects
 

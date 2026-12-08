@@ -57,7 +57,7 @@ let unset (key : string) : unit =
 
 
 /// The keys a person sets with `dark config set`. Each is read by something: the boot
-/// (`startupSettings` in `Cli.fs`), `serve`, the HTTP guard, or the workbench header.
+/// (`startupSettings` in `Cli.fs`), `serve`, the HTTP guard, the workbench header, or `agent`.
 let settings : List<string> =
   [ "exec.workers"
     "exec.policy"
@@ -76,12 +76,14 @@ let settings : List<string> =
     "trace.maxEvents"
     "trace.keep"
     "trace.maxMb"
-    "instance.name" ]
+    "instance.name"
+    "agent.baseUrl" ]
 
 /// The settings that open HTTP's network guard or decide what traces record. They are the
 /// person's to change, like the permission policy: `dark config set` or the `DARK_CONFIG_*`
 /// variables, never code Dark runs, whatever that code was granted.
-let personOnly : List<string> = [ "http.loopback"; "http.private"; "trace.record" ]
+let personOnly : List<string> =
+  [ "http.loopback"; "http.private"; "trace.record"; "agent.baseUrl" ]
 
 /// Records only a person writes, through the CLI: a code approval, and an access request, which
 /// an agent files and a person answers. Code an agent runs must not approve or grant for itself.
@@ -178,6 +180,11 @@ let check
       Error $"{key} names a package function, and {value} is not one on main"
   elif key = "instance.name" then
     if value.Trim() = "" then Error $"{key} needs a name" else Ok()
+  elif key = "agent.baseUrl" then
+    if value.StartsWith "http://" || value.StartsWith "https://" then
+      Ok()
+    else
+      Error $"{key} is an http:// or https:// address, not {value}"
   elif key = "instance.id" then
     Error "instance.id is made once for this install, and cannot be set"
   elif key = "current_branch" || key = "current_branch_name" then

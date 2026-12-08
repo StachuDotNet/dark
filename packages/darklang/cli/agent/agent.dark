@@ -591,7 +591,9 @@ let defaultOptions(): Options =
       format = Format.PlainText
       maxTurns = 200
       replay = None
-      baseUrl = "https://api.anthropic.com"
+      baseUrl =
+        LanguageTools.LocalStore.configGet("agent.baseUrl")
+        |> Stdlib.Option.withDefault("https://api.anthropic.com")
       effort = "high"
       toolset = Toolset.StoreTools
       checks = 2
@@ -1321,7 +1323,7 @@ let help(_state: AppState): String =
     "                             answer (`dark sessions`), then shelve it (default 120)"
     "  --rerun <id>               run session <id>'s model turns again on a new branch, against today's code"
     "                             and tools, and say which tool results changed"
-    "  --base-url <url>           the Messages API's address (default https://api.anthropic.com)"
+    "  --base-url <url>           the Messages API's address (default: config agent.baseUrl, else https://api.anthropic.com)"
     ""
     "The API key is read from secrets/anthropic.key beside the store." ]
   |> Stdlib.String.join("\n")
