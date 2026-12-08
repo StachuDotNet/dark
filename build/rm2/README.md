@@ -16,7 +16,7 @@ Everything lives in `/home/root/dark-rm` on the device. Nothing outside it is to
 /home/root/dark-rm/bin/dark
 ```
 
-The first run unpacks the store (about 45 s). After that a command starts in about 0.6 s.
+The first run unpacks the store (about 45 s). After that a command starts in about 0.3 s.
 
 Bare `dark` is the REPL: type Dark or a command, one line at a time. A new store offers its
 first steps on an empty line (enter runs the dim suggestion):
@@ -84,7 +84,7 @@ replaced. It also means the build only runs from `/home/root/dark-rm`.
 
 | build | time | RSS |
 |---|---|---|
-| this one (NativeAOT, with onboarding) | 0.6 s | 130 MB |
+| this one (NativeAOT, with onboarding) | 0.28 s | not measured |
 | main alone, NativeAOT | 0.28 s | 120 MB |
 | main alone, ReadyToRun | 5.1 s | 202 MB |
 | the August build (`/home/root/darklang`) | 0.31 s | 121 MB |
