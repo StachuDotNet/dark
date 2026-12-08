@@ -472,7 +472,7 @@ let runAdded(state: AppState, e: Extension, c: Command, args: List<String>): App
     state,
     [],
     [ c.run, ...args ],
-    Run.Options { allowHarmful = false, sandbox = false, grants = grantsFor(e) },
+    Run.Options { allowHarmful = false, grants = grantsFor(e) },
     Run.Stats.WithoutStats)
 
 

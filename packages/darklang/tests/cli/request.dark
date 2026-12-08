@@ -79,7 +79,7 @@ test serveTakesAllowHost =
 
       Cli.Accepts.check(
         "serve",
-        Cli.Registry.acceptsServe(),
+        Cli.Extensions.HttpServer.acceptsServe(),
         [ "My.router", "--allow-host", "a.test" ])
       |> Stdlib.Test.equal(None)
 

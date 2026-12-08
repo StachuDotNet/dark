@@ -20,10 +20,10 @@ let takesFlag(accepts: Accepts.Accepts, flag: String): Bool =
     || Stdlib.List.any(named, fun((_, sub)) -> takesFlag(sub, flag))
 
 
-/// The commands that take `--json`, by name, in registry order, wrapped at 80 columns.
+/// The kernel commands that take `--json`, by name, in registry order, wrapped at 80 columns.
 let jsonCommands(): String =
   let names =
-    Registry.allCommands()
+    Registry.kernelCommands()
     |> Stdlib.List.filter(fun command -> takesFlag(command.accepts(), "--json"))
     |> Stdlib.List.map(fun command -> $"`{command.name}`")
 
@@ -64,10 +64,10 @@ let wrapUnder(column: Int64, text: String): String =
   |> Stdlib.String.join("\n" + Stdlib.String.padEnd("", ' ', column))
 
 
-/// Every command, in the groups `dark help` shows, from the registry: name, description and
+/// Every kernel command, in the groups `dark help` shows, from the registry: name, description and
 /// aliases. A long description wraps under itself, so the page fits 80 columns once indented.
 let commandIndex(): String =
-  let commands = Registry.allCommands()
+  let commands = Registry.kernelCommands()
   let groups = Registry.commandGroups()
   let width =
     groups
@@ -98,7 +98,8 @@ val page =
   """# CLI commands
 
 `dark help` lists all commands. `dark help <command>` shows a command's
-arguments and flags. Running `dark` without arguments opens the workbench.
+arguments and flags. Running `dark` without arguments opens the REPL. This page
+lists the commands every install has; extensions add more (`dark ext`).
 
 Source control in Dark differs from git; see `dark docs scm` before using the
 Changes and Branches commands.
