@@ -167,8 +167,8 @@ type State =
     /// where on the ladder the run is
     rung: Int64
 
-    /// Dark's checks that failed on this rung: a tool that failed (a save that does not parse or
-    /// typecheck, a failing test, a malformed call)
+    /// Dark's checks that failed on this rung: a save that does not parse or typecheck, a failing
+    /// test, a call to a tool that does not exist
     misses: Int64
 
     /// model calls on this rung
@@ -243,6 +243,27 @@ let callModel(state: State): (State * List<Command>) =
 /// Misses on one rung before the run moves up the ladder.
 val missesToClimb = 3
 
+
+/// The tools whose failure is one of Dark's checks failing. A lookup that finds nothing is not.
+val checkTools = [ "dark", "define_fn", "define_module", "edit_fn", "typecheck", "test" ]
+
+
+/// Whether the result of call <param id> is a check that failed.
+let missed(state: State, id: String, output: ToolOutput): Bool =
+  let name =
+    state.messages
+    |> Stdlib.List.last
+    |> Stdlib.Option.map(fun m -> toolUses(m.content))
+    |> Stdlib.Option.withDefault([])
+    |> Stdlib.List.findFirst(fun((i, _n, _input)) -> i == id)
+    |> Stdlib.Option.map(fun((_i, n, _input)) -> n)
+    |> Stdlib.Option.withDefault("")
+
+  output.isError
+  && (Stdlib.List.contains(checkTools, name)
+      || Stdlib.String.startsWith(output.text, "no tool named"))
+
+
 /// Model calls on one rung before the run moves up the ladder.
 val turnsToClimb = 12
 
@@ -285,10 +306,7 @@ val roundsBetweenCompactions = 4
 /// The model's turn is over and every tool result is in: compact first when the context has grown
 /// past `compactAt`, otherwise ask the model again.
 let continueAfterTools(state: State): (State * List<Command>) =
-  if
-    canClimb(state)
-    && (state.misses >= missesToClimb || state.rungTurns >= turnsToClimb)
-  then
+  if canClimb(state) && (state.misses >= missesToClimb || state.rungTurns >= turnsToClimb) then
     climb(state)
   else if
     state.compactAt > 0
@@ -347,7 +365,12 @@ let step(state: State, event: Event): (State * List<Command>) =
     when Stdlib.List.contains(pending, id) ->
     let results = Stdlib.List.append(results, Block.ToolResult(id, output.text, output.isError))
     let pending = pending |> Stdlib.List.filter(fun p -> p != id)
-    let state = if output.isError then { state with misses = state.misses + 1 } else state
+    let state =
+      if missed(state, id, output) then
+        { state with misses = state.misses + 1 }
+      else
+        state
+
     if Stdlib.List.isEmpty(pending) then
       // every result goes back in one message, in the order the model asked
       let (state, content) = withHeard(state, results)
