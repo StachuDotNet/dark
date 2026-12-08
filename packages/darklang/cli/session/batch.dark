@@ -167,8 +167,10 @@ let dedent(lines: List<String>): String =
   |> Stdlib.String.join("\n")
 
 
+/// Extensions' commands too, on or off: a line naming an off one is a command, which dispatch refuses
+/// and says how to turn on, not an expression.
 let commandNames(state: AppState): List<String> =
-  state.allCommandsCache
+  (Registry.withAll(state)).allCommandsCache
   |> Stdlib.List.fold([], fun(acc, h) ->
     Stdlib.List.concat(Stdlib.List.append(acc, h.name), h.aliases))
 

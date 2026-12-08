@@ -10,3 +10,5 @@ mkdir -p "$secrets"
 chmod 600 "$secrets/anthropic.key"
 "$dark" config set http.loopback on
 "$dark" config set agent.baseUrl http://127.0.0.1:8742
+# the ai extension may call api.anthropic.com; this lets it reach the proxy instead
+"$dark" permissions allow "http POST http://127.0.0.1:8742/*"
