@@ -107,13 +107,14 @@ let found(
   LanguageTools.PackageManager.Value.findByType(branchId, "", hash)
 
 
-/// Every extension in the store, ours and yours, one per name.
+/// Every extension in the store, ours and yours, one per name. The type is looked up by its exact
+/// location: every start does this, and a name search walks the tree.
 let all(branchId: Uuid): List<Extension> =
-  match Packages.FindValues.resolveTypeHash(
+  match LanguageTools.PackageManager.Type.find(
           branchId,
-          Packages.PackageLocation.Module([]),
-          "Darklang.Cli.Extensions.Extension") with
-  | Ok(hash) ->
+          LanguageTools.ProgramTypes.PackageLocation
+            { owner = "Darklang", modules = [ "Cli", "Extensions" ], name = "Extension" }) with
+  | Some(hash) ->
     found(branchId, hash)
     |> Stdlib.List.map(fun f -> f.value)
     |> Stdlib.List.sortBy(fun e -> e.name)
@@ -122,7 +123,7 @@ let all(branchId: Uuid): List<Extension> =
         kept
       else
         Stdlib.List.append(kept, e))
-  | Error(_) -> []
+  | None -> []
 
 
 /// The fn bound at <param name> now, by a store lookup: no eval, so no trace, on every start.

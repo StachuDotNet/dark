@@ -2,9 +2,10 @@
 /// <fn Print.repr>. Reads the store and runs the F# interpreter, so it runs only in a dark.
 module Darklang.Interpreter.Exprs
 
-/// What the F# interpreter gives for <param code>, or `error`.
+/// What the F# interpreter gives for <param code>, or `error`. The type argument has a name of its
+/// own: `'a` here takes the caller's `'a`, which `List.iter` in <fn main> binds to String.
 let fsharp(names: Dict<String, String>, code: String): String =
-  match Cli.Eval.evaluateValue<'a>(
+  match Cli.Eval.evaluateValue<'fsharpValue>(
           None,
           Load.branchId,
           code,
