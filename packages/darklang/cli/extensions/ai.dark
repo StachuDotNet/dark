@@ -8,15 +8,53 @@ val extension: Extension =
       blurb = "Ask a model from your code, or let an agent work in the store"
       under = ""
       needs = []
-      commands = []
+      commands = [ "agent", "session", "sessions", "approve" ]
       adds = []
       asks = [ "http POST https://api.anthropic.com/*" ]
       settings = []
       installs = ""
       guide = []
       pane = ""
-      handlers = ""
+      handlers = "Darklang.Cli.Extensions.Ai.commands"
       tour = []
       peeks = []
-      fake =
-        "the agent and model calls are not in this build yet; turning it on only records that you want it" }
+      fake = "" }
+
+
+let commands(): List<Registry.CommandHandler> =
+  [ (
+      "agent",
+      "Build what a prompt asks for, in Dark, on a branch of its own",
+      [],
+      Cli.Agent.accepts,
+      Cli.Agent.execute,
+      Cli.Agent.help,
+      Cli.Agent.complete)
+
+    (
+      "session",
+      "Sessions that keep a branch, a location and bindings across batches (`dark @s1`)",
+      [],
+      Sessions.accepts,
+      Sessions.execute,
+      Sessions.help,
+      Sessions.complete)
+
+    (
+      "sessions",
+      "Every session: what it changes, its tests, what it asks for",
+      [],
+      Board.accepts,
+      Board.execute,
+      Board.help,
+      Board.complete)
+
+    (
+      "approve",
+      "Approve what a session changed, item by item, bottom-up; all approved lands it",
+      [],
+      Approvals.accepts,
+      Approvals.execute,
+      Approvals.help,
+      Approvals.complete) ]
+  |> Stdlib.List.map(Registry.handler)

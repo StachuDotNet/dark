@@ -167,7 +167,8 @@ module Registry =
         ("show", Accepts.between(1, 1, []))
         ("revoke-package", Accepts.between(1, 1, []))
         ("approved", Accepts.nothing())
-        ("approvals", Accepts.nothing()) ],
+        ("approvals", Accepts.nothing())
+        ("requests", Requests.accepts()) ],
       Accepts.nothing())
 
 
@@ -664,7 +665,20 @@ module Registry =
           "undeprecate" ])
 
       ("Checking", [ "typecheck", "test" ])
-      ("Running code", [ "eval", "run-script", "compile", "profile", "alias", "ps", "traces" ])
+      (
+        "Running code",
+        [ "eval"
+          "run-script"
+          "session"
+          "sessions"
+          "approve"
+          "agent"
+          "compile"
+          "profile"
+          "alias"
+          "ps"
+          "traces" ])
+
       ("Serving HTTP", [ "serve", "request" ])
       (
         "Changes",

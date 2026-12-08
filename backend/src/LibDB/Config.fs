@@ -57,7 +57,7 @@ let unset (key : string) : unit =
 
 
 /// The keys a person sets with `dark config set`. Each is read by something: the boot
-/// (`startupSettings` in `Cli.fs`), `serve`, the HTTP guard, or the workbench header.
+/// (`startupSettings` in `Cli.fs`), `serve`, the HTTP guard, the workbench header, or `agent`.
 let settings : List<string> =
   [ "exec.workers"
     "exec.policy"
@@ -76,18 +76,30 @@ let settings : List<string> =
     "trace.maxEvents"
     "trace.keep"
     "trace.maxMb"
-    "instance.name" ]
+    "instance.name"
+    "agent.baseUrl"
+    "agent.ladder" ]
 
-/// The settings that open HTTP's network guard, decide what traces record, or say which
-/// extensions are on and what each was allowed. They are the
-/// person's to change, like the permission policy: `dark config set` or the `DARK_CONFIG_*`
-/// variables, never code Dark runs, whatever that code was granted.
+/// The settings that open HTTP's network guard, decide what traces record, say which
+/// extensions are on and what each was allowed, or where the agent's calls (and key) go. They
+/// are the person's to change, like the permission policy: `dark config set` or the
+/// `DARK_CONFIG_*` variables, never code Dark runs, whatever that code was granted.
 let personOnly : List<string> =
   [ "http.loopback"
     "http.private"
     "trace.record"
     "extensions.on"
-    "extensions.granted" ]
+    "extensions.granted"
+    "agent.baseUrl"
+    "agent.ladder" ]
+
+/// Records only a person writes, through the CLI: a code approval, and an access request, which
+/// an agent files and a person answers. Code an agent runs must not approve or grant for itself.
+let private personOnlyPrefixes = [ "approval."; "request." ]
+
+let isPersonOnly (key : string) : bool =
+  List.contains key personOnly
+  || List.exists (fun (p : string) -> key.StartsWith p) personOnlyPrefixes
 
 /// Every key `dark config` answers for: the settings, and `instance.id`, which is read but
 /// never set.
@@ -102,6 +114,25 @@ let private internalKeys =
     "extensions.on"
     "extensions.granted"
     "extensions.explained" ]
+
+/// Namespaces Dark code keeps records under, with any key: a session (`session.s1`), an access
+/// request (`request.r1`), a code approval (`approval.<hash>`).
+let private internalPrefixes = [ "session."; "request."; "approval." ]
+
+/// The keys stored under <param prefix>, one of the namespaces above; none for any other prefix.
+let keysUnder (prefix : string) : List<string> =
+  if List.contains prefix internalPrefixes then
+    Sql.query
+      "SELECT key FROM config_v0 WHERE substr(key, 1, @n) = @prefix ORDER BY key"
+    |> Sql.parameters
+      [ "n", Sql.int (String.length prefix); "prefix", Sql.string prefix ]
+    |> Sql.executeRows (fun read -> read.string "key")
+  else
+    []
+
+let private isInternal (key : string) =
+  List.contains key internalKeys
+  || List.exists (fun (p : string) -> key.StartsWith p) internalPrefixes
 
 /// Scratch keys for tests. Nothing in the product reads a key under this prefix.
 let private testPrefix = "test."
@@ -163,11 +194,21 @@ let check
       Error $"{key} names a package function, and {value} is not one on main"
   elif key = "instance.name" then
     if value.Trim() = "" then Error $"{key} needs a name" else Ok()
+  elif key = "agent.baseUrl" then
+    if value.StartsWith "http://" || value.StartsWith "https://" then
+      Ok()
+    else
+      Error $"{key} is an http:// or https:// address, not {value}"
+  elif key = "agent.ladder" then
+    if value.Split ',' |> Array.exists (fun (m : string) -> m.Trim() <> "") then
+      Ok()
+    else
+      Error $"{key} is model names separated by commas, cheapest first"
   elif key = "instance.id" then
     Error "instance.id is made once for this install, and cannot be set"
   elif key = "current_branch" || key = "current_branch_name" then
     Error $"{key} follows `dark switch`, and cannot be set directly"
-  elif List.contains key internalKeys || key.StartsWith testPrefix then
+  elif isInternal key || key.StartsWith testPrefix then
     Ok()
   else
     Error $"{key} is not a config key"
@@ -180,11 +221,7 @@ let checkUnset (key : string) : Result<unit, string> =
     Error "instance.id is made once for this install, and cannot be unset"
   elif key = "current_branch" || key = "current_branch_name" then
     Error $"{key} follows `dark switch`, and cannot be unset directly"
-  elif
-    List.contains key settings
-    || List.contains key internalKeys
-    || key.StartsWith testPrefix
-  then
+  elif List.contains key settings || isInternal key || key.StartsWith testPrefix then
     Ok()
   else
     Error $"{key} is not a config key"

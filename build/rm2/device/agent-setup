@@ -1,0 +1,12 @@
+#!/bin/sh
+# once per store: `dark agent` on the rM2 calls the budget proxy on major, which holds the key.
+# major forwards the proxy to this device's 127.0.0.1:8742 (user unit rm2-proxy-tunnel).
+set -e
+dark=/home/root/dark-rm/bin/dark
+secrets=/home/root/dark-rm/home/.darklang/secrets
+mkdir -p "$secrets"
+# the proxy replaces the key, but the agent wants a file
+[ -s "$secrets/anthropic.key" ] || echo via-proxy > "$secrets/anthropic.key"
+chmod 600 "$secrets/anthropic.key"
+"$dark" config set http.loopback on
+"$dark" config set agent.baseUrl http://127.0.0.1:8742
