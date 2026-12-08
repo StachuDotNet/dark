@@ -1328,6 +1328,7 @@ let accepts(): Accepts.Accepts =
       "--output-format"
       "--replay"
       "--base-url"
+      "--ladder"
       "--allow"
       "--effort"
       "--tools"
