@@ -2,11 +2,12 @@
 # Drives a command in a terminal of a given size, typing lines with pauses, and prints what
 # it drew (escapes removed unless --raw). For smoke-testing the REPL over ssh.
 #
-#   pty-drive [--cols 70] [--rows 30] [--wait 8] [--raw] -- cmd args... < lines
+#   a line <enter> is just enter; \e is esc, \t is tab
+#   pty-drive [--cols 70] [--rows 30] [--wait 8] [--quiet 3] [--raw] -- cmd args... < lines
 import fcntl, os, pty, re, select, struct, sys, termios, time
 
 args = sys.argv[1:]
-cols, rows, wait, raw = 70, 30, 8.0, False
+cols, rows, wait, quiet, raw = 70, 30, 8.0, 3.0, False
 while args and args[0] != "--":
     flag = args.pop(0)
     if flag == "--raw":
@@ -16,6 +17,7 @@ while args and args[0] != "--":
         if flag == "--cols": cols = int(value)
         elif flag == "--rows": rows = int(value)
         elif flag == "--wait": wait = float(value)
+        elif flag == "--quiet": quiet = float(value)
 cmd = args[1:]
 lines = sys.stdin.read().split("\n")
 
@@ -27,7 +29,11 @@ fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
 out = bytearray()
 
 
+last = [0.0]
+
+
 def drain(seconds):
+    # until the output has been quiet for <quiet> s, or <param seconds> with none
     end = time.time() + seconds
     while time.time() < end:
         ready, _, _ = select.select([fd], [], [], 0.2)
@@ -39,7 +45,8 @@ def drain(seconds):
             if not chunk:
                 return False
             out.extend(chunk)
-            end = max(end, time.time() + 1.0)
+            last[0] = time.time()
+            end = last[0] + quiet
     return True
 
 
@@ -51,9 +58,10 @@ for line in lines:
     if line == "":
         continue
     t = time.time()
-    os.write(fd, line.replace("\\e", "\x1b").encode() + (b"" if line.endswith("\\e") else b"\r"))
+    keys = "" if line == "<enter>" else line.replace("\\e", "\x1b").replace("\\t", "\t")
+    os.write(fd, keys.encode() + (b"" if line.endswith(("\\e", "\\t")) else b"\r"))
     alive = drain(wait)
-    out.extend(f"\n[pty-drive: '{line}' answered within {time.time() - t:.1f}s]\n".encode())
+    out.extend(f"\n[pty-drive: '{line}' last output {max(0.0, last[0] - t):.2f}s after the keys]\n".encode())
 text = out.decode("utf-8", "replace")
 if not raw:
     text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b[()][A-Z0-9]|\x1b[=>]|\r", "", text)
