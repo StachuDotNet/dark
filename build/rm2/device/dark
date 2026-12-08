@@ -1,0 +1,3 @@
+#!/bin/sh
+# dark on the rM2: its store is /home/root/dark-rm/home/.darklang, never ~/.darklang
+HOME=/home/root/dark-rm/home exec /home/root/dark-rm/app/dark "$@"
