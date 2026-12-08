@@ -171,7 +171,7 @@ test rejectsWrongHeaderType =
     "https://darklang.com",
     [ 1 ],
     Stdlib.Bytes.empty)
-  => raises "Darklang.Stdlib.HttpClient.request's 3rd parameter `headers` expects List<(String * String)>, but got List<Int64> ([1])"
+  => raises "Stdlib.HttpClient.request's 3rd parameter `headers` expects List<(String * String)>, but got List<Int64> ([1])"
 
 
 test rejectsEmptyHeaderKey =

@@ -70,7 +70,8 @@ let storeExists(path: String): Bool =
 ///
 /// Then clear the store's config. It would otherwise inherit the dev store's current branch and
 /// identity, so if the dev store is on a branch, every test instance starts there instead of on
-/// main. Clear all of it, not just the branch keys.
+/// main. Clear all of it, not just the branch keys, then turn every extension on: a test of a
+/// command is not a test of turning it on. `withKernelOnly` starts with none.
 ///
 /// And clear its traces: the source store holds other tests' runs, some still going, so an
 /// instance would otherwise start with traces it never made.
@@ -98,7 +99,7 @@ let seeded(ownFile: Bool): Stdlib.Result.Result<T, String> =
       let copy =
         Stdlib.Cli.Unix.executeInDirectoryWithOutput(
           ".",
-          $"{start} && clear=$({traceTables}) && {sql} -cmd 'PRAGMA synchronous=OFF' {db} \"PRAGMA journal_mode=WAL; DELETE FROM config_v0; $clear\" >/dev/null")
+          $"{start} && clear=$({traceTables}) && {sql} -cmd 'PRAGMA synchronous=OFF' {db} \"PRAGMA journal_mode=WAL; DELETE FROM config_v0; INSERT INTO config_v0 (key, value) VALUES ('extensions.on', '*'); $clear\" >/dev/null")
 
       if copy.exitCode != 0 then
         Error($"could not seed {dir} from {src}: {copy.stderr}")
@@ -179,7 +180,9 @@ let tryCall(
     Stdlib.List.flatten([ terminal, env(i), c.env ])
     |> Stdlib.List.map(fun((k, v)) -> $"{k}={v}")
 
-  let direct = Stdlib.List.flatten([ envArgs, [ i.cli ], c.args ])
+  // at a terminal, questions are asked whatever the runner's environment says
+  let unset = if c.tty then [ "-u", "CI" ] else []
+  let direct = Stdlib.List.flatten([ unset, envArgs, [ i.cli ], c.args ])
   let line =
     Stdlib.List.prepend(direct, "/usr/bin/env")
     |> Stdlib.List.map(Stdlib.Cli.Process.shellQuote)
@@ -293,6 +296,41 @@ let withOwnFile(f: T -> Stdlib.Test.Result): Stdlib.Test.Result =
   checked(createWithOwnFile(), f)
 
 
+/// `withInstance` on a fresh install: no extension on, as a new user starts.
+let withKernelOnly(f: T -> Stdlib.Test.Result): Stdlib.Test.Result =
+  withInstance(fun i ->
+    let off =
+      Stdlib.Cli.Unix.executeInDirectoryWithOutput(
+        ".",
+        $"scripts/testing/layer-sqlite3 {i.dir}/data.db \"DELETE FROM config_v0 WHERE key = 'extensions.on'\"")
+
+    if off.exitCode == 0 then
+      let result = f(i)
+      // The bindings check after it runs the CLI on this store, and needs its commands.
+      let _ =
+        Stdlib.Cli.Unix.executeInDirectoryWithOutput(
+          ".",
+          $"scripts/testing/layer-sqlite3 {i.dir}/data.db \"INSERT OR REPLACE INTO config_v0 (key, value) VALUES ('extensions.on', '*')\"")
+
+      result
+    else
+      Stdlib.Test.fail($"could not turn the extensions off: {off.stderr}"))
+
+
+/// Asserts a command's output contains `needle`.
+let expectContains(
+  i: T,
+  args: List<String>,
+  needle: String)
+  : Stdlib.Test.Result =
+  let out = output(i, args)
+  if Stdlib.String.contains(out, needle) then
+    Stdlib.Test.Result.Pass
+  else
+    let cmd = Stdlib.String.join(args, " ")
+    Stdlib.Test.fail($"`{cmd}` did not mention '{needle}'. It said: {out}")
+
+
 /// Asserts a command's exit code.
 let expectExit(i: T, args: List<String>, expected: UInt8): Stdlib.Test.Result =
   let cmd = Stdlib.String.join(args, " ")
@@ -335,9 +373,19 @@ let said(i: T, args: List<String>): String =
   Stdlib.Tuple2.second(ran(i, args))
 
 
+/// <param out> mentions <param needle>, also across a line an error wrapped at 80 columns.
+let mentions(out: String, needle: String): Bool =
+  let joined =
+    Stdlib.String.splitOnNewline(out)
+    |> Stdlib.List.map(fun l -> Stdlib.String.trimStart(l))
+    |> Stdlib.String.join(" ")
+
+  Stdlib.String.contains(out, needle) || Stdlib.String.contains(joined, needle)
+
+
 /// `out` mentions `needle`; `why` says what that means when it does not.
 let says(out: String, needle: String, why: String): Stdlib.Test.Result =
-  if Stdlib.String.contains(out, needle) then
+  if mentions(out, needle) then
     Stdlib.Test.Result.Pass
   else
     Stdlib.Test.fail($"{why}: expected '{needle}' in: {out}")
@@ -345,7 +393,7 @@ let says(out: String, needle: String, why: String): Stdlib.Test.Result =
 
 /// `out` does NOT mention `needle`.
 let doesNotSay(out: String, needle: String, why: String): Stdlib.Test.Result =
-  if Stdlib.String.contains(out, needle) then
+  if mentions(out, needle) then
     Stdlib.Test.fail($"{why}: did not expect '{needle}' in: {out}")
   else
     Stdlib.Test.Result.Pass

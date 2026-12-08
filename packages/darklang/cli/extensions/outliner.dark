@@ -1,0 +1,21 @@
+/// Outliner: one extension, built the way a user would build theirs.
+module Darklang.Cli.Extensions.Outliner
+
+val extension: Extension =
+  Extension
+    { name = "outliner"
+      title = "Outliner"
+      blurb = "Notes as a folding tree, in the terminal"
+      under = "workbench"
+      needs = []
+      commands = []
+      adds = []
+      asks = [ "file write ~/.darklang/outliner.json" ]
+      settings = []
+      installs = ""
+      guide = []
+      pane = ""
+      handlers = ""
+      tour = []
+      peeks = []
+      fake = "the outliner is not in this build yet; turning it on only records that you want it" }

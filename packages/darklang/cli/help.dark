@@ -3,10 +3,11 @@ module Darklang.Cli.Help
 let execute(state: AppState, args: List<String>): AppState =
   match args with
   | [] ->
-    Stdlib.printLine(Registry.getDetailedCommandList())
+    Stdlib.printLine(Extensions.helpText(state))
     state
   // `help test run` is help for `test`, which covers its subcommands
   | [commandName, ...] ->
+    let state = Registry.withAll(state)
     match Registry.findCommand(state.allCommandsCache, commandName) with
     | Ok(_) -> Registry.executeCommandHelp(commandName, state)
     | Error(near) ->

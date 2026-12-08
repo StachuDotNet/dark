@@ -3878,7 +3878,7 @@ module RuntimeError =
       // -- Field Access --
       | FieldAccessEmptyFieldName
       | FieldAccessFieldNotFound of fieldName : string
-      | FieldAccessNotRecord of actualType : ValueType
+      | FieldAccessNotRecord of actualType : ValueType * fieldName : string
       /// Invalid or out-of-range tuple index, such as `t.0` or `t.x`.
       | FieldAccessTupleIndexOutOfRange of fieldName : string * tupleLength : int
 
@@ -4129,6 +4129,10 @@ type PermissionDenialRecord =
     suggestion : Option<string>
     /// For a process denial, the rule allowing that program with any arguments.
     anyArgsRule : Option<string>
+    /// For a file denial, the rule for its folder and the profile for working there.
+    folder : Option<string * string>
+    /// A deny rule matched, rather than no rule allowing it.
+    explicitlyDenied : bool
   }
 
 /// Internally in the runtime, we allow throwing RuntimeErrorExceptions. At the

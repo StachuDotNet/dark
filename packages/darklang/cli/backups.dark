@@ -202,7 +202,7 @@ let help(_state: AppState): String =
     "  dark backups now                  take one now"
     "  dark backups verify [name]        open each one (or the named one) and check it is whole"
     "  dark backups restore <name> [-y]  put one in place of the store (asks first)"
-    "  dark backups prune <n> [-y]       keep the newest n, delete the rest (asks first)"
+    "  dark backups prune <n> [-y]       keep the newest n, delete the rest (asks)"
     "  -y, --yes                         skip the question"
     ""
     "  A backup is taken automatically before an upgrade folds a new seed:"

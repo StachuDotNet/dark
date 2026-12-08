@@ -1,0 +1,22 @@
+/// Ai: one extension, built the way a user would build theirs.
+module Darklang.Cli.Extensions.Ai
+
+val extension: Extension =
+  Extension
+    { name = "ai"
+      title = "AI"
+      blurb = "Ask a model from your code, or let an agent work in the store"
+      under = ""
+      needs = []
+      commands = []
+      adds = []
+      asks = [ "http POST https://api.anthropic.com/*" ]
+      settings = []
+      installs = ""
+      guide = []
+      pane = ""
+      handlers = ""
+      tour = []
+      peeks = []
+      fake =
+        "the agent and model calls are not in this build yet; turning it on only records that you want it" }

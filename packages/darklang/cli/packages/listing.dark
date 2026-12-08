@@ -346,10 +346,12 @@ let complete(state: AppState, args: List<String>): List<Completion.CompletionIte
 
 
 let help(_state: AppState): String =
-  [ "Usage: ls [path] [--include-deprecated] [--include-internal] [--versions] [--json]"
+  [ "Usage: ls [path] [--include-deprecated] [--include-internal] [--versions]"
+    "          [--json]"
     "List contents of the current location or specified path with icons."
     ""
-    "Shows modules, types, functions, values, traits, trait implementations and tests, by kind."
+    "Shows modules, types, functions, values, traits, trait implementations and"
+    "tests, by kind."
     "Deprecated items with no live callers are hidden by default; pass"
     "--include-deprecated to show them. Visible deprecated items are marked ⚠."
     "Internal helpers (names starting with __) are hidden too; --include-internal"

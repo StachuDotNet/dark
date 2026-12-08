@@ -1,0 +1,21 @@
+/// Recommended: one extension, built the way a user would build theirs.
+module Darklang.Cli.Extensions.Recommended
+
+val extension: Extension =
+  Extension
+    { name = "recommended"
+      title = "The usual set"
+      blurb = "History, tests, tracing and the workbench, in one step"
+      under = ""
+      needs = [ "history", "tests", "tracing", "workbench" ]
+      commands = []
+      adds = []
+      asks = []
+      settings = []
+      installs = ""
+      guide = []
+      pane = ""
+      handlers = ""
+      tour = []
+      peeks = []
+      fake = "" }

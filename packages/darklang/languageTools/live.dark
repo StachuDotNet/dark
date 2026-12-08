@@ -585,26 +585,44 @@ let diagnose(branchId: Uuid, entry: ProgramTypes.PackageLocation): Option<String
   diagnostic(refresh(branchId, start(entry)))
 
 
+/// How a call `apply` made failed.
+type Failure =
+  /// The policy did not allow <param resource> (`reading `/etc/hostname``); <param rule> is the
+  /// rule that would.
+  | Denied(resource: String, rule: Option<String>)
+
+  /// Anything else, as the runtime's error message says it.
+  | Failed(message: String)
+
+
+let failureText(failure: Failure): String =
+  match failure with
+  | Denied(resource, Some(rule)) ->
+    $"permission denied:\n  {resource} is not allowed.\n\nTo allow:\n  dark permissions allow {rule}"
+  | Denied(resource, None) -> $"permission denied:\n  {resource} is not allowed."
+  | Failed(message) -> message
+
+
 /// Apply <param f> to <param arg> and get a failure back as a value. A fn a host resolved live is
 /// the approval root of the call, as a router handed to `serve` is.
-let apply(f: 'a -> 'b, arg: 'a): Result<'b, String> =
+let apply(f: 'a -> 'b, arg: 'a): Result<'b, Failure> =
   Builtin.applicableTryApply(f, arg)
 
 
 /// Call the version <param lg> is on with <param arg>, and get a failure back as a value: a host
 /// that keeps the last good frame with the error under it cannot let user code unwind its loop.
-let call(lg: LastGood, arg: 'a): Result<'b, String> =
+let call(lg: LastGood, arg: 'a): Result<'b, Failure> =
   match applicable(lg) with
   | Ok(f) -> apply(f, arg)
-  | Error(e) -> Error(e)
+  | Error(e) -> Error(Failure.Failed(e))
 
 
 /// `call` for a fn of two parameters, such as a view's `update(model, event)`. There is no
 /// partial application, so the call is made whole inside a lambda that `apply` runs.
-let call2(lg: LastGood, first: 'a, second: 'b): Result<'c, String> =
+let call2(lg: LastGood, first: 'a, second: 'b): Result<'c, Failure> =
   match applicable(lg) with
   | Ok(f) -> apply((fun () -> f(first, second)), ())
-  | Error(e) -> Error(e)
+  | Error(e) -> Error(Failure.Failed(e))
 
 
 // --- observing a view without a terminal ---

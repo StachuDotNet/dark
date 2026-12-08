@@ -1,0 +1,21 @@
+/// TestsOnSave: one extension, built the way a user would build theirs.
+module Darklang.Cli.Extensions.TestsOnSave
+
+val extension: Extension =
+  Extension
+    { name = "tests-on-save"
+      title = "Tests as you save"
+      blurb = "Run the tests each save touches, in the background"
+      under = "tests"
+      needs = []
+      commands = []
+      adds = []
+      asks = []
+      settings = []
+      installs = ""
+      guide = []
+      pane = ""
+      handlers = ""
+      tour = []
+      peeks = []
+      fake = "the watcher is not in this build yet; turning it on only records that you want it" }

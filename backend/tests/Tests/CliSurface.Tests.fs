@@ -256,33 +256,22 @@ let private testHelpCommand =
   instanceTest "help command" (fun state ->
     task {
       let! output = runCli state [ "help" ]
-      Expect.stringContains output "Changes:" "category header"
-      Expect.stringContains output "Changes:" "changes header"
-      Expect.stringContains output "Branches:" "branches header"
-      Expect.stringContains output "help" "help command"
-      Expect.stringContains output "version" "version command"
-      Expect.stringContains output "status" "status command"
+      Expect.stringContains output "Run code" "the kernel's first block"
+      Expect.stringContains output "Keep code" "saving code"
+      Expect.stringContains output "dark help <command>" "help names itself"
+      Expect.stringContains output "dark version" "version command"
+      Expect.stringContains
+        output
+        "From your extensions"
+        "the extensions that are on, in a block of their own"
+      Expect.stringContains output "status" "status command, from history"
     })
 
-/// Every registered command name, read out of `dark help`.
-///
-/// `help` prints each as `  name (alias, ...) - description`, so a name is the first token of any
-/// indented line containing " - ". Parsing the human output is deliberate: a command that stops
-/// appearing on the surface a person sees has stopped existing.
-let private registeredCommands (state : Target) : Task<List<string>> =
+/// Whether `dark help <name>` knows <param name>: the command, or one of its aliases.
+let private isCommand (state : Target) (name : string) : Task<bool> =
   task {
-    let! output = runCli state [ "help" ]
-
-    return
-      output.Split('\n')
-      |> Array.toList
-      |> List.choose (fun line ->
-        if line.StartsWith "  " && line.Contains " - " then
-          let name = line.Trim().Split(' ')[0]
-          if name = "" || name.StartsWith "-" then None else Some name
-        else
-          None)
-      |> List.distinct
+    let! _, code = runCliWithExit state [ "help"; name ]
+    return code = 0L
   }
 
 /// Displaying a commit's ops must not fetch all of them.
@@ -410,23 +399,7 @@ let private docTopicsToCheck =
 let private documentedCommandsAreReal =
   instanceTest "every command the docs mention exists" (fun state ->
     task {
-      let! registered = registeredCommands state
-      // Aliases don't appear in the group listing's first token, so read them out of the parenthesised
-      // part of each line: `  status (wip, changes) - ...`.
-      let! help = runCli state [ "help" ]
-
-      let aliases =
-        help.Split('\n')
-        |> Array.toList
-        |> List.collect (fun line ->
-          if line.Contains "(" && line.Contains ")" && line.Contains " - " then
-            let inner = line.Substring(line.IndexOf "(" + 1)
-            let inner = inner.Substring(0, inner.IndexOf ")")
-            inner.Split(',') |> Array.toList |> List.map (fun s -> s.Trim())
-          else
-            [])
-
-      let known = Set.ofList (registered @ aliases)
+      let mutable known : Map<string, bool> = Map.empty
       let mutable failures : List<string * string> = []
 
       for topic in docTopicsToCheck do
@@ -449,7 +422,10 @@ let private documentedCommandsAreReal =
           |> List.distinct
 
         for cmd in mentioned do
-          if not (Set.contains cmd known) then failures <- (topic, cmd) :: failures
+          if not (Map.containsKey cmd known) then
+            let! real = isCommand state cmd
+            known <- Map.add cmd real known
+          if not known[cmd] then failures <- (topic, cmd) :: failures
 
       if not (List.isEmpty failures) then
         let detail =

@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# The dev CLI on a throwaway install, kept in rundir/fresh (delete it to start over). Its store is built from scratch like a released seed's, not copied from the dev store, so none of the dev store's history shows. Run inside the container: scripts/dev/exec scripts/dev/fresh-cli <args>.
+H=/home/dark/app/rundir/fresh
+DB=$H/.darklang/data.db
+if [ ! -f "$DB" ]; then
+  scripts/testing/_test-store "$DB" > /dev/null
+  clear=$(sqlite3 "$DB" "SELECT 'DELETE FROM ' || name || ';' FROM sqlite_master WHERE type = 'table' AND name LIKE 'trace%'")
+  sqlite3 "$DB" "DELETE FROM config_v0; $clear"
+fi
+cd $H && HOME=$H DARK_CONFIG_DB_NAME=data.db env -u DARK_CONFIG_TRACE_DETAIL /home/dark/app/backend/Build/out/Cli/Debug/net11.0/Cli "$@"

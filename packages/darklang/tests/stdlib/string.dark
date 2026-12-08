@@ -69,7 +69,7 @@ test fromList =
 
 test fromListRejectsStrings =
   Stdlib.String.fromList([ "a" ])
-  => raises "Darklang.Stdlib.String.fromList's 1st parameter `lst` expects List<Char>, but got List<String> ([\"a\"])"
+  => raises "Stdlib.String.fromList's 1st parameter `lst` expects List<Char>, but got List<String> ([\"a\"])"
 
 
 test toList =
@@ -234,7 +234,7 @@ test join =
 
 test joinRejectsNonStrings =
   Stdlib.String.join([ 1, 2 ], ",")
-  => raises "Darklang.Stdlib.String.join's 1st parameter `l` expects List<String>, but got List<Int64> ([1, 2])"
+  => raises "Stdlib.String.join's 1st parameter `l` expects List<String>, but got List<Int64> ([1, 2])"
 
 
 test interpolationNormalizesLikeAppend =
@@ -2050,4 +2050,4 @@ test headUsesWholeGraphemes =
 
 test mapRejectsNonCharResult =
   Stdlib.String.map("👨‍❤️‍💋‍👨👩‍👩‍👧‍👦🏳️‍⚧️‍️🇵🇷", fun _ -> 5)
-  => raises "Darklang.Stdlib.String.map's 2nd parameter `fn` returned Int64 (5), but should return Char"
+  => raises "Stdlib.String.map's 2nd parameter `fn` returned Int64 (5), but should return Char"
