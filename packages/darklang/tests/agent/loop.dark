@@ -530,14 +530,20 @@ let threeFailedTools(start: Agent.State): (Agent.State * List<Agent.Command>) =
   Agent.replay(
     start,
     [ Agent.Event.Prompt("go")
-      reply([ toolUse("t1", "define_fn"), toolUse("t2", "define_fn"), toolUse("t3", "test") ])
+      reply(
+        [ toolUse("t1", "define_fn")
+          toolUse("t2", "define_fn")
+          toolUse("t3", "test") ])
+
       Agent.Event.ToolFinished("t1", failed("does not parse"))
       Agent.Event.ToolFinished("t2", failed("does not typecheck"))
       Agent.Event.ToolFinished("t3", failed("1 of 2 tests failed")) ])
 
 
 test threeFailedToolsMoveUpTheLadder =
-  let (s, commands) = threeFailedTools({ Agent.start([], 20) with ladder = [ "small", "big" ] })
+  let (s, commands) =
+    threeFailedTools({ Agent.start([], 20) with ladder = [ "small", "big" ] })
+
   let replaced = [ Agent.userText("from the store") ]
   let (after, more) = Agent.step(s, Agent.Event.Climbed(replaced))
   (
@@ -548,17 +554,44 @@ test threeFailedToolsMoveUpTheLadder =
     after.misses,
     kinds(more))
   |> Stdlib.Test.equal(
-    (Some("climb big"), Agent.Status.Climbing, replaced, 1, 0, [ "save", "call" ]))
+    (
+      Some("climb big"),
+      Agent.Status.Climbing,
+      replaced,
+      1,
+      0,
+      [ "save", "call" ]))
+
+
+test aFailedLookupIsNotAMiss =
+  let (s, _commands) =
+    Agent.replay(
+      { Agent.start([], 20) with ladder = [ "small", "big" ] },
+      [ Agent.Event.Prompt("go")
+        reply(
+          [ toolUse("t1", "search")
+            toolUse("t2", "view")
+            toolUse("t3", "test") ])
+
+        Agent.Event.ToolFinished("t1", failed("nothing found"))
+        Agent.Event.ToolFinished("t2", failed("no such item"))
+        Agent.Event.ToolFinished("t3", failed("1 of 2 tests failed")) ])
+
+  (s.misses, s.status) |> Stdlib.Test.equal((1, Agent.Status.WaitingForModel))
 
 
 test theTopOfTheLadderKeepsGoing =
-  let (s, commands) = threeFailedTools({ Agent.start([], 20) with ladder = [ "big" ] })
+  let (s, commands) =
+    threeFailedTools({ Agent.start([], 20) with ladder = [ "big" ] })
+
   (Stdlib.List.last(kinds(commands)), s.status, s.misses)
   |> Stdlib.Test.equal((Some("call"), Agent.Status.WaitingForModel, 3))
 
 
 test aFailedDoneCheckMovesUpTheLadder =
-  let start = { Agent.start([], 20) with checksLeft = 2, ladder = [ "small", "big" ] }
+  let start =
+    { Agent.start([], 20) with checksLeft = 2, ladder = [ "small", "big" ] }
+
   let (s, commands) =
     Agent.replay(
       start,
@@ -573,7 +606,9 @@ test aFailedDoneCheckMovesUpTheLadder =
 test aFailedCallMovesUpTheLadder =
   let start = { Agent.start([], 20) with ladder = [ "local:tiny", "small" ] }
   let (s, commands) =
-    Agent.replay(start, [ Agent.Event.Prompt("go"), Agent.Event.ModelFailed("bad tool call") ])
+    Agent.replay(
+      start,
+      [ Agent.Event.Prompt("go"), Agent.Event.ModelFailed("bad tool call") ])
 
   (Stdlib.List.last(kinds(commands)), s.status)
   |> Stdlib.Test.equal((Some("climb small"), Agent.Status.Climbing))

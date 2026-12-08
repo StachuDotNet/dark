@@ -448,7 +448,12 @@ let missesNote(messages: List<Agent.Message>): String =
     |> Stdlib.List.flatten
     |> Stdlib.List.drop(1)
 
-  let last = misses |> Stdlib.List.reverse |> Stdlib.List.take(3) |> Stdlib.List.reverse
+  let last =
+    misses
+    |> Stdlib.List.reverse
+    |> Stdlib.List.take(3)
+    |> Stdlib.List.reverse
+
   Stdlib.String.join(
     Stdlib.List.prepend(
       last,
@@ -501,13 +506,25 @@ let perform(run: Run, command: Agent.Command): Run =
 
     run
   | Save -> save(run)
-  | Check(_answer) -> feed(run, Agent.Event.Checked(Store.doneCheck(run.ctx)))
+  | Check(_answer) ->
+    // below the top of a ladder, an answer that saved nothing is not done: there is nothing to check
+    let problem =
+      match Store.doneCheck(run.ctx) with
+      | None when Agent.canClimb(run.loop) && Stdlib.List.isEmpty(Store.workModules(run.ctx)) ->
+        Some(
+          "Nothing was saved to the store, so nothing could be checked. Save the code with the tools, then test it.")
+      | p -> p
+
+    feed(run, Agent.Event.Checked(problem))
   | Compact(messages) ->
     let (r, compacted) = compact(run, messages)
     feed(r, Agent.Event.Compacted(compacted))
   | Climb(model, messages) ->
     let _ =
-      if run.format == Format.PlainText then Stdlib.printErrorLine($"· up the ladder: {model}") else ()
+      if run.format == Format.PlainText then
+        Stdlib.printErrorLine($"· up the ladder: {model}")
+      else
+        ()
 
     let provider =
       match run.provider with
@@ -820,7 +837,7 @@ let ladderOf(models: String): List<String> =
 /// A ladder's first model is the one the run starts on.
 let onLadder(o: Options): Options =
   match o.ladder with
-  | [first, ..._] -> { o with model = first }
+  | [first, ...] -> { o with model = first }
   | [] -> o
 
 
@@ -1328,6 +1345,7 @@ let accepts(): Accepts.Accepts =
       "--output-format"
       "--replay"
       "--base-url"
+      "--ladder"
       "--allow"
       "--effort"
       "--tools"
