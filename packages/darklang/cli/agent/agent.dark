@@ -501,7 +501,15 @@ let perform(run: Run, command: Agent.Command): Run =
 
     run
   | Save -> save(run)
-  | Check(_answer) -> feed(run, Agent.Event.Checked(Store.doneCheck(run.ctx)))
+  | Check(_answer) ->
+    // below the top of a ladder, an answer that saved nothing is not done: there is nothing to check
+    let problem =
+      match Store.doneCheck(run.ctx) with
+      | None when Agent.canClimb(run.loop) && Stdlib.List.isEmpty(Store.workModules(run.ctx)) ->
+        Some("Nothing was saved to the store, so nothing could be checked. Save the code with the tools, then test it.")
+      | p -> p
+
+    feed(run, Agent.Event.Checked(problem))
   | Compact(messages) ->
     let (r, compacted) = compact(run, messages)
     feed(r, Agent.Event.Compacted(compacted))
