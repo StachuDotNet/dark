@@ -77,12 +77,24 @@ test descriptionsFitInEightyColumns =
   |> Stdlib.Test.equal([])
 
 
-// Match command rows so mentions in other descriptions cannot satisfy the test.
-test helpListsCommandsByGroup = Instance.withInstance(fun i ->
+test helpStartsWithRunningAndKeepingCode = Instance.withKernelOnly(fun i ->
   let output = Instance.output(i, [ "help" ])
   Stdlib.Test.all(
-    [ Instance.says(output, "Changes:", "help is grouped by category")
-      Instance.says(output, "  nav (cd) -", "the nav row")
-      Instance.says(output, "  ls (dir) -", "the ls row")
-      Instance.says(output, "  version (--version, -v) -", "the version row")
-      Instance.says(output, "  status (wip, changes) -", "the status row") ]))
+    [ Instance.says(output, "Run code", "running code")
+      Instance.says(output, "Keep code", "keeping code")
+      Instance.says(output, "  dark ext ", "the way to grow it")
+      Instance.says(output, "Off: ", "what is off") ]))
+
+
+test helpListsWhatAnExtensionAdds = Instance.withKernelOnly(fun i ->
+  let _ = Instance.output(i, [ "ext", "on", "branches" ])
+  let output = Instance.output(i, [ "help" ])
+  Stdlib.Test.all(
+    [ Instance.says(output, "From your extensions", "the extensions block")
+
+      Instance.says(
+        output,
+        "  history       status commit",
+        "history, which branches needs")
+
+      Instance.says(output, "  branches      branch branches", "branches") ]))

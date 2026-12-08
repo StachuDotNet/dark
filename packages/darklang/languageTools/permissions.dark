@@ -275,6 +275,21 @@ let effectOfCase(case: String): Option<Effect> =
   |> Stdlib.Option.map(fun((e, _case, _name)) -> e)
 
 
+/// Whether <param rule> allows at least some of <param effect>: a scoped rule counts for its
+/// whole effect.
+let ruleCovers(rule: Rule, effect: Effect): Bool =
+  match rule with
+  | All -> true
+  | Effect(e) -> e == effect
+  | Http(_) -> effect == Effect.Http
+  | HttpServer(_, _) -> effect == Effect.HttpServer
+  | FileRead(_) -> effect == Effect.FileRead
+  | FileWrite(_) -> effect == Effect.FileWrite
+  | EnvRead(_) -> effect == Effect.EnvRead
+  | EnvWrite(_) -> effect == Effect.EnvWrite
+  | Process(_) -> effect == Effect.Process
+
+
 let empty(): Policy =
   Policy { allow = [], deny = [] }
 

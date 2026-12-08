@@ -27,6 +27,7 @@
 1 Darklang.Cli.Completion.addSlashToDirectories Darklang.Stdlib.Cli.Dir.exists
 1 Darklang.Cli.Completion.completeFilesystemPath Darklang.Stdlib.Cli.Dir.exists
 1 Darklang.Cli.Docs.StdlibOverview.execute Darklang.Stdlib.List.sort
+1 Darklang.Cli.Extensions.effects Darklang.Stdlib.Cli.Dir.current
 1 Darklang.Cli.Format.darkFiles Darklang.Stdlib.Cli.Dir.exists
 1 Darklang.Cli.Format.darkFiles Darklang.Stdlib.Cli.Dir.listFullPaths
 1 Darklang.Cli.Format.darkFiles Darklang.Stdlib.List.sort

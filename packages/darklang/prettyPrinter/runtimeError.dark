@@ -33,6 +33,8 @@ module RuntimeError =
 
     | IndefiniteArticle  // "a" or "an" (chosen based on the next segment)
 
+    | CapitalArticle  // "A" or "An", to start a sentence
+
     | Count(Int64, singular: ErrorSegment, plural: ErrorSegment)  // 2 errors, 1 error, etc
 
     // -- Functions
@@ -134,7 +136,11 @@ module RuntimeError =
           match Stdlib.List.head(prevSegments) with
           | None -> ""
           | Some(prev) -> Stdlib.English.articleFor(prev) + " "
-        | FunctionName(fn) -> fnName(branchId, fn)
+        | CapitalArticle ->
+          match Stdlib.List.head(prevSegments) with
+          | None -> ""
+          | Some(prev) -> Stdlib.String.capitalize(Stdlib.English.articleFor(prev)) + " "
+        | FunctionName(fn) -> shortFnName(branchId, fn)
         | Description(d) -> d
         | ParamName(p) -> $"`{p}`"
         | InlineParamName(p) -> p  // Inline versions don't have quotes
@@ -204,8 +210,9 @@ module RuntimeError =
     | _ -> ""
 
 
-  /// <fn displayHint> for a value that went where a String was expected, and how to write a Char
-  /// for a one-character String that went where a Char was expected: `"0"` is `'0'`.
+  /// <fn displayHint> for a value that went where a String was expected, how to write a Char
+  /// for a one-character String that went where a Char was expected: `"0"` is `'0'`, and
+  /// `Stdlib.Utf8.encode` for a String where Bytes were.
   let stringExpectedHint(
     expected: ValueType,
     actual: ValueType,
@@ -215,6 +222,7 @@ module RuntimeError =
     | Known(KTString), _ -> displayHint(actual)
     | Known(KTChar), DString(s) when Stdlib.String.length(s) == 1 && s != "'" ->
       $". A Char is written in single quotes: `'{s}'`."
+    | Known(KTBytes), DString(_) -> ". `Stdlib.Utf8.encode` makes Bytes of a String."
     | _ -> ""
 
 
@@ -490,11 +498,10 @@ module RuntimeError =
           // ES.String " in "
           // ES.TypeName typeName
           ]
-      | FieldAccessNotRecord(actualType) ->
-        [ ES.String("Cannot read a field of ")
-          ES.IndefiniteArticle
+      | FieldAccessNotRecord(actualType, _) ->
+        [ ES.CapitalArticle
           ES.ValueType(actualType)
-          ES.String("; only records and tuples have fields") ]
+          ES.String(" has no fields; only records and tuples do") ]
       | FieldAccessTupleIndexOutOfRange(fieldName, tupleLength) ->
         [ ES.String($"Tried to access element .{fieldName} of a tuple with ")
           ES.Int64(tupleLength)

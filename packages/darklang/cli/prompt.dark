@@ -10,7 +10,8 @@ let confirmExplicit(confirm: Confirm, question: String): Bool =
     if Stdlib.Bool.not(Stdlib.Cli.UI.Prompt.canAsk()) then
       false
     else
-      Stdlib.printErrorLine(question)
+      // the answer goes on the question's line
+      Stdlib.printError(question)
       match Stdlib.Cli.Stdin.checkedReadLine() with
       | Ok(Some(typed)) ->
         let response = Stdlib.String.trim(typed)

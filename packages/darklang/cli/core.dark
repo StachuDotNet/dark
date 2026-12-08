@@ -111,7 +111,10 @@ type AppState =
     exitCode: UInt8
 
     /// How the command being run prints its answer; `Registry.executeCommand` sets it per command.
-    output: Output.Mode }
+    output: Output.Mode
+
+    /// Bare `dark` at a terminal: the REPL's suggestion, its first steps and `it`.
+    home: Home.Session }
 
 
 /// What the prompt shows to your left: where you are in the package tree, and WHICH BRANCH, when you're on
@@ -304,7 +307,9 @@ let initState(): AppState =
   // No accounts: approval scoping is the only thing that still takes one, and it takes None.
   let accountID = None
   let branchId = resolveStartingBranch()
-  let commands = Registry.allCommands()
+  // The kernel's commands only: an extension's are found when a line names one (`Registry.withAll`),
+  // so a kernel command never looks for extensions, and code that builds a state needs no Native.
+  let commands = Registry.kernelCommands()
   AppState
     { isExiting = false
       prompt = Prompt.initState()
@@ -325,7 +330,8 @@ let initState(): AppState =
       commandOptionsCache = commandOptions(commands)
       telemetryEnabled = false
       exitCode = 0
-      output = Output.Mode.Pretty }
+      output = Output.Mode.Pretty
+      home = Home.off() }
 
 
 type Msg =
@@ -357,6 +363,15 @@ module ExecutionError =
 
       /// For a process, the rule allowing that program with any arguments.
       anyArgsRule: Option<String>
+
+      /// For a file, the rule for its folder.
+      folderRule: Option<String>
+
+      /// For a file, the profile for working in its folder (`<name> <root>`).
+      folderProfile: Option<String>
+
+      /// A deny rule matched, rather than no rule allowing it.
+      explicitlyDenied: Bool
 
       entry: Option<String>
 
@@ -392,13 +407,26 @@ module ExecutionError =
   /// `. Did you mean `X`?` for a name that did not resolve, when the standard library has it
   /// somewhere else or a name near it exists; the same hint `dark fn` gives
   /// (<fn Packages.Errors.didYouMean>).
-  let nameSuggestion(branchId: Uuid, rte: LanguageTools.RuntimeTypes.RuntimeError.Error): String =
-    match rte with
-    | ParseTimeNameResolution(originalName, NotFound) ->
-      match LanguageTools.Suggest.sentence(Packages.Errors.didYouMean(branchId, originalName)) with
-      | "" -> ""
-      | text -> ". " + text
-    | _ -> ""
+  /// <param source> is what ran, when the caller has it, for the type of a call's argument.
+  let nameSuggestion(
+    branchId: Uuid,
+    source: String,
+    rte: LanguageTools.RuntimeTypes.RuntimeError.Error)
+    : String =
+    let meant =
+      match rte with
+      | ParseTimeNameResolution(originalName, NotFound) ->
+        Packages.Errors.didYouMean(branchId, originalName)
+      | VariableNotFound(name) -> Packages.Errors.variableMeant(branchId, name, source)
+      | Record(FieldAccessNotRecord(vt, field)) ->
+        match Packages.Errors.typeModule(branchId, vt) with
+        | Some(modules) -> Packages.Errors.meantIn(branchId, modules, field)
+        | None -> []
+      | _ -> []
+
+    match LanguageTools.Suggest.sentence(meant) with
+    | "" -> ""
+    | text -> ". " + text
 
 
   /// Why <param name> was denied <param resource>, and how to allow <param rule>, or, for a
@@ -496,23 +524,102 @@ module ExecutionError =
     $"permission denied:\n  {resource} is not allowed.\n\n{why}\n\n{oneRun}{folder}{anyArgs}{wholeHost}{alsoNeeds}"
 
 
+  /// Why the instance policy refused <param resource>, and the rules that would allow <param rule>.
+  /// The profile and the advice for agents are only for a pipe: at a terminal a person reads it.
+  let instanceDenial(command: String, denied: PermissionDenied, rule: String): String =
+    let person = Stdlib.Cli.UI.Prompt.canAsk()
+    let oneRun =
+      if command == "" then
+        ""
+      else
+        $"\n\nFor one run only:\n  dark {command} --allow {Stdlib.Cli.Process.shellQuote(rule)} …"
+
+    let remedy =
+      match denied.anyArgsRule, denied.folderRule, denied.folderProfile with
+      | Some(wider), _, _ ->
+        $"To allow:\n  dark permissions allow {rule}\n  This allows this exact command only.{oneRun}\n\n"
+        + $"To allow this program with any arguments:\n  dark permissions allow {wider}\n"
+        + "For a shell, this allows any command run through that shell."
+      | None, Some(folder), Some(profile) ->
+        let preview =
+          if person then
+            ""
+          else
+            $"\n\nPreview a policy for working in that folder:\n  dark permissions profile {profile}\n"
+            + "  This replaces the whole instance policy; add --yes to apply it."
+
+        $"To allow:\n  dark permissions allow {rule}{oneRun}\n\n"
+        + $"For everything in its folder:\n  dark permissions allow {folder}{preview}"
+      | _ -> $"To allow:\n  dark permissions allow {rule}{oneRun}"
+
+    let agents =
+      if person then
+        ""
+      else
+        "\n\nAgents:\n"
+        + "  Submit the exact allow command through your runner's approval flow.\n"
+        + "  The current approval mode applies.\n"
+        + "  After it succeeds, retry only if earlier side effects will not be repeated."
+
+    $"permission denied by instance policy:\n  {denied.resource} is not allowed.\n\n{remedy}{agents}"
+
+
+  /// An error at <fn Text.width>: its message, first after `error: `, and its hint wrap; the
+  /// indented lines it quotes do not.
+  let wrapped(text: String): String =
+    let hanging(room: Int64, first: String, rest: String, line: String): List<String> =
+      Stdlib.Cli.Tui.Text.wrapAtWords(
+        Stdlib.String.dropFirst(line, Stdlib.String.length(first)),
+        room)
+      |> Stdlib.List.indexedMap(fun(i, l) -> (if i == 0 then first else rest) + l)
+
+    // room for `error: ` before the first line
+    let room = Text.width(2) - 9
+    Stdlib.String.splitOnNewline(text)
+    |> Stdlib.List.map(fun line ->
+      if Stdlib.String.startsWith(line, View.hintMarker) then
+        hanging(room + 1, View.hintMarker, "        ", line)
+      else if Stdlib.String.startsWith(line, " ") || Stdlib.String.length(line) <= room then
+        [ line ]
+      else
+        hanging(room, "", "  ", line))
+    |> Stdlib.List.flatten
+    |> Stdlib.String.join("\n")
+
+
   /// Format an execution error. Permission hints use <param command> in `--allow` suggestions.
   let toString(
     accountID: Option<Uuid>,
     branchId: Uuid,
     command: String,
+    source: String,
     err: ExecutionError)
     : String =
     match err with
-    | Parse(pe) -> LanguageTools.Parser.CliScript.ParseError.toString(pe)
+    | Parse(pe) -> wrapped(LanguageTools.Parser.CliScript.ParseError.toString(pe))
     | TypeCheck(report, locations) -> Packages.AtRestCheck.scriptReport(branchId, report, locations)
     | Runtime(rte, _, _) ->
-      PrettyPrinter.RuntimeTypes.RuntimeError.toString(branchId, rte)
-      + nameSuggestion(branchId, rte)
+      wrapped(
+        PrettyPrinter.RuntimeTypes.RuntimeError.toString(branchId, rte)
+        + nameSuggestion(branchId, source, rte))
     | Denied(denied) ->
       match denied.entry, denied.rule with
       | Some(name), Some(rule) ->
-        entryDenial(accountID, branchId, command, name, denied.resource, rule, denied.anyArgsRule)
+        match Extensions.askingFor(branchId, name) with
+        | Some(e) ->
+          $"permission denied:\n  {denied.resource} is not allowed.\n\n{e.name} asks for it. At a terminal, this allows what it asks for:\n  dark ext on {e.name}"
+        | None ->
+          entryDenial(accountID, branchId, command, name, denied.resource, rule, denied.anyArgsRule)
+      | None, Some(rule) -> instanceDenial(command, denied, rule)
+      | None, None ->
+        let remedy =
+          if denied.explicitlyDenied then
+            "Remove or narrow the matching deny rule. Show the rules:\n  dark permissions list"
+          else
+            "No rule allows it alone. Show the rules:\n  dark permissions list"
+
+        let reason = if denied.explicitlyDenied then "explicitly denied" else "not allowed"
+        $"permission denied by instance policy:\n  {denied.resource} is {reason}.\n\n{remedy}"
       | _ ->
         match denied.error, denied.rule with
         | UncaughtException(message, []), Some(rule)
@@ -552,9 +659,10 @@ module ExecutionError =
     accountID: Option<Uuid>,
     branchId: Uuid,
     command: String,
+    source: String,
     err: ExecutionError)
     : String =
-    let message = toString(accountID, branchId, command, err)
+    let message = toString(accountID, branchId, command, source, err)
     match err with
     | Parse(_) | Cancelled | Unhandled(_) -> message
     | Denied(_) -> Text.stylePermissionError(message)

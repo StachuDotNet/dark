@@ -193,7 +193,7 @@ let render(s: Session<'model, 'msg>): Session<'model, 'msg> =
     let why =
       match LanguageTools.Live.diagnostic(s.render) with
       | Some(d) -> d
-      | None -> $"{s.view.render} failed: {rte}"
+      | None -> $"{s.view.render} failed: {LanguageTools.Live.failureText(rte)}"
 
     { s with band = Some(why) }
 
@@ -245,7 +245,8 @@ let present(s: Session<'model, 'msg>): Session<'model, 'msg> =
 let applyUpdate(s: Session<'model, 'msg>, event: Event<'msg>): Session<'model, 'msg> =
   match LanguageTools.Live.call2(s.update, s.model, event) with
   | Ok(model) -> { s with model = model, toast = None }
-  | Error(e) -> { s with band = Some($"{s.view.update} failed: {e}") }
+  | Error(e) ->
+    { s with band = Some($"{s.view.update} failed: {LanguageTools.Live.failureText(e)}") }
 
 
 /// Move focus to the next (or previous) focusable node in the last frame.
@@ -564,7 +565,7 @@ let prepareWith(
       | None ->
         match LanguageTools.Live.call(initLg, ()) with
         | Ok(model) -> Ok(model)
-        | Error(e) -> Error($"{view.init}: {e}")
+        | Error(e) -> Error($"{view.init}: {LanguageTools.Live.failureText(e)}")
 
     match starting with
     | Error(e) -> Error(e)

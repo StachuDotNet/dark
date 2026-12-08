@@ -88,6 +88,31 @@ test profileNames =
       |> Stdlib.Test.equal([ "--yes" ]) ])
 
 
+/// What your own code may do has rows of `ext` too, and they complete beside the extensions.
+test extCompletesEffectRows =
+  let values(args: List<String>): List<String> =
+    Cli.Extensions.complete(Cli.initState(), args)
+    |> Stdlib.List.map(fun item -> item.value)
+
+  Stdlib.Test.all(
+    [ Stdlib.Test.expect(
+        Stdlib.List.contains(values([ "on", "" ]), "read-here"),
+        "on")
+
+      Stdlib.Test.expect(
+        Stdlib.List.contains(values([ "off", "" ]), "web"),
+        "off")
+
+      Stdlib.Test.expect(
+        Stdlib.List.contains(values([ "show", "" ]), "history"),
+        "show")
+
+      Stdlib.Test.expect(
+        Stdlib.Bool.not(
+          Stdlib.List.contains(values([ "explain", "" ]), "read-here")),
+        "a row has no walk-through") ])
+
+
 // --- Tab completes to the shared prefix before opening the picker ---
 
 module CommonPrefix =
