@@ -90,6 +90,15 @@ writes outside the working directory, processes that outlive the call).
 binary, and turns the checks off: the comparison arm for measuring what the store adds.
 `--show-prompt` prints everything sent to the model before the conversation.
 
+## A ladder of models
+
+`--ladder local:qwen3-8b,claude-haiku-5-5,claude-sonnet-5-5` (or `dark config set agent.ladder ...`)
+starts on the first model and moves up one when Dark's checks say the work isn't getting there:
+three failed tools on one model (a save that doesn't parse or typecheck, a failing test, a
+malformed call), a failed done-check, a failed model call, or 12 calls without finishing. The
+model's own view of its work doesn't count. The next model starts from one message: the task, what
+the store says now, and the last failures. `--model` runs one model.
+
 ## Sessions
 
 The agent works in a session (`docs/sessions.md`), the same record `dark session` and `dark @s1`
