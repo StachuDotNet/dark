@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+# Drives a command in a terminal of a given size, typing lines with pauses, and prints what
+# it drew (escapes removed unless --raw). For smoke-testing the REPL over ssh.
+#
+#   pty-drive [--cols 70] [--rows 30] [--wait 8] [--raw] -- cmd args... < lines
+import fcntl, os, pty, re, select, struct, sys, termios, time
+
+args = sys.argv[1:]
+cols, rows, wait, raw = 70, 30, 8.0, False
+while args and args[0] != "--":
+    flag = args.pop(0)
+    if flag == "--raw":
+        raw = True
+    else:
+        value = args.pop(0)
+        if flag == "--cols": cols = int(value)
+        elif flag == "--rows": rows = int(value)
+        elif flag == "--wait": wait = float(value)
+cmd = args[1:]
+lines = sys.stdin.read().split("\n")
+
+pid, fd = pty.fork()
+if pid == 0:
+    os.environ["TERM"] = os.environ.get("TERM", "xterm-256color")
+    os.execvp(cmd[0], cmd)
+fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+out = bytearray()
+
+
+def drain(seconds):
+    end = time.time() + seconds
+    while time.time() < end:
+        ready, _, _ = select.select([fd], [], [], 0.2)
+        if ready:
+            try:
+                chunk = os.read(fd, 65536)
+            except OSError:
+                return False
+            if not chunk:
+                return False
+            out.extend(chunk)
+            end = max(end, time.time() + 1.0)
+    return True
+
+
+start = time.time()
+alive = drain(wait)
+for line in lines:
+    if not alive:
+        break
+    if line == "":
+        continue
+    t = time.time()
+    os.write(fd, line.replace("\\e", "\x1b").encode() + (b"" if line.endswith("\\e") else b"\r"))
+    alive = drain(wait)
+    out.extend(f"\n[pty-drive: '{line}' answered within {time.time() - t:.1f}s]\n".encode())
+text = out.decode("utf-8", "replace")
+if not raw:
+    text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b[()][A-Z0-9]|\x1b[=>]|\r", "", text)
+sys.stdout.write(text)
+print(f"\n[pty-drive: {time.time() - start:.1f}s total]")
