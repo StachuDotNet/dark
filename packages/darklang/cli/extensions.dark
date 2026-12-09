@@ -425,7 +425,7 @@ let refuseInTab(state: AppState, command: String): AppState =
 
 /// The extension that brings <param command>, when it is on and was not allowed all it asks for.
 let notAllowed(branchId: Uuid, command: String): Option<Extension> =
-  if everythingOn() then
+  if everythingOn() || Stdlib.List.contains(kernel, command) then
     None
   else
     let exts = all(branchId)
