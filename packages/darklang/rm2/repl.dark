@@ -17,10 +17,14 @@ type Session =
     bindings: List<(String * Dval)>
 
     /// fns saved this session: name and what was typed
-    saved: List<(String * String)>
+    saved: List<(String * String)> }
 
-    /// the first session's lines still to come
-    steps: List<String>
+
+/// What the intro and the commands that need no store read: the store is opened at the first
+/// line that does, so the intro shows at once.
+type Intro =
+  { dir: String
+    extensions: List<Cli.Extensions.Extension>
 
     /// extensions on, read from `on.txt` beside the store
     on: List<String> }
@@ -247,21 +251,21 @@ let defineFn(s: Session, name: String, rest: String): Session =
 
 // -- the kernel's words --
 
-let helpText(s: Session): String =
-  Cli.Extensions.helpTextFor(s.store.meta.extensions, s.on)
+let helpText(i: Intro): String = Cli.Extensions.helpTextFor(i.extensions, i.on)
 
 
-let extLines(s: Session): List<String> =
-  let exts = s.store.meta.extensions
+let extLines(i: Intro): List<String> =
   let count =
-    exts |> Stdlib.List.filter(fun e -> Stdlib.List.contains(s.on, e.name)) |> Stdlib.List.length
+    i.extensions
+    |> Stdlib.List.filter(fun e -> Stdlib.List.contains(i.on, e.name))
+    |> Stdlib.List.length
 
   Stdlib.List.flatten(
-    [ [ $"Turn on what you want ({count} of {Stdlib.List.length(exts)} on)" ]
-      exts
+    [ [ $"Turn on what you want ({count} of {Stdlib.List.length(i.extensions)} on)" ]
+      i.extensions
       |> Stdlib.List.filter(fun e -> e.under == "")
       |> Stdlib.List.map(fun e ->
-        let mark = if Stdlib.List.contains(s.on, e.name) then "[x]" else "[ ]"
+        let mark = if Stdlib.List.contains(i.on, e.name) then "[x]" else "[ ]"
         $"  {mark} {Stdlib.String.padEnd(e.name, ' ', 14)} {e.title}")
       [ ""
         Stdlib.Cli.UI.Colors.dimText(
@@ -299,9 +303,10 @@ let view(s: Session, name: String): Unit =
 
 
 /// What enter on an empty line runs next, shown dim.
-let offer(s: Session): Unit =
-  match s.steps with
-  | [ next, ..._ ] -> Stdlib.printLine(Stdlib.Cli.UI.Colors.dimText($"  next: {next}    (enter runs it)"))
+let offer(steps: List<String>): Unit =
+  match steps with
+  | [ next, ..._ ] ->
+    Stdlib.printLine(Stdlib.Cli.UI.Colors.dimText($"  next: {next}    (enter runs it)"))
   | [] -> ()
 
 
@@ -338,127 +343,158 @@ let binding(line: String): Option<(String * String)> =
     None
 
 
-/// One line, as the kernel's REPL takes it: a command, a binding, or Dark to run. None to stop.
-let run(s: Session, line: String): Option<Session> =
-  let line = Stdlib.String.trim(line)
-  let s = { s with steps = Stdlib.List.filter(s.steps, fun l -> l != line) }
-  match Cli.Home.words(line) with
-  | [] -> Some(s)
-  | [ "quit" ] | [ "exit" ] | [ "q" ] -> None
+/// A line that needs no store: Some(true) to go on, Some(false) to stop; None for any other.
+let command(i: Intro, words: List<String>): Option<Bool> =
+  match words with
+  | [] -> Some(true)
+  | [ "quit" ] | [ "exit" ] | [ "q" ] -> Some(false)
   | [ "help" ] ->
-    Stdlib.printLine(helpText(s))
-    Some(s)
+    Stdlib.printLine(helpText(i))
+    Some(true)
   | [ "ext" ] | [ "ext", "list" ] ->
-    Stdlib.printLines(extLines(s))
-    Some(s)
+    Stdlib.printLines(extLines(i))
+    Some(true)
   | [ "ext", "show", name ] ->
-    match Cli.Extensions.find(s.store.meta.extensions, name) with
-    | Some(e) ->
-      Stdlib.printLine($"{e.title}: {e.blurb}")
-      Some(s)
-    | None ->
-      error($"No extension called `{name}`.")
-      Some(s)
+    match Cli.Extensions.find(i.extensions, name) with
+    | Some(e) -> Stdlib.printLine($"{e.title}: {e.blurb}")
+    | None -> error($"No extension called `{name}`.")
+
+    Some(true)
   | [ "ext", ..._ ] ->
     error("This compiled build runs no extension: `ext on` needs the full dark.")
-    Some(s)
+    Some(true)
   | [ "version" ] ->
     Stdlib.printLine("dark, compiled by darkc (rm2-compiled): kernel intro + REPL")
-    Some(s)
-  | [ "ls" ] | [ "ls", "Me" ] ->
-    Stdlib.printLines(lsLines(s))
-    Some(s)
-  | [ "view", name ] ->
-    view(s, name)
-    Some(s)
-  | [ "fn", name, rest ] -> Some(defineFn(s, name, rest))
-  | [ "fn", ..._ ] ->
+    Some(true)
+  | [ "fn" ] | [ "fn", _ ] ->
     error("usage: fn Me.Hi.greet '(name: String): String = \"hi \" + name'")
-    Some(s)
-  | [ "eval", ..._ ] -> Some(evalLine(s, unquoted(Stdlib.String.dropFirst(line, 5))))
+    Some(true)
   | [ cmd, ..._ ] when Stdlib.List.contains(notHere, cmd) ->
     error($"`{cmd}` isn't in this compiled build (it needs the store); the full dark has it.")
-    Some(s)
+    Some(true)
+  | _ -> None
+
+
+/// A line that needs the store: a binding, a fn, or Dark to run.
+let run(s: Session, line: String, words: List<String>): Session =
+  match words with
+  | [ "ls" ] | [ "ls", "Me" ] ->
+    Stdlib.printLines(lsLines(s))
+    s
+  | [ "view", name ] ->
+    view(s, name)
+    s
+  | [ "fn", name, rest ] -> defineFn(s, name, rest)
+  | [ "eval", ..._ ] -> evalLine(s, unquoted(Stdlib.String.dropFirst(line, 5)))
   | _ ->
     match binding(line) with
-    | Some((name, rhs)) -> Some(bind(s, name, rhs))
-    | None -> Some(evalLine(s, line))
+    | Some((name, rhs)) -> bind(s, name, rhs)
+    | None -> evalLine(s, line)
+
+
+let openStore(dir: String): Result<Session, String> =
+  Store.load(dir)
+  |> Stdlib.Result.map(fun store ->
+    Session
+      { store = store
+        loaded = Store.visitAll(store, Store.empty(), Store.roots(store))
+        ctx = None
+        bindings = []
+        saved = [] })
+
+
+/// One line: Some to go on, with the session (opened on the first line that needs it).
+let line(i: Intro, s: Option<Session>, typed: String): Option<Option<Session>> =
+  let line = Stdlib.String.trim(typed)
+  let words = Cli.Home.words(line)
+  match command(i, words) with
+  | Some(true) -> Some(s)
+  | Some(false) -> None
+  | None ->
+    let opened =
+      match s with
+      | Some(s) -> Ok(s)
+      | None -> openStore(i.dir)
+
+    match opened with
+    | Ok(s) -> Some(Some(run(s, line, words)))
+    | Error(e) ->
+      error(e)
+      Some(None)
 
 
 let prompt(): Unit = Stdlib.print(Stdlib.Cli.UI.Colors.dimText("dark") + " > ")
 
 
-let loop(s: Session): Int64 =
-  offer(s)
+let loop(i: Intro, s: Option<Session>, steps: List<String>): Int64 =
+  offer(steps)
   prompt()
   match Stdlib.Cli.Stdin.readLineOrEnd() with
   | None ->
     Stdlib.printLine("")
     0
   | Some(typed) ->
-    let line =
-      match (Stdlib.String.trim(typed), s.steps) with
+    let typed =
+      match (Stdlib.String.trim(typed), steps) with
       | ("", [ next, ..._ ]) ->
         Stdlib.printLine(next)
         next
       | _ -> typed
 
-    match run(s, line) with
-    | Some(s) -> loop(s)
+    let steps = Stdlib.List.filter(steps, fun l -> l != Stdlib.String.trim(typed))
+    match line(i, s, typed) with
+    | Some(s) -> loop(i, s, steps)
     | None -> 0
 
 
-let start(dir: String): Result<Session, String> =
-  Store.load(dir)
-  |> Stdlib.Result.map(fun store ->
-    let on =
-      Stdlib.Cli.File.readText(dir + "/../on.txt")
-      |> Stdlib.Result.map(fun t ->
-        Stdlib.String.split(Stdlib.String.trim(t), ",")
-        |> Stdlib.List.filter(fun n -> n != ""))
-      |> Stdlib.Result.withDefault([])
+let intro(dir: String): Result<Intro, String> =
+  match Stdlib.Cli.File.readText(dir + "/extensions.json") with
+  | Error(_) -> Error($"no store at {dir} (extensions.json missing)")
+  | Ok(text) ->
+    match Stdlib.Json.parse<List<Cli.Extensions.Extension>>(text) with
+    | Error(_) -> Error($"{dir}/extensions.json doesn't parse")
+    | Ok(exts) ->
+      let on =
+        Stdlib.Cli.File.readText(dir + "/../on.txt")
+        |> Stdlib.Result.map(fun t ->
+          Stdlib.String.split(Stdlib.String.trim(t), ",")
+          |> Stdlib.List.filter(fun n -> n != ""))
+        |> Stdlib.Result.withDefault([])
 
-    Session
-      { store = store
-        loaded = Store.visitAll(store, Store.empty(), Store.roots(store))
-        ctx = None
-        bindings = []
-        saved = []
-        steps = firstSteps
-        on = on })
+      Ok(Intro { dir = dir, extensions = exts, on = on })
 
 
 /// `main [store dir]`: the intro, then a line at a time from stdin until EOF or `quit`.
 let main(args: List<String>): Int64 =
-  match start(Stdlib.List.head(args) |> Stdlib.Option.withDefault(defaultStore)) with
+  match intro(Stdlib.List.head(args) |> Stdlib.Option.withDefault(defaultStore)) with
   | Error(e) ->
     error(e)
     1
-  | Ok(s) ->
-    Stdlib.printLine(Cli.Home.styled(helpText(s)))
+  | Ok(i) ->
+    Stdlib.printLine(Cli.Home.styled(helpText(i)))
     Stdlib.printLine("")
     Stdlib.printLine(
       Stdlib.Cli.UI.Colors.dimText(
         "Type an expression or a command. Enter on an empty line runs the suggestion; quit leaves."))
 
-    loop(s)
+    loop(i, None, firstSteps)
 
 
 /// `batch <store dir> <line>...`: each line as if typed, with no intro and no prompt.
 let batch(args: List<String>): Int64 =
   match args with
   | [ dir, ...lines ] ->
-    match start(dir) with
+    match intro(dir) with
     | Error(e) ->
       error(e)
       1
-    | Ok(s) ->
+    | Ok(i) ->
       let _ =
-        Stdlib.List.fold(lines, Some(s), fun(s, line) ->
+        Stdlib.List.fold(lines, Some(None), fun(s, typed) ->
           match s with
           | Some(s) ->
-            Stdlib.printLine("> " + line)
-            run(s, line)
+            Stdlib.printLine("> " + typed)
+            line(i, s, typed)
           | None -> None)
 
       0

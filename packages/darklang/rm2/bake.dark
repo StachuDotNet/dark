@@ -116,6 +116,11 @@ let main(args: List<String>): Int64 =
 
     let _ = Stdlib.Cli.File.writeText(dir + "/meta.json", Stdlib.Json.serialize<Store.Meta>(meta))
 
+    let _ =
+      Stdlib.Cli.File.writeText(
+        dir + "/extensions.json",
+        Stdlib.Json.serialize<List<Cli.Extensions.Extension>>(meta.extensions))
+
     Stdlib.printLine(
       $"baked {Stdlib.Dict.size(w.fns)} fns, {Stdlib.Dict.size(w.types)} types, {Stdlib.Dict.size(w.values)} values, {Stdlib.List.length(traitHashes)} traits, {Stdlib.List.length(names)} names into {dir}")
 
