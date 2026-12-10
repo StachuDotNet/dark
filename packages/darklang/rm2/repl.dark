@@ -132,8 +132,38 @@ let env(bindings: List<(String * Dval)>): Interpreter.Env =
     Interpreter.Env.EnvBind(name, v, rest))
 
 
-let eval(s: Session, e: PT): (Session * Interpreter.Ctx * Result<Dval, Interpreter.Stop>) =
-  let s = { s with loaded = Store.reach(s.store, s.loaded, [ e ]) }
+/// Run <param e>, typed as <param code>. A run that found no impl of a trait for a value runs
+/// again with every impl of that trait in.
+let eval(
+  s: Session,
+  code: String,
+  e: PT)
+  : (Session * Interpreter.Ctx * Result<Dval, Interpreter.Stop>) =
+  let traits = Store.traitsFor(s.store, code)
+  let loaded = Store.visitAll(s.store, Store.reach(s.store, s.loaded, [ e ]), traits)
+  let loaded = Store.withSelves(s.store, loaded, Store.selvesFor(code))
+  evalUntil({ s with loaded = loaded }, e, 5)
+
+
+let evalUntil(
+  s: Session,
+  e: PT,
+  tries: Int64)
+  : (Session * Interpreter.Ctx * Result<Dval, Interpreter.Stop>) =
+  let (s, ctx, r) = evalOnce(s, e)
+  let missing =
+    match r with
+    | Error(Raise(Trait(MissingImpl(Package(Hash(t)), _)))) -> Some(t)
+    | Error(Raise(Trait(SelfTypeUnknown(Package(Hash(t)), _)))) -> Some(t)
+    | _ -> None
+
+  match missing with
+  | Some(t) when tries > 0 && Stdlib.Bool.not(Stdlib.Dict.containsKey(s.loaded.wholeTraits, t)) ->
+    evalUntil({ s with loaded = Store.wholeTrait(s.store, s.loaded, t) }, e, tries - 1)
+  | _ -> (s, ctx, r)
+
+
+let evalOnce(s: Session, e: PT): (Session * Interpreter.Ctx * Result<Dval, Interpreter.Stop>) =
   let (s, ctx) = prepared(s)
   let code = Interpreter.Lower.topLevel(ctx.names, e)
   let v =
@@ -175,7 +205,7 @@ let evalLine(s: Session, code: String): Session =
       s
     | exprs ->
       Stdlib.List.fold(exprs, s, fun(s, wt) ->
-        let (s, ctx, r) = eval(s, toPT(s, wt))
+        let (s, ctx, r) = eval(s, code, toPT(s, wt))
         match answer(ctx, r) with
         | Ok(v) ->
           Stdlib.printLine(shown(ctx, v))
@@ -193,7 +223,7 @@ let bind(s: Session, name: String, rhs: String): Session =
   | Ok(file) ->
     match file.exprsToEval with
     | [ wt ] ->
-      let (s, ctx, r) = eval(s, toPT(s, wt))
+      let (s, ctx, r) = eval(s, rhs, toPT(s, wt))
       match answer(ctx, r) with
       | Ok(v) ->
         Stdlib.printLine($"{name} = {Interpreter.Print.repr(ctx.typeNames, v)}")
@@ -208,7 +238,7 @@ let bind(s: Session, name: String, rhs: String): Session =
 
 
 /// `fn Me.Hi.greet '(name: String): String = "hi " + name'`, as the kernel's `fn` takes it.
-let defineFn(s: Session, name: String, rest: String): Session =
+let defineFn(s: Session, name: String, rest: String, replay: Bool): Session =
   match Store.locationOf(name) with
   | None ->
     error($"`{name}` isn't a full name: give it a module, like Me.Hi.greet")
@@ -240,7 +270,12 @@ let defineFn(s: Session, name: String, rest: String): Session =
 
         let f = { f with hash = LanguageTools.ProgramTypes.Hash.Hash(hash) }
         let verb = if version == 0 then "created" else "updated"
-        Stdlib.printLine($"{verb} {name}")
+        if Stdlib.Bool.not(replay) then
+          Stdlib.printLine($"{verb} {name}")
+          // kept for the next session, which replays it
+          let _ = Stdlib.Cli.File.appendText(mineFile(s), name + "\t" + rest + "\n")
+          ()
+
         { s with
             store = Store.define(s.store, name, hash, f)
             saved = Stdlib.List.append(s.saved, (name, rest)) }
@@ -287,7 +322,7 @@ let view(s: Session, name: String): Unit =
   | Some((n, rest)) -> Stdlib.printLine($"fn {n} '{rest}'")
   | None ->
     let full = if Stdlib.String.startsWith(name, "Stdlib.") then "Darklang." + name else name
-    match Stdlib.Dict.get(s.store.byName, "fn " + full) with
+    match Store.hashOfName(s.store, "fn", full) with
     | Some(h) ->
       match Store.fn(s.store, h) with
       | Some(f) ->
@@ -384,7 +419,7 @@ let run(s: Session, line: String, words: List<String>): Session =
   | [ "view", name ] ->
     view(s, name)
     s
-  | [ "fn", name, rest ] -> defineFn(s, name, rest)
+  | [ "fn", name, rest ] -> defineFn(s, name, rest, false)
   | [ "eval", ..._ ] -> evalLine(s, unquoted(Stdlib.String.dropFirst(line, 5)))
   | _ ->
     match binding(line) with
@@ -392,15 +427,29 @@ let run(s: Session, line: String, words: List<String>): Session =
     | None -> evalLine(s, line)
 
 
+/// Where `fn` lines are kept between sessions: `mine.txt` beside the store.
+let mineFile(s: Session): String = s.store.dir + "/../mine.txt"
+
+
 let openStore(dir: String): Result<Session, String> =
   Store.load(dir)
   |> Stdlib.Result.map(fun store ->
-    Session
-      { store = store
-        loaded = Store.visitAll(store, Store.empty(), Store.roots(store))
-        ctx = None
-        bindings = []
-        saved = [] })
+    let s =
+      Session
+        { store = store
+          loaded = Store.rootsOf(store)
+          ctx = None
+          bindings = []
+          saved = [] }
+
+    match Stdlib.Cli.File.readText(mineFile(s)) with
+    | Ok(text) ->
+      Stdlib.String.splitOnNewline(text)
+      |> Stdlib.List.fold(s, fun(s, l) ->
+        match Stdlib.String.split(l, "\t") with
+        | [ name, ...rest ] when name != "" -> defineFn(s, name, Stdlib.String.join(rest, "\t"), true)
+        | _ -> s)
+    | Error(_) -> s)
 
 
 /// One line: Some to go on, with the session (opened on the first line that needs it).

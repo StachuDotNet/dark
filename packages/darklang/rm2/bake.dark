@@ -104,22 +104,45 @@ let main(args: List<String>): Int64 =
       |> Stdlib.List.flatten
 
     let _ = Stdlib.Cli.File.writeText(dir + "/names.tsv", Stdlib.String.join(names, "\n"))
+    // the same, as one small file per name and per item, so a run reads only what it reaches
+    let _ = Stdlib.Cli.Dir.createRecursive(dir + "/name")
+    let _ = Stdlib.Cli.Dir.createRecursive(dir + "/loc")
+
+    items.locations
+    |> Stdlib.List.iter(fun((key, locs)) ->
+      match Stdlib.String.split(key, " ") with
+      | [ kind, hash ] ->
+        let full = Stdlib.List.map(locs, fun l -> Store.fullName(l))
+        let _ =
+          Stdlib.Cli.File.writeText($"{dir}/loc/{kind}.{hash}", Stdlib.String.join(full, "\n"))
+
+        Stdlib.List.iter(full, fun n ->
+          match Stdlib.Cli.File.writeText($"{dir}/name/{kind}.{n}", hash) with
+          | _ -> ())
+      | _ -> ())
 
     let meta =
       Store.Meta
-        { impls = items.impls
-          selfless = items.selfless
-          typeNames = items.typeNames
+        { selfless = items.selfless
           wellKnown = items.wellKnown
-          traitMethods = Interpreter.Load.allTraitMethods()
-          extensions = Cli.Extensions.all(Interpreter.Load.branchId) }
+          traitMethods = Interpreter.Load.allTraitMethods() }
 
     let _ = Stdlib.Cli.File.writeText(dir + "/meta.json", Stdlib.Json.serialize<Store.Meta>(meta))
 
     let _ =
       Stdlib.Cli.File.writeText(
         dir + "/extensions.json",
-        Stdlib.Json.serialize<List<Cli.Extensions.Extension>>(meta.extensions))
+        Stdlib.Json.serialize<List<Cli.Extensions.Extension>>(
+          Cli.Extensions.all(Interpreter.Load.branchId)))
+
+    let _ = Stdlib.Cli.Dir.createRecursive(dir + "/impl")
+
+    items.impls
+    |> Stdlib.List.map(fun i -> i.trait_)
+    |> Stdlib.List.unique
+    |> Stdlib.List.iter(fun t ->
+      let mine = Stdlib.List.filter(items.impls, fun i -> i.trait_ == t)
+      write(dir, "impl", t, Stdlib.Json.serialize<List<Interpreter.Impl>>(mine)))
 
     Stdlib.printLine(
       $"baked {Stdlib.Dict.size(w.fns)} fns, {Stdlib.Dict.size(w.types)} types, {Stdlib.Dict.size(w.values)} values, {Stdlib.List.length(traitHashes)} traits, {Stdlib.List.length(names)} names into {dir}")
