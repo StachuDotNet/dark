@@ -1,0 +1,463 @@
+/// `dark` at a terminal, compiled whole by darkc: the kernel's intro and a REPL. Lines are parsed
+/// by the Dark parser and run by the interpreter written in Dark; the store is a folder
+/// (<type Darklang.Rm2.Store.Store>). What this build leaves out: build/rm2/COMPILED.md.
+module Darklang.Rm2
+
+type PT = LanguageTools.ProgramTypes.Expr
+
+type Dval = Interpreter.Dval
+
+
+type Session =
+  { store: Store.Store
+    loaded: Store.Loaded
+    ctx: Option<Interpreter.Ctx>
+
+    /// what `let <name> = ...` bound, the latest first
+    bindings: List<(String * Dval)>
+
+    /// fns saved this session: name and what was typed
+    saved: List<(String * String)>
+
+    /// the first session's lines still to come
+    steps: List<String>
+
+    /// extensions on, read from `on.txt` beside the store
+    on: List<String> }
+
+
+val defaultStore = "/home/root/dark-rm/compiled-repl/store"
+
+val firstSteps =
+  [ "1 + 2"
+    "fn Me.Hi.greet '(name: String): String = \"hi \" + name'"
+    "Me.Hi.greet(\"Ada\")"
+    "ext" ]
+
+
+/// Commands of the kernel or an extension that this build doesn't have.
+val notHere =
+  [ "run-script"
+    "val"
+    "type"
+    "trait"
+    "impl"
+    "import"
+    "search"
+    "docs"
+    "permissions"
+    "install"
+    "update"
+    "uninstall"
+    "install-status"
+    "config"
+    "backups"
+    "commit"
+    "test"
+    "agent"
+    "branch"
+    "log" ]
+
+
+// -- parsing --
+
+let diagnosticText(d: (LanguageTools.Parser.Range * String)): String =
+  let (range, message) = d
+  $"line {Stdlib.display(range.start.row + 1)}, column {Stdlib.display(range.start.column + 1)}: {message}"
+
+
+let parse(code: String): Result<LanguageTools.WrittenTypes.SourceFile.SourceFile, String> =
+  match LanguageTools.Parser.Dark.parseAs(LanguageTools.Parser.Dark.Kind.Script, code) with
+  | (Some(SourceFile(f)), []) -> Ok(f)
+  | (_, []) -> Error("couldn't parse that")
+  | (_, ds) -> Error(Stdlib.String.join(Stdlib.List.map(ds, fun d -> diagnosticText(d)), "\n"))
+
+
+let resolver(
+  s: Session,
+  owner: String,
+  modules: List<String>)
+  : LanguageTools.NameResolver.NRContext =
+  LanguageTools.NameResolver.NRContext
+    { onMissing = LanguageTools.NameResolver.OnMissing.Allow
+      pm = Store.pm(s.store)
+      branchId = Interpreter.Load.branchId
+      owner = owner
+      currentModule = modules }
+
+
+/// A line's expression, its names resolved from the REPL's root (where `List.map` is Stdlib's).
+let toPT(s: Session, e: LanguageTools.WrittenTypes.Expr): PT =
+  let ctx =
+    LanguageTools.WrittenTypesToProgramTypes.Context
+      { currentFnName = None
+        argMap = Dict {}
+        localBindings = Stdlib.List.map(s.bindings, fun((n, _)) -> n) }
+
+  let (pt, _) =
+    LanguageTools.WrittenTypesToProgramTypes.Expr.toPT(
+      resolver(s, "Darklang", [ "Stdlib" ]),
+      ctx,
+      e)
+
+  pt
+
+
+// -- running --
+
+let prepared(s: Session): (Session * Interpreter.Ctx) =
+  match s.ctx with
+  | Some(ctx) when Stdlib.Bool.not(s.loaded.grew) -> (s, ctx)
+  | _ ->
+    let items = Store.items(s.store, s.loaded)
+    let names = Interpreter.Offline.names(items)
+    let ctx =
+      Interpreter.Eval.prepareWith(
+        items,
+        LanguageTools.Permissions.Gate.allowAll(),
+        fun(_name, _args) -> None)
+
+    let ctx = { ctx with describe = (fun e -> Interpreter.Offline.describe(names, e)) }
+    ({ s with ctx = Some(ctx), loaded = { s.loaded with grew = false } }, ctx)
+
+
+let env(bindings: List<(String * Dval)>): Interpreter.Env =
+  bindings
+  |> Stdlib.List.reverse
+  |> Stdlib.List.fold(Interpreter.Env.EnvEnd, fun(rest, (name, v)) ->
+    Interpreter.Env.EnvBind(name, v, rest))
+
+
+let eval(s: Session, e: PT): (Session * Interpreter.Ctx * Result<Dval, Interpreter.Stop>) =
+  let s = { s with loaded = Store.reach(s.store, s.loaded, [ e ]) }
+  let (s, ctx) = prepared(s)
+  let code = Interpreter.Lower.topLevel(ctx.names, e)
+  let v =
+    Interpreter.Eval.eval(ctx, Interpreter.Eval.emptyFrame(), env(s.bindings), code)
+    |> Interpreter.Eval.returned
+    |> Interpreter.Reads.now
+    |> Interpreter.Eval.toR
+
+  (s, ctx, v)
+
+
+let shown(ctx: Interpreter.Ctx, v: Dval): String =
+  match v with
+  | DString(text) -> text
+  | _ -> Interpreter.Print.repr(ctx.typeNames, v)
+
+
+let answer(ctx: Interpreter.Ctx, r: Result<Dval, Interpreter.Stop>): Result<Dval, String> =
+  match r with
+  | Ok(v) -> Ok(v)
+  | Error(Return(v)) -> Ok(v)
+  | Error(Raise(e)) -> Error(ctx.describe(e))
+
+
+let error(text: String): Unit =
+  Stdlib.printLine(Stdlib.Cli.UI.Colors.error("Error: ") + text)
+
+
+/// Run <param code>: its expressions, one after another; the last one's value is the answer.
+let evalLine(s: Session, code: String): Session =
+  match parse(code) with
+  | Error(e) ->
+    error(e)
+    s
+  | Ok(file) ->
+    match file.exprsToEval with
+    | [] ->
+      error("nothing to run there")
+      s
+    | exprs ->
+      Stdlib.List.fold(exprs, s, fun(s, wt) ->
+        let (s, ctx, r) = eval(s, toPT(s, wt))
+        match answer(ctx, r) with
+        | Ok(v) ->
+          Stdlib.printLine(shown(ctx, v))
+          s
+        | Error(e) ->
+          error(e)
+          s)
+
+
+let bind(s: Session, name: String, rhs: String): Session =
+  match parse(rhs) with
+  | Error(e) ->
+    error(e)
+    s
+  | Ok(file) ->
+    match file.exprsToEval with
+    | [ wt ] ->
+      let (s, ctx, r) = eval(s, toPT(s, wt))
+      match answer(ctx, r) with
+      | Ok(v) ->
+        Stdlib.printLine($"{name} = {Interpreter.Print.repr(ctx.typeNames, v)}")
+        { s with
+            bindings = [ (name, v), ...Stdlib.List.filter(s.bindings, fun((n, _)) -> n != name) ] }
+      | Error(e) ->
+        error(e)
+        s
+    | _ ->
+      error("`let` takes one expression")
+      s
+
+
+/// `fn Me.Hi.greet '(name: String): String = "hi " + name'`, as the kernel's `fn` takes it.
+let defineFn(s: Session, name: String, rest: String): Session =
+  match Store.locationOf(name) with
+  | None ->
+    error($"`{name}` isn't a full name: give it a module, like Me.Hi.greet")
+    s
+  | Some(loc) ->
+    match parse($"let {loc.name}{rest}") with
+    | Error(e) ->
+      error(e)
+      s
+    | Ok(file) ->
+      let fns =
+        Stdlib.List.filterMap(file.declarations, fun d ->
+          match d with
+          | Function(f) -> Some(f)
+          | _ -> None)
+
+      match fns with
+      | [ decl ] ->
+        let (f, _) =
+          LanguageTools.WrittenTypesToProgramTypes.FunctionDeclaration.toPackageFnPT(
+            resolver(s, loc.owner, loc.modules),
+            decl)
+
+        let version = Stdlib.List.length(Stdlib.List.filter(s.saved, fun((n, _)) -> n == name))
+        let hash = $"{name}#{version}"
+        let f = { f with hash = LanguageTools.ProgramTypes.Hash.Hash(hash) }
+        let verb = if version == 0 then "created" else "updated"
+        Stdlib.printLine($"{verb} {name}")
+        { s with
+            store = Store.define(s.store, name, hash, f)
+            saved = Stdlib.List.append(s.saved, (name, rest)) }
+      | _ ->
+        error("that isn't one function: `fn Me.Hi.greet '(name: String): String = \"hi \" + name'`")
+        s
+
+
+// -- the kernel's words --
+
+let helpText(s: Session): String =
+  Cli.Extensions.helpTextFor(s.store.meta.extensions, s.on)
+
+
+let extLines(s: Session): List<String> =
+  let exts = s.store.meta.extensions
+  let count =
+    exts |> Stdlib.List.filter(fun e -> Stdlib.List.contains(s.on, e.name)) |> Stdlib.List.length
+
+  Stdlib.List.flatten(
+    [ [ $"Turn on what you want ({count} of {Stdlib.List.length(exts)} on)" ]
+      exts
+      |> Stdlib.List.filter(fun e -> e.under == "")
+      |> Stdlib.List.map(fun e ->
+        let mark = if Stdlib.List.contains(s.on, e.name) then "[x]" else "[ ]"
+        $"  {mark} {Stdlib.String.padEnd(e.name, ' ', 14)} {e.title}")
+      [ ""
+        Stdlib.Cli.UI.Colors.dimText(
+          "This compiled build runs no extension: `ext on` needs the full dark.") ] ])
+
+
+let lsLines(s: Session): List<String> =
+  match s.saved with
+  | [] -> [ "Nothing of yours yet. `fn Me.Hi.greet '(name: String): String = \"hi \" + name'`" ]
+  | saved ->
+    saved
+    |> Stdlib.List.map(fun((n, _)) -> n)
+    |> Stdlib.List.unique
+    |> Stdlib.List.map(fun n -> "  " + n)
+
+
+let view(s: Session, name: String): Unit =
+  match Stdlib.List.findFirst(Stdlib.List.reverse(s.saved), fun((n, _)) -> n == name) with
+  | Some((n, rest)) -> Stdlib.printLine($"fn {n} '{rest}'")
+  | None ->
+    let full = if Stdlib.String.startsWith(name, "Stdlib.") then "Darklang." + name else name
+    match Stdlib.Dict.get(s.store.byName, "fn " + full) with
+    | Some(h) ->
+      match Store.fn(s.store, h) with
+      | Some(f) ->
+        let ps =
+          f.parameters
+          |> Stdlib.List.map(fun p -> p.name)
+          |> Stdlib.String.join(", ")
+
+        Stdlib.printLine($"{full}({ps})")
+        if f.description != "" then Stdlib.printLine("  " + f.description)
+      | None -> error($"no fn {name}")
+    | None -> error($"no fn {name}")
+
+
+/// What enter on an empty line runs next, shown dim.
+let offer(s: Session): Unit =
+  match s.steps with
+  | [ next, ..._ ] -> Stdlib.printLine(Stdlib.Cli.UI.Colors.dimText($"  next: {next}    (enter runs it)"))
+  | [] -> ()
+
+
+let unquoted(text: String): String =
+  let t = Stdlib.String.trim(text)
+  if
+    Stdlib.String.length(t) >= 2
+    && ((Stdlib.String.startsWith(t, "'") && Stdlib.String.endsWith(t, "'"))
+        || (Stdlib.String.startsWith(t, "\"") && Stdlib.String.endsWith(t, "\"")))
+  then
+    Stdlib.String.slice(t, 1, Stdlib.String.length(t) - 1) |> Stdlib.Result.withDefault(t)
+  else
+    t
+
+
+/// `let x = <rhs>`: (x, rhs); a `let` with `in`, or a fn, is not a binding.
+let binding(line: String): Option<(String * String)> =
+  if Stdlib.String.startsWith(line, "let ") then
+    match Stdlib.String.split(Stdlib.String.dropFirst(line, 4), "=") with
+    | [ lhs, ...rhs ] ->
+      let name = Stdlib.String.trim(lhs)
+      let chars = Stdlib.String.toList(name)
+      let isName =
+        name != ""
+        && Stdlib.List.all(chars, fun c ->
+          Stdlib.Char.isLetter(c) || Stdlib.Char.isDigit(c) || c == '_')
+
+      if isName && Stdlib.Bool.not(Stdlib.List.isEmpty(rhs)) then
+        Some((name, Stdlib.String.join(rhs, "=")))
+      else
+        None
+    | [] -> None
+  else
+    None
+
+
+/// One line, as the kernel's REPL takes it: a command, a binding, or Dark to run. None to stop.
+let run(s: Session, line: String): Option<Session> =
+  let line = Stdlib.String.trim(line)
+  let s = { s with steps = Stdlib.List.filter(s.steps, fun l -> l != line) }
+  match Cli.Home.words(line) with
+  | [] -> Some(s)
+  | [ "quit" ] | [ "exit" ] | [ "q" ] -> None
+  | [ "help" ] ->
+    Stdlib.printLine(helpText(s))
+    Some(s)
+  | [ "ext" ] | [ "ext", "list" ] ->
+    Stdlib.printLines(extLines(s))
+    Some(s)
+  | [ "ext", "show", name ] ->
+    match Cli.Extensions.find(s.store.meta.extensions, name) with
+    | Some(e) ->
+      Stdlib.printLine($"{e.title}: {e.blurb}")
+      Some(s)
+    | None ->
+      error($"No extension called `{name}`.")
+      Some(s)
+  | [ "ext", ..._ ] ->
+    error("This compiled build runs no extension: `ext on` needs the full dark.")
+    Some(s)
+  | [ "version" ] ->
+    Stdlib.printLine("dark, compiled by darkc (rm2-compiled): kernel intro + REPL")
+    Some(s)
+  | [ "ls" ] | [ "ls", "Me" ] ->
+    Stdlib.printLines(lsLines(s))
+    Some(s)
+  | [ "view", name ] ->
+    view(s, name)
+    Some(s)
+  | [ "fn", name, rest ] -> Some(defineFn(s, name, rest))
+  | [ "fn", ..._ ] ->
+    error("usage: fn Me.Hi.greet '(name: String): String = \"hi \" + name'")
+    Some(s)
+  | [ "eval", ..._ ] -> Some(evalLine(s, unquoted(Stdlib.String.dropFirst(line, 5))))
+  | [ cmd, ..._ ] when Stdlib.List.contains(notHere, cmd) ->
+    error($"`{cmd}` isn't in this compiled build (it needs the store); the full dark has it.")
+    Some(s)
+  | _ ->
+    match binding(line) with
+    | Some((name, rhs)) -> Some(bind(s, name, rhs))
+    | None -> Some(evalLine(s, line))
+
+
+let prompt(): Unit = Stdlib.print(Stdlib.Cli.UI.Colors.dimText("dark") + " > ")
+
+
+let loop(s: Session): Int64 =
+  offer(s)
+  prompt()
+  match Stdlib.Cli.Stdin.readLineOrEnd() with
+  | None ->
+    Stdlib.printLine("")
+    0
+  | Some(typed) ->
+    let line =
+      match (Stdlib.String.trim(typed), s.steps) with
+      | ("", [ next, ..._ ]) ->
+        Stdlib.printLine(next)
+        next
+      | _ -> typed
+
+    match run(s, line) with
+    | Some(s) -> loop(s)
+    | None -> 0
+
+
+let start(dir: String): Result<Session, String> =
+  Store.load(dir)
+  |> Stdlib.Result.map(fun store ->
+    let on =
+      Stdlib.Cli.File.readText(dir + "/../on.txt")
+      |> Stdlib.Result.map(fun t ->
+        Stdlib.String.split(Stdlib.String.trim(t), ",")
+        |> Stdlib.List.filter(fun n -> n != ""))
+      |> Stdlib.Result.withDefault([])
+
+    Session
+      { store = store
+        loaded = Store.visitAll(store, Store.empty(), Store.roots(store))
+        ctx = None
+        bindings = []
+        saved = []
+        steps = firstSteps
+        on = on })
+
+
+/// `main [store dir]`: the intro, then a line at a time from stdin until EOF or `quit`.
+let main(args: List<String>): Int64 =
+  match start(Stdlib.List.head(args) |> Stdlib.Option.withDefault(defaultStore)) with
+  | Error(e) ->
+    error(e)
+    1
+  | Ok(s) ->
+    Stdlib.printLine(Cli.Home.styled(helpText(s)))
+    Stdlib.printLine("")
+    Stdlib.printLine(
+      Stdlib.Cli.UI.Colors.dimText(
+        "Type an expression or a command. Enter on an empty line runs the suggestion; quit leaves."))
+
+    loop(s)
+
+
+/// `batch <store dir> <line>...`: each line as if typed, with no intro and no prompt.
+let batch(args: List<String>): Int64 =
+  match args with
+  | [ dir, ...lines ] ->
+    match start(dir) with
+    | Error(e) ->
+      error(e)
+      1
+    | Ok(s) ->
+      let _ =
+        Stdlib.List.fold(lines, Some(s), fun(s, line) ->
+          match s with
+          | Some(s) ->
+            Stdlib.printLine("> " + line)
+            run(s, line)
+          | None -> None)
+
+      0
+  | [] ->
+    error("usage: batch <store dir> <line>...")
+    1

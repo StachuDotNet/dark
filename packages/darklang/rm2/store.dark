@@ -1,0 +1,325 @@
+/// The compiled REPL's package store: a folder of files written by <fn Darklang.Rm2.Bake.main>,
+/// in place of the SQLite store. Names are read at start; an item is read when a line reaches it.
+module Darklang.Rm2.Store
+
+type PT = LanguageTools.ProgramTypes.Expr
+
+type PackageFn = LanguageTools.ProgramTypes.PackageFn.PackageFn
+
+type PackageType = LanguageTools.ProgramTypes.PackageType.PackageType
+
+type PackageValue = LanguageTools.ProgramTypes.PackageValue.PackageValue
+
+type Trait = LanguageTools.ProgramTypes.Trait.Trait
+
+type Location = LanguageTools.ProgramTypes.PackageLocation
+
+
+/// What the folder holds besides the items: what <type Darklang.Interpreter.Items> carries for the
+/// whole bake, and the extensions the kernel would find.
+type Meta =
+  { impls: List<Interpreter.Impl>
+    selfless: List<(String * String)>
+    typeNames: List<(String * String)>
+    wellKnown: Interpreter.WellKnown
+
+    /// (trait hash, its method names) of every trait
+    traitMethods: List<(String * List<String>)>
+    extensions: List<Cli.Extensions.Extension> }
+
+
+type Store =
+  { dir: String
+
+    /// `fn Darklang.Stdlib.List.map` -> hash; also `type`, `value`, `trait`
+    byName: Dict<String, String>
+
+    /// `fn <hash>` -> its names, as <type Darklang.Interpreter.Items>'s `locations`
+    locations: Dict<String, List<Location>>
+
+    meta: Meta
+
+    /// fns defined in this session, by hash
+    mine: Dict<String, PackageFn> }
+
+
+let fullName(l: Location): String =
+  Stdlib.String.join([ l.owner, ...l.modules, l.name ], ".")
+
+
+let locationOf(name: String): Option<Location> =
+  match Stdlib.List.reverse(Stdlib.String.split(name, ".")) with
+  | [ n, ...rest ] ->
+    match Stdlib.List.reverse(rest) with
+    | [ owner, ...modules ] -> Some(Location { owner = owner, modules = modules, name = n })
+    | [] -> None
+  | [] -> None
+
+
+/// One `kind<TAB>hash<TAB>name` line into the two indexes.
+let addLine(
+  acc: (Dict<String, String> * Dict<String, List<Location>>),
+  line: String)
+  : (Dict<String, String> * Dict<String, List<Location>>) =
+  let (byName, locations) = acc
+  match Stdlib.String.split(line, "\t") with
+  | [ kind, hash, name ] ->
+    match locationOf(name) with
+    | Some(l) ->
+      let key = kind + " " + hash
+      let known = Stdlib.Dict.get(locations, key) |> Stdlib.Option.withDefault([])
+      (Stdlib.Dict.set(byName, kind + " " + name, hash),
+       Stdlib.Dict.set(locations, key, Stdlib.List.append(known, l)))
+    | None -> acc
+  | _ -> acc
+
+
+let load(dir: String): Result<Store, String> =
+  match Stdlib.Cli.File.readText(dir + "/names.tsv") with
+  | Error(_) -> Error($"no store at {dir} (names.tsv missing)")
+  | Ok(names) ->
+    match Stdlib.Cli.File.readText(dir + "/meta.json") with
+    | Error(_) -> Error($"no store at {dir} (meta.json missing)")
+    | Ok(metaText) ->
+      match Stdlib.Json.parse<Meta>(metaText) with
+      | Error(_) -> Error($"{dir}/meta.json doesn't parse")
+      | Ok(meta) ->
+        let (byName, locations) =
+          Stdlib.String.splitOnNewline(names)
+          |> Stdlib.List.fold((Dict {}, Dict {}), fun(acc, l) -> addLine(acc, l))
+
+        Ok(
+          Store
+            { dir = dir
+              byName = byName
+              locations = locations
+              meta = meta
+              mine = Dict {} })
+
+
+let find(s: Store, kind: String, l: Location): Option<LanguageTools.ProgramTypes.Hash> =
+  Stdlib.Dict.get(s.byName, kind + " " + fullName(l))
+  |> Stdlib.Option.map(fun h -> LanguageTools.ProgramTypes.Hash.Hash(h))
+
+
+let text(s: Store, kind: String, hash: String): Option<String> =
+  Stdlib.Cli.File.readText($"{s.dir}/{kind}/{hash}.json") |> Stdlib.Result.toOption
+
+
+let fn(s: Store, hash: String): Option<PackageFn> =
+  match Stdlib.Dict.get(s.mine, hash) with
+  | Some(f) -> Some(f)
+  | None ->
+    text(s, "fn", hash)
+    |> Stdlib.Option.andThen(fun t -> Stdlib.Json.parse<PackageFn>(t) |> Stdlib.Result.toOption)
+
+
+let typ(s: Store, hash: String): Option<PackageType> =
+  text(s, "type", hash)
+  |> Stdlib.Option.andThen(fun t -> Stdlib.Json.parse<PackageType>(t) |> Stdlib.Result.toOption)
+
+
+let value(s: Store, hash: String): Option<PackageValue> =
+  text(s, "value", hash)
+  |> Stdlib.Option.andThen(fun t -> Stdlib.Json.parse<PackageValue>(t) |> Stdlib.Result.toOption)
+
+
+let trait_(s: Store, hash: String): Option<Trait> =
+  text(s, "trait", hash)
+  |> Stdlib.Option.andThen(fun t -> Stdlib.Json.parse<Trait>(t) |> Stdlib.Result.toOption)
+
+
+/// The name resolver's view of the store.
+let pm(s: Store): LanguageTools.ProgramTypes.PackageManager.PackageManager =
+  LanguageTools.ProgramTypes.PackageManager.PackageManager
+    { findType = (fun((_, l)) -> find(s, "type", l))
+      findValue = (fun((_, l)) -> find(s, "value", l))
+      findFn = (fun((_, l)) -> find(s, "fn", l))
+      findTrait = (fun((_, l)) -> find(s, "trait", l))
+      getType = (fun h -> typ(s, Interpreter.Load.hashOf(h)))
+      getValue = (fun h -> value(s, Interpreter.Load.hashOf(h)))
+      getFn = (fun h -> fn(s, Interpreter.Load.hashOf(h)))
+      getTrait = (fun h -> trait_(s, Interpreter.Load.hashOf(h)))
+      search =
+        (fun _ ->
+          LanguageTools.ProgramTypes.Search.SearchResults
+            { submodules = []
+              types = []
+              values = []
+              fns = []
+              traits = []
+              impls = []
+              tests = [] }) }
+
+
+/// Fn <param f> saved in this session under <param name>; a new definition gets a new hash, so
+/// what was built from the old one keeps it.
+let define(s: Store, name: String, hash: String, f: PackageFn): Store =
+  let key = "fn " + hash
+  let known = Stdlib.Dict.get(s.locations, key) |> Stdlib.Option.withDefault([])
+  let locs =
+    match locationOf(name) with
+    | Some(l) -> Stdlib.Dict.set(s.locations, key, Stdlib.List.append(known, l))
+    | None -> s.locations
+
+  { s with
+      byName = Stdlib.Dict.set(s.byName, "fn " + name, hash)
+      locations = locs
+      mine = Stdlib.Dict.set(s.mine, hash, f) }
+
+
+// -- what a line reaches, read as it is needed --
+
+/// The items read so far, in the order they were first reached, so the interpreter's ids for
+/// them stay put from line to line.
+type Loaded =
+  { fns: Dict<String, PackageFn>
+    fnOrder: List<String>
+    types: Dict<String, PackageType>
+    values: Dict<String, PackageValue>
+
+    /// deps first, newest last-in-first
+    valueOrder: List<String>
+    traits: Dict<String, Bool>
+    methods: Dict<String, Bool>
+
+    /// whether anything was added since the interpreter was last prepared
+    grew: Bool }
+
+
+let empty(): Loaded =
+  Loaded
+    { fns = Dict {}
+      fnOrder = []
+      types = Dict {}
+      values = Dict {}
+      valueOrder = []
+      traits = Dict {}
+      methods = Dict {}
+      grew = true }
+
+
+let visitAll(s: Store, w: Loaded, rs: List<Interpreter.Load.Ref>): Loaded =
+  Stdlib.List.fold(rs, w, fun(w, r) -> visit(s, w, r))
+
+
+let visit(s: Store, w: Loaded, r: Interpreter.Load.Ref): Loaded =
+  match r with
+  | RMethod(name) ->
+    if Stdlib.Dict.containsKey(w.methods, name) then
+      w
+    else
+      let w = { w with methods = Stdlib.Dict.set(w.methods, name, true) }
+      let traits =
+        s.meta.traitMethods
+        |> Stdlib.List.filter(fun((_, ms)) -> Stdlib.List.contains(ms, name))
+        |> Stdlib.List.map(fun((h, _)) -> Interpreter.Load.Ref.RTrait(h))
+
+      visitAll(s, w, traits)
+  | RBuiltin(_) -> w
+  | RFn(h) ->
+    if Stdlib.Dict.containsKey(w.fns, h) then
+      w
+    else
+      match fn(s, h) with
+      | Some(f) ->
+        let signature =
+          Interpreter.Load.typeRefsAll(
+            [],
+            [ f.returnType, ...Stdlib.List.map(f.parameters, fun p -> p.typ) ])
+
+        let bounds = Stdlib.List.filterMap(f.bounds, fun b -> Interpreter.Load.boundTrait(b))
+
+        visitAll(
+          s,
+          { w with
+              fns = Stdlib.Dict.set(w.fns, h, f)
+              fnOrder = [ h, ...w.fnOrder ]
+              grew = true },
+          Interpreter.Load.refs(Stdlib.List.concat(bounds, signature), f.body))
+      | None -> w
+  | RValue(h) ->
+    if Stdlib.Dict.containsKey(w.values, h) then
+      w
+    else
+      match value(s, h) with
+      | Some(v) ->
+        let w =
+          visitAll(
+            s,
+            { w with values = Stdlib.Dict.set(w.values, h, v), grew = true },
+            Interpreter.Load.refs([], v.body))
+
+        { w with valueOrder = [ h, ...w.valueOrder ] }
+      | None -> w
+  | RType(h) ->
+    if Stdlib.Dict.containsKey(w.types, h) then
+      w
+    else
+      match typ(s, h) with
+      | Some(t) ->
+        let w = { w with types = Stdlib.Dict.set(w.types, h, t), grew = true }
+        match t.declaration.definition with
+        | Alias(target) -> visitAll(s, w, Interpreter.Load.typeRefRefs([], target))
+        | Record(fields) ->
+          visitAll(s, w, Interpreter.Load.typeRefsAll([], Stdlib.List.map(fields, fun f -> f.typ)))
+        | Enum(cases) ->
+          visitAll(
+            s,
+            w,
+            Interpreter.Load.typeRefsAll(
+              [],
+              cases
+              |> Stdlib.List.map(fun c -> Stdlib.List.map(c.fields, fun f -> f.typ))
+              |> Stdlib.List.flatten))
+      | None -> w
+  | RTrait(h) ->
+    if Stdlib.Dict.containsKey(w.traits, h) then
+      w
+    else
+      let w = { w with traits = Stdlib.Dict.set(w.traits, h, true), grew = true }
+      let methods =
+        s.meta.impls
+        |> Stdlib.List.filter(fun i -> i.trait_ == h)
+        |> Stdlib.List.map(fun i ->
+          Stdlib.List.map(i.methods, fun((_, f)) -> Interpreter.Load.Ref.RFn(f)))
+        |> Stdlib.List.flatten
+
+      visitAll(s, w, methods)
+
+
+/// What every run needs: the types builtins build values of, and the traits the interpreter
+/// looks impls up in.
+let roots(s: Store): List<Interpreter.Load.Ref> =
+  let wk = s.meta.wellKnown
+  Stdlib.List.flatten(
+    [ [ Interpreter.Load.Ref.RType(wk.option), Interpreter.Load.Ref.RType(wk.result) ]
+      wk.types
+      |> Stdlib.List.map(fun((name, h)) ->
+        if Stdlib.Dict.containsKey(s.byName, "trait " + name) then
+          Interpreter.Load.Ref.RTrait(h)
+        else
+          Interpreter.Load.Ref.RType(h))
+      wk.operators |> Stdlib.List.map(fun((_, h, _)) -> Interpreter.Load.Ref.RTrait(h)) ])
+
+
+let reach(s: Store, w: Loaded, es: List<PT>): Loaded =
+  visitAll(s, w, Interpreter.Load.refsAll([], es))
+
+
+let items(s: Store, w: Loaded): Interpreter.Items =
+  Interpreter.Items
+    { fns =
+        w.fnOrder
+        |> Stdlib.List.reverse
+        |> Stdlib.List.filterMap(fun h -> Stdlib.Dict.get(w.fns, h))
+      types = Stdlib.Dict.values(w.types)
+      values =
+        w.valueOrder
+        |> Stdlib.List.reverse
+        |> Stdlib.List.filterMap(fun h -> Stdlib.Dict.get(w.values, h))
+      impls = Stdlib.List.filter(s.meta.impls, fun i -> Stdlib.Dict.containsKey(w.traits, i.trait_))
+      selfless = s.meta.selfless
+      typeNames = s.meta.typeNames
+      locations = Stdlib.Dict.toList(s.locations)
+      wellKnown = s.meta.wellKnown }

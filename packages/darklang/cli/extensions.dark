@@ -2056,7 +2056,11 @@ let thisInstall(): List<String> =
 
 let helpText(state: AppState): String =
   let exts = all(state.currentBranchId)
-  let on = onNames(exts)
+  helpTextFor(exts, onNames(exts))
+
+
+/// <fn helpText> for <param exts>, of which <param on> are on.
+let helpTextFor(exts: List<Extension>, on: List<String>): String =
   let onExts = exts |> Stdlib.List.filter(fun e -> Stdlib.List.contains(on, e.name))
   let onCount = Stdlib.List.length(onExts)
   let total = Stdlib.List.length(exts)

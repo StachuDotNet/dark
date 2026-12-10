@@ -255,14 +255,12 @@ module ValueName =
     | [] -> Error()
     | [owner, ...modules] ->
       if owner == "Builtin" && modules == [] then
-        if Stdlib.Option.isSome(findBuiltinValue(name.name, name.version)) then
-          let fqn =
-            ProgramTypes.FQValueName.Builtin { name = name.name, version = name.version }
-            |> ProgramTypes.FQValueName.FQValueName.Builtin
+        // rm2-compiled: not checked, as for fns below
+        let fqn =
+          ProgramTypes.FQValueName.Builtin { name = name.name, version = name.version }
+          |> ProgramTypes.FQValueName.FQValueName.Builtin
 
-          Ok((fqn, None))
-        else
-          Error()
+        Ok((fqn, None))
       else
         let location =
           ProgramTypes.PackageLocation { owner = owner, modules = modules, name = name.name }
@@ -289,14 +287,13 @@ module FnName =
     | [] -> Error()
     | [owner, ...modules] ->
       if owner == "Builtin" && modules == [] then
-        if Stdlib.Option.isSome(findBuiltinFn(name.name, name.version)) then
-          let fqn =
-            ProgramTypes.FQFnName.Builtin { name = name.name, version = name.version }
-            |> ProgramTypes.FQFnName.FQFnName.Builtin
+        // rm2-compiled: no builtin table to check against when compiled (build/rm2/COMPILED.md);
+        // an unknown builtin fails when it runs
+        let fqn =
+          ProgramTypes.FQFnName.Builtin { name = name.name, version = name.version }
+          |> ProgramTypes.FQFnName.FQFnName.Builtin
 
-          Ok((fqn, None))
-        else
-          Error()
+        Ok((fqn, None))
       else
         let location =
           ProgramTypes.PackageLocation { owner = owner, modules = modules, name = name.name }

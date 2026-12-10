@@ -1,0 +1,122 @@
+/// Writes the folder <type Darklang.Rm2.Store.Store> reads: every Stdlib item and what it
+/// reaches, one JSON file each, with their names. Reads the store, so it runs under `dark`.
+module Darklang.Rm2.Bake
+
+let search(modules: List<String>): LanguageTools.ProgramTypes.Search.SearchResults =
+  LanguageTools.PackageManager.Search.search(
+    Interpreter.Load.branchId,
+    LanguageTools.ProgramTypes.Search.SearchQuery
+      { currentModule = modules
+        text = ""
+        searchDepth = LanguageTools.ProgramTypes.Search.SearchDepth.AllDescendants
+        entityTypes =
+          [ LanguageTools.ProgramTypes.Search.EntityType.Fn
+            LanguageTools.ProgramTypes.Search.EntityType.Type
+            LanguageTools.ProgramTypes.Search.EntityType.Value
+            LanguageTools.ProgramTypes.Search.EntityType.Trait ]
+        exactMatch = false })
+
+
+let roots(r: LanguageTools.ProgramTypes.Search.SearchResults): List<Interpreter.Load.Ref> =
+  let h = fun x -> Interpreter.Load.hashOf(x)
+  Stdlib.List.flatten(
+    [ Stdlib.List.map(r.fns, fun f -> Interpreter.Load.Ref.RFn(h(f.entity.hash)))
+      Stdlib.List.map(r.types, fun t -> Interpreter.Load.Ref.RType(h(t.entity.hash)))
+      Stdlib.List.map(r.values, fun v -> Interpreter.Load.Ref.RValue(h(v.entity.hash)))
+      Stdlib.List.map(r.traits, fun t -> Interpreter.Load.Ref.RTrait(h(t.entity.hash))) ])
+
+
+let write(dir: String, kind: String, hash: String, json: String): Unit =
+  match Stdlib.Cli.File.writeText($"{dir}/{kind}/{hash}.json", json) with
+  | Ok(_) -> ()
+  | Error(_) -> Stdlib.printLine($"could not write {kind} {hash}")
+
+
+/// `main <dir> [module...]`: bake Darklang.Stdlib (or the modules given, like `Darklang.Stdlib.List`)
+/// into <dir>.
+let main(args: List<String>): Int64 =
+  match args with
+  | [] ->
+    Stdlib.printLine("usage: Darklang.Rm2.Bake.main <dir> [module...]")
+    1
+  | [ dir, ...modules ] ->
+    let modules = if Stdlib.List.isEmpty(modules) then [ "Darklang.Stdlib" ] else modules
+    let found =
+      modules
+      |> Stdlib.List.map(fun m -> roots(search(Stdlib.String.split(m, "."))))
+      |> Stdlib.List.flatten
+
+    let w = Interpreter.Load.visitAll(Interpreter.Load.emptyWalk(), found)
+    // what Load.walk adds for every run
+    let w =
+      Interpreter.Load.visitAll(
+        w,
+        [ Interpreter.Load.Ref.RType(
+            Interpreter.Load.typeFind("Darklang", [ "Stdlib", "Option" ], "Option"))
+          Interpreter.Load.Ref.RType(
+            Interpreter.Load.typeFind("Darklang", [ "Stdlib", "Result" ], "Result")) ]
+        |> Stdlib.List.concat(
+          Interpreter.Load.namedTypes()
+          |> Stdlib.List.map(fun((_, h)) -> Interpreter.Load.Ref.RType(h)))
+        |> Stdlib.List.concat(
+          Interpreter.Load.namedTraits()
+          |> Stdlib.List.map(fun((_, h)) -> Interpreter.Load.Ref.RTrait(h))))
+
+    let items = Interpreter.Load.items(w)
+    let _ =
+      [ "fn", "type", "value", "trait" ]
+      |> Stdlib.List.map(fun k -> Stdlib.Cli.Dir.createRecursive(dir + "/" + k))
+
+    w.fns
+    |> Stdlib.Dict.toList
+    |> Stdlib.List.iter(fun((h, f)) ->
+      write(dir, "fn", h, Stdlib.Json.serialize<Store.PackageFn>(f)))
+
+    w.types
+    |> Stdlib.Dict.toList
+    |> Stdlib.List.iter(fun((h, t)) ->
+      write(dir, "type", h, Stdlib.Json.serialize<Store.PackageType>(t)))
+
+    w.values
+    |> Stdlib.Dict.toList
+    |> Stdlib.List.iter(fun((h, v)) ->
+      write(dir, "value", h, Stdlib.Json.serialize<Store.PackageValue>(v)))
+
+    let traitHashes =
+      Stdlib.List.concat(
+        Stdlib.Dict.keys(w.traits),
+        items.wellKnown.operators |> Stdlib.List.map(fun((_, h, _)) -> h))
+      |> Stdlib.List.unique
+
+    traitHashes
+    |> Stdlib.List.iter(fun h ->
+      match LanguageTools.PackageManager.Trait.get(LanguageTools.ProgramTypes.Hash.Hash(h)) with
+      | Some(t) -> write(dir, "trait", h, Stdlib.Json.serialize<Store.Trait>(t))
+      | None -> ())
+
+    let names =
+      items.locations
+      |> Stdlib.List.map(fun((key, locs)) ->
+        match Stdlib.String.split(key, " ") with
+        | [ kind, hash ] ->
+          Stdlib.List.map(locs, fun l -> $"{kind}\t{hash}\t{Store.fullName(l)}")
+        | _ -> [])
+      |> Stdlib.List.flatten
+
+    let _ = Stdlib.Cli.File.writeText(dir + "/names.tsv", Stdlib.String.join(names, "\n"))
+
+    let meta =
+      Store.Meta
+        { impls = items.impls
+          selfless = items.selfless
+          typeNames = items.typeNames
+          wellKnown = items.wellKnown
+          traitMethods = Interpreter.Load.allTraitMethods()
+          extensions = Cli.Extensions.all(Interpreter.Load.branchId) }
+
+    let _ = Stdlib.Cli.File.writeText(dir + "/meta.json", Stdlib.Json.serialize<Store.Meta>(meta))
+
+    Stdlib.printLine(
+      $"baked {Stdlib.Dict.size(w.fns)} fns, {Stdlib.Dict.size(w.types)} types, {Stdlib.Dict.size(w.values)} values, {Stdlib.List.length(traitHashes)} traits, {Stdlib.List.length(names)} names into {dir}")
+
+    0

@@ -91,7 +91,7 @@ let reasonsStoppingAt(
 
 /// Built as `dark` itself, these fns get files, env, HTTP and processes without approval, as
 /// the `dark` running them does. User code still goes through the gate.
-val trustedEntries = [ "Darklang.Cli.executeCliCommand" ]
+val trustedEntries = [ "Darklang.Cli.executeCliCommand", "Darklang.Rm2.main", "Darklang.Rm2.batch" ]
 
 
 /// <param reasons> as the gate weighs them for the entry <param name>: a trusted entry's access
