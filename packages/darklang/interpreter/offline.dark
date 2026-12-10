@@ -643,7 +643,7 @@ let describe(names: Names, e: RuntimeError): String =
     fieldTypeMismatch(names, "record", f, decl, expected, actual, v)
   | Record(FieldAccessEmptyFieldName) -> "Field name is empty"
   | Record(FieldAccessFieldNotFound(f)) -> $"Tried to access field `{f}`, but it doesn't exist"
-  | Record(FieldAccessNotRecord(t)) ->
+  | Record(FieldAccessNotRecord(t, _)) ->
     "Cannot read a field of " + withArticle(vt(t)) + "; only records and tuples have fields"
   | Record(FieldAccessTupleIndexOutOfRange(f, length)) ->
     $"Tried to access element .{f} of a tuple with {length} elements; tuple elements are numbered from .1"

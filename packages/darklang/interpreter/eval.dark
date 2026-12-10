@@ -704,7 +704,7 @@ let evalOther(ctx: Ctx, frame: Frame, env: Env, code: Code): Dval =
         | Error(_) ->
           receiverCall(ctx, v, field, Fail.tupleIndex(field, Stdlib.List.length(rest) + 2))
     | DStop(_) -> v
-    | _ -> receiverCall(ctx, v, field, Fail.notARecord(v))
+    | _ -> receiverCall(ctx, v, field, Fail.notARecord(v, field))
   | Update(record, updates) ->
     let v = Reads.now(eval(ctx, frame, env, record))
     match v with

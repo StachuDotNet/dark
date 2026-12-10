@@ -128,9 +128,9 @@ let fieldNotFound(field: String): E =
     LanguageTools.RuntimeTypes.RuntimeError.Records.Error.FieldAccessFieldNotFound(field))
 
 
-let notARecord(v: Dval): E =
+let notARecord(v: Dval, field: String): E =
   LanguageTools.RuntimeTypes.RuntimeError.Error.Record(
-    LanguageTools.RuntimeTypes.RuntimeError.Records.Error.FieldAccessNotRecord(vt(v)))
+    LanguageTools.RuntimeTypes.RuntimeError.Records.Error.FieldAccessNotRecord(vt(v), field))
 
 
 let nonStringInInterpolation(v: Dval): E =

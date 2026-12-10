@@ -223,13 +223,17 @@ let defineFn(s: Session, name: String, rest: String): Session =
 
       match fns with
       | [ decl ] ->
-        let (f, _) =
-          LanguageTools.WrittenTypesToProgramTypes.FunctionDeclaration.toPackageFnPT(
-            resolver(s, loc.owner, loc.modules),
-            decl)
-
         let version = Stdlib.List.length(Stdlib.List.filter(s.saved, fun((n, _)) -> n == name))
         let hash = $"{name}#{version}"
+        // named before its body resolves, so the body can call it
+        let named =
+          { s with store = { s.store with byName = Stdlib.Dict.set(s.store.byName, "fn " + name, hash) } }
+
+        let (f, _) =
+          LanguageTools.WrittenTypesToProgramTypes.FunctionDeclaration.toPackageFnPT(
+            resolver(named, loc.owner, loc.modules),
+            decl)
+
         let f = { f with hash = LanguageTools.ProgramTypes.Hash.Hash(hash) }
         let verb = if version == 0 then "created" else "updated"
         Stdlib.printLine($"{verb} {name}")
