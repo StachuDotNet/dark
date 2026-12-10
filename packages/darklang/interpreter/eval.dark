@@ -2092,7 +2092,6 @@ let prepareWith(
   policy: LanguageTools.Permissions.Policy,
   host: (String, List<Dval>) -> Option<Dval>)
   : Ctx =
-  let hashOf = fun h -> Lower.hashOf(h)
   let hostRows = Host.rows()
   // a host row runs through `callHost`, never through its entry's `run`
   let hostEntries =
@@ -2120,6 +2119,50 @@ let prepareWith(
       (i, BuiltinEntry { name = name, run = run, effect = Stdlib.Dict.get(effects, name) }))
     |> builtinTable
 
+  prepareFrom(
+    builtins,
+    typed,
+    builtinIds,
+    typedIds,
+    builtinList
+    |> Stdlib.List.filterMap(fun((i, name, _)) ->
+      Lower.prim(name) |> Stdlib.Option.map(fun op -> (i, op)))
+    |> Stdlib.Dict.fromList,
+    items,
+    policy,
+    host)
+
+
+/// <fn prepareWith> for new <param items>, keeping <param prev>'s builtins: what a REPL does when
+/// a line reaches more of the store.
+let prepareAgain(
+  prev: Ctx,
+  items: Items,
+  policy: LanguageTools.Permissions.Policy,
+  host: (String, List<Dval>) -> Option<Dval>)
+  : Ctx =
+  prepareFrom(
+    prev.builtins,
+    prev.typed,
+    prev.names.builtinIds,
+    prev.names.typedIds,
+    prev.names.prims,
+    items,
+    policy,
+    host)
+
+
+let prepareFrom(
+  builtins: BuiltinTable,
+  typed: Dict<Int64, TypedBuiltin>,
+  builtinIds: Dict<String, Int64>,
+  typedIds: Dict<String, Int64>,
+  prims: Dict<Int64, Int64>,
+  items: Items,
+  policy: LanguageTools.Permissions.Policy,
+  host: (String, List<Dval>) -> Option<Dval>)
+  : Ctx =
+  let hashOf = fun h -> Lower.hashOf(h)
   let fnList = Stdlib.List.indexedMap(items.fns, fun(i, f) -> (i, f))
   let typeDecls =
     Stdlib.List.fold(items.types, Dict {}, fun(d, t) -> Stdlib.Dict.set(d, hashOf(t.hash), t))
@@ -2156,11 +2199,7 @@ let prepareWith(
           |> Stdlib.Dict.fromList
         builtinIds = builtinIds
         typedIds = typedIds
-        prims =
-          builtinList
-          |> Stdlib.List.filterMap(fun((i, name, _)) ->
-            Lower.prim(name) |> Stdlib.Option.map(fun op -> (i, op)))
-          |> Stdlib.Dict.fromList
+        prims = prims
         valueIds = valueIds
         types = typeDecls
         operators = items.wellKnown.operators }

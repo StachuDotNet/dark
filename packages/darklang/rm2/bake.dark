@@ -26,7 +26,31 @@ let roots(r: LanguageTools.ProgramTypes.Search.SearchResults): List<Interpreter.
       Stdlib.List.map(r.traits, fun t -> Interpreter.Load.Ref.RTrait(h(t.entity.hash))) ])
 
 
+/// <param j> with every expression and pattern id 0: the interpreter doesn't read them, and
+/// parsing 19-digit numbers is most of reading an item on a 32-bit device.
+let zeroIds(j: Stdlib.AltJson.Json): Stdlib.AltJson.Json =
+  match j with
+  | Array(items) -> Stdlib.AltJson.Json.Array(Stdlib.List.map(items, fun i -> zeroIds(i)))
+  | Object([ (k, Array([ Integer(_), ...rest ])) ]) when
+    Stdlib.String.startsWith(k, "E")
+    || Stdlib.String.startsWith(k, "MP")
+    || Stdlib.String.startsWith(k, "LP")
+    ->
+    Stdlib.AltJson.Json.Object(
+      [ (k,
+         Stdlib.AltJson.Json.Array(
+           [ Stdlib.AltJson.Json.Integer(0), ...Stdlib.List.map(rest, fun i -> zeroIds(i)) ])) ])
+  | Object(entries) ->
+    Stdlib.AltJson.Json.Object(Stdlib.List.map(entries, fun((k, v)) -> (k, zeroIds(v))))
+  | other -> other
+
+
 let write(dir: String, kind: String, hash: String, json: String): Unit =
+  let json =
+    match Stdlib.AltJson.parse(json) with
+    | Ok(j) -> Stdlib.AltJson.format(zeroIds(j))
+    | Error(_) -> json
+
   match Stdlib.Cli.File.writeText($"{dir}/{kind}/{hash}.json", json) with
   | Ok(_) -> ()
   | Error(_) -> Stdlib.printLine($"could not write {kind} {hash}")

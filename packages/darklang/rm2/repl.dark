@@ -115,11 +115,12 @@ let prepared(s: Session): (Session * Interpreter.Ctx) =
   | _ ->
     let items = Store.items(s.store, s.loaded)
     let names = Interpreter.Offline.names(items)
+    let policy = LanguageTools.Permissions.Gate.allowAll()
+    let host = fun(_name, _args) -> None
     let ctx =
-      Interpreter.Eval.prepareWith(
-        items,
-        LanguageTools.Permissions.Gate.allowAll(),
-        fun(_name, _args) -> None)
+      match s.ctx with
+      | Some(prev) -> Interpreter.Eval.prepareAgain(prev, items, policy, host)
+      | None -> Interpreter.Eval.prepareWith(items, policy, host)
 
     let ctx = { ctx with describe = (fun e -> Interpreter.Offline.describe(names, e)) }
     ({ s with ctx = Some(ctx), loaded = { s.loaded with grew = false } }, ctx)
@@ -475,9 +476,12 @@ let line(i: Intro, s: Option<Session>, typed: String): Option<Option<Session>> =
 let prompt(): Unit = Stdlib.print(Stdlib.Cli.UI.Colors.dimText("dark") + " > ")
 
 
-let loop(i: Intro, s: Option<Session>, steps: List<String>): Int64 =
+/// The REPL. With <param cold>, the store opens once the first prompt is up, while the line is
+/// typed.
+let loop(i: Intro, s: Option<Session>, steps: List<String>, cold: Bool): Int64 =
   offer(steps)
   prompt()
+  let s = if cold then warm(i) else s
   match Stdlib.Cli.Stdin.readLineOrEnd() with
   | None ->
     Stdlib.printLine("")
@@ -492,7 +496,7 @@ let loop(i: Intro, s: Option<Session>, steps: List<String>): Int64 =
 
     let steps = Stdlib.List.filter(steps, fun l -> l != Stdlib.String.trim(typed))
     match line(i, s, typed) with
-    | Some(s) -> loop(i, s, steps)
+    | Some(s) -> loop(i, s, steps, false)
     | None -> 0
 
 
@@ -526,7 +530,18 @@ let main(args: List<String>): Int64 =
       Stdlib.Cli.UI.Colors.dimText(
         "Type an expression or a command. Enter on an empty line runs the suggestion; quit leaves."))
 
-    loop(i, None, firstSteps)
+    loop(i, None, firstSteps, true)
+
+
+/// The store opened and the interpreter set up, with `+`; None if there's no store (the first
+/// line that needs it says so).
+let warm(i: Intro): Option<Session> =
+  match openStore(i.dir) with
+  | Ok(s) ->
+    let loaded = Store.visitAll(s.store, s.loaded, Store.traitsFor(s.store, "1 + 2"))
+    let (s, _) = prepared({ s with loaded = loaded })
+    Some(s)
+  | Error(_) -> None
 
 
 /// `batch <store dir> <line>...`: each line as if typed, with no intro and no prompt.
