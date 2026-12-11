@@ -47,7 +47,7 @@ let detail(state: Darklang.Cli.Workbench.State): List<String> =
         | _ ->
           Stdlib.List.append(
             traces,
-            "dark traces show " + Darklang.Cli.Classic.Model.fullName(canvas, t.fnName) + " <id>  for live values")
+            "e: open in Fluid with these traces' values at the caret (Ctrl-T for an older one)")
 
       Stdlib.List.flatten([ Stdlib.String.split(code, "\n"), [ "" ], traceLines ])
 
