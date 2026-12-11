@@ -445,6 +445,27 @@ let anOlderEditThatArrivesLateShowsWhenTheNewerGoes =
       Expect.equal (fnAt a "late") (fnAt b "late") "and so does a")
 
 
+/// An older removal and an older binding that arrive after a newer removal leave the name removed.
+let anOlderRemovalArrivingLateKeepsTheNewer =
+  testCase "an older removal arriving after a newer one keeps the name removed"
+  <| fun () ->
+    withStores 2 (fun stores ->
+      let a, b = stores[0], stores[1]
+      let aStart = S.cursor a
+      let _ = author a (fnOps "gone" 1L)
+      commit a "first"
+      let _ = applyAt b (since a aStart)
+      let aMid = S.cursor a
+      let h1 = fnAt a "gone" |> Option.defaultValue ""
+      let _ = author a [ PT.PackageOp.Unbind(loc "gone", Some(PT.Hash h1)) ]
+      let _ = author a (fnOps "gone" 2L)
+      commit a "older removal, then a binding"
+      // not the same op as a's: ops are content-addressed
+      let _ = author b [ PT.PackageOp.Unbind(loc "gone", None) ]
+      commit b "newest removal"
+      let _ = applyAt b (since a aMid)
+      Expect.equal (fnAt b "gone") None "the newest removal stands")
+
 // ------------------
 // the protocol, with faults
 // ------------------
@@ -468,6 +489,8 @@ type private World =
     acked : Map<string, S.Cursor>
     /// Every page that was ever sent, to send again out of order.
     sent : List<string * S.Changes>
+    /// Per client, the stores whose drafts the hub keeps from it: another person's.
+    skip : Map<string, List<string>>
   }
 
 let private faultOf (rng : System.Random) : Fault =
@@ -518,7 +541,7 @@ let private pull
   (client : string)
   : World =
   let page = int64 (1 + rng.Next 40)
-  let changes = S.changesSince w.hub w.acked[client] (idOf client) [] page
+  let changes = S.changesSince w.hub w.acked[client] (idOf client) w.skip[client] page
   let moved = deliver rng fault client changes
   { w with
       acked = if moved then Map.add client changes.upTo w.acked else w.acked
@@ -526,7 +549,7 @@ let private pull
 
 /// <param client> lost its place in the hub (a lost link file): it meets the hub as the first time.
 let private rejoin (w : World) (client : string) : World =
-  let changes = S.changesFor w.hub (S.holdings client) []
+  let changes = S.changesFor w.hub (S.holdings client) w.skip[client]
   match S.apply client changes [] S.First with
   | Ok _ -> { w with acked = Map.add client changes.upTo w.acked }
   | Error e -> failtest $"{e}"
@@ -574,83 +597,153 @@ let private namesOf (store : string) : Set<string * string> =
     (fun r -> (r.GetString 0, r.GetString 1))
   |> Set.ofList
 
+/// The deprecations and docs live under the test's names.
+let private notesOf (store : string) : Set<string * string * string * string> =
+  let read (r : SqliteDataReader) =
+    (r.GetString 0, r.GetString 1, r.GetString 2, r.GetString 3)
+  let deprecations =
+    rowsAt
+      store
+      "SELECT 'deprecation', name, item_hash, state FROM deprecations
+       WHERE owner = 'Tests' AND modules = 'Synced' AND branch_id = $b AND live = 1"
+      [ "$b", box mainId ]
+      read
+  let docs =
+    rowsAt
+      store
+      "SELECT 'doc', name, kind || within, text FROM location_docs
+       WHERE owner = 'Tests' AND modules = 'Synced' AND branch_id = $b AND live = 1"
+      [ "$b", box mainId ]
+      read
+  Set.ofList (deprecations @ docs)
+
+/// What a client can do to a name, beyond adding a fn: deprecate it, document it, remove it, or
+/// move it to another name. Nothing when the name isn't bound there.
+let private nameOps
+  (rng : System.Random)
+  (client : string)
+  (names : List<string>)
+  (i : int)
+  : List<PT.PackageOp> =
+  let name = names[rng.Next names.Length]
+  match fnAt client name with
+  | None -> []
+  | Some h ->
+    let target = PT.Reference.PackageFn(PT.Hash h)
+    match rng.Next 4 with
+    | 0 -> [ PT.PackageOp.Deprecate(loc name, target, PT.DeprecationKind.Deprecated, $"old {i}", None) ]
+    | 1 -> [ PT.PackageOp.UpdateDoc(loc name, PT.DocPart.WholeItem, $"doc {i}", None, None) ]
+    | 2 -> [ PT.PackageOp.Unbind(loc name, Some(PT.Hash h)) ]
+    | _ ->
+      let other = names[rng.Next names.Length]
+      if other = name then
+        []
+      else
+        [ PT.PackageOp.SetName(loc other, target, None)
+          PT.PackageOp.Unbind(loc name, Some(PT.Hash h)) ]
+
 /// Random work on two clients of one hub, every message at risk of being lost, applied twice or
 /// sent again much later. Once the faults stop and everyone syncs, all three stores hold the same
 /// ops and the same names, and no op that was never discarded is missing anywhere.
+///
+/// <param people>: the clients are two people, so each one's drafts stay off the other's store
+/// until committed; and names are also deprecated, documented, removed and moved.
+let private converges (seeds : List<int>) (steps : int) (people : bool) : unit =
+  for seed in seeds do
+    withStores 3 (fun stores ->
+      let rng = System.Random seed
+      let hub, clients = stores[0], [ stores[1]; stores[2] ]
+      let skip =
+        clients
+        |> List.map (fun c ->
+          c,
+          if people then
+            clients |> List.filter (fun o -> o <> c) |> List.map idOf
+          else
+            [])
+        |> Map.ofList
+      let start =
+        { hub = hub
+          clients = clients
+          received = clients |> List.map (fun c -> c, S.cursor c) |> Map.ofList
+          acked = clients |> List.map (fun c -> c, S.cursor hub) |> Map.ofList
+          sent = []
+          skip = skip }
+      let names = [ "n1"; "n2"; "n3"; "n4" ]
+      let step (w : World, authored : Set<string>, discarded : Set<string>) (i : int) =
+        let client = clients[rng.Next 2]
+        match rng.Next(if people then 14 else 12) with
+        | 0
+        | 1
+        | 2 ->
+          let ids =
+            author client (fnOps names[rng.Next names.Length] (int64 (seed * 1000 + i)))
+          (w, Set.union authored (Set.ofList ids), discarded)
+        | 3 ->
+          let some = mainDraft client |> List.filter (fun _ -> rng.Next 3 = 0)
+          discard client some
+          (w, authored, Set.union discarded (Set.ofList some))
+        | 4 ->
+          commit client $"c{i}"
+          (w, authored, discarded)
+        | 5
+        | 6 -> (push rng (faultOf rng) w client, authored, discarded)
+        | 7
+        | 8 -> (pull rng (faultOf rng) w client, authored, discarded)
+        | 10 ->
+          trimAll w
+          (w, authored, discarded)
+        | 11 when rng.Next 4 = 0 -> (rejoin w client, authored, discarded)
+        | 12
+        | 13 ->
+          let ids = author client (nameOps rng client names i)
+          (w, Set.union authored (Set.ofList ids), discarded)
+        | _ ->
+          if not (List.isEmpty w.sent) then
+            let (target, old) = w.sent[rng.Next(List.length w.sent)]
+            applyAt target old |> ignore<S.Applied>
+          (w, authored, discarded)
+      let (w, authored, discarded) =
+        [ 1..steps ] |> List.fold step (start, Set.empty, Set.empty)
+      let w = settle w 10
+      // Two people's drafts meet only once committed.
+      let w =
+        if people then
+          for c in clients do
+            commit c "the rest"
+          settle w 10
+        else
+          w
+      let all = hub :: clients
+      let ops = all |> List.map opsOf
+      let names = all |> List.map namesOf
+      let same (i : int) =
+        Expect.equal
+          (Set.difference ops[i] ops[0], Set.difference ops[0] ops[i])
+          (Set.empty, Set.empty)
+          $"seed {seed}: client {i} holds the hub's ops (only there, only on the hub)"
+      same 1
+      same 2
+      Expect.equal names[1] names[0] $"seed {seed}: client 1 binds the hub's names"
+      Expect.equal names[2] names[0] $"seed {seed}: client 2 binds the hub's names"
+      if people then
+        let notes = all |> List.map notesOf
+        Expect.equal notes[1] notes[0] $"seed {seed}: client 1 has the hub's deprecations and docs"
+        Expect.equal notes[2] notes[0] $"seed {seed}: client 2 has the hub's deprecations and docs"
+      let held = ops[0] |> Set.map (fun (id, _, _) -> id)
+      let lost = Set.difference (Set.difference authored discarded) held
+      Expect.isEmpty lost $"seed {seed}: no op that was never discarded is gone"
+      ignore<World> w)
+
 let convergesWhateverTheNetworkDoes =
   testCase
     "random work and a faulty network: every store ends up the same, nothing lost"
-  <| fun () ->
-    for seed in [ 1..5 ] do
-      withStores 3 (fun stores ->
-        let rng = System.Random seed
-        let hub, clients = stores[0], [ stores[1]; stores[2] ]
-        let start =
-          { hub = hub
-            clients = clients
-            received = clients |> List.map (fun c -> c, S.cursor c) |> Map.ofList
-            acked = clients |> List.map (fun c -> c, S.cursor hub) |> Map.ofList
-            sent = [] }
-        let names = [ "n1"; "n2"; "n3"; "n4" ]
-        let step
-          (w : World, authored : Set<string>, discarded : Set<string>)
-          (i : int)
-          =
-          let client = clients[rng.Next 2]
-          match rng.Next 12 with
-          | 0
-          | 1
-          | 2 ->
-            let ids =
-              author
-                client
-                (fnOps names[rng.Next names.Length] (int64 (seed * 1000 + i)))
-            (w, Set.union authored (Set.ofList ids), discarded)
-          | 3 ->
-            let some = mainDraft client |> List.filter (fun _ -> rng.Next 3 = 0)
-            discard client some
-            (w, authored, Set.union discarded (Set.ofList some))
-          | 4 ->
-            commit client $"c{i}"
-            (w, authored, discarded)
-          | 5
-          | 6 -> (push rng (faultOf rng) w client, authored, discarded)
-          | 7
-          | 8 -> (pull rng (faultOf rng) w client, authored, discarded)
-          | 10 ->
-            trimAll w
-            (w, authored, discarded)
-          | 11 when rng.Next 4 = 0 -> (rejoin w client, authored, discarded)
-          | _ ->
-            if not (List.isEmpty w.sent) then
-              let (target, old) = w.sent[rng.Next(List.length w.sent)]
-              applyAt target old |> ignore<S.Applied>
-            (w, authored, discarded)
-        let (w, authored, discarded) =
-          [ 1..80 ] |> List.fold step (start, Set.empty, Set.empty)
-        let w = settle w 10
-        let all = hub :: clients
-        let ops = all |> List.map opsOf
-        let names = all |> List.map namesOf
-        let same (i : int) =
-          Expect.equal
-            (Set.difference ops[i] ops[0], Set.difference ops[0] ops[i])
-            (Set.empty, Set.empty)
-            $"seed {seed}: client {i} holds the hub's ops (only there, only on the hub)"
-        same 1
-        same 2
-        Expect.equal
-          names[1]
-          names[0]
-          $"seed {seed}: client 1 binds the hub's names"
-        Expect.equal
-          names[2]
-          names[0]
-          $"seed {seed}: client 2 binds the hub's names"
-        let held = ops[0] |> Set.map (fun (id, _, _) -> id)
-        let lost = Set.difference (Set.difference authored discarded) held
-        Expect.isEmpty lost $"seed {seed}: no op that was never discarded is gone"
-        ignore<World> w)
+  <| fun () -> converges [ 1..5 ] 80 false
+
+let twoPeopleConvergeWhateverTheNetworkDoes =
+  testCase
+    "two people renaming, removing, deprecating and documenting over a faulty network converge"
+  <| fun () -> converges [ 1..5 ] 80 true
 
 
 let tests =
@@ -667,5 +760,7 @@ let tests =
       aBlobAddedAfterASweepTravels
       aBlobFromFirstContactTravelsOn
       oneOpCommittedOnTwoStoresEndsInOneCommit
+      anOlderRemovalArrivingLateKeepsTheNewer
       anOlderEditThatArrivesLateShowsWhenTheNewerGoes
-      convergesWhateverTheNetworkDoes ]
+      convergesWhateverTheNetworkDoes
+      twoPeopleConvergeWhateverTheNetworkDoes ]

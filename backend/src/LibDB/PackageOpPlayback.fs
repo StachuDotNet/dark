@@ -575,7 +575,8 @@ let private applySetName
       previousHash
 
 /// Fold an `Unbind`: the name stops existing in <param layer>, which hides it in every layer below.
-/// Content is untouched. Ties go to the binding (`Lww.unbindBeatsBinding`).
+/// Content is untouched. Ties go to the binding (`Lww.unbindBeatsBinding`); an older removal than
+/// the live one is kept, not live.
 let private applyUnbind
   (ctx : Ctx)
   (layer : Layers.Layer)
@@ -589,6 +590,7 @@ let private applyUnbind
     match current, row.ts with
     | Some(h, Some curTs), Some t when h <> "" ->
       not (Lww.unbindBeatsBinding t curTs)
+    | Some("", Some curTs), Some t -> t < curTs
     | _ -> false
 
   let kind = kindInView ctx layer.branch location
