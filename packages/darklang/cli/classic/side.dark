@@ -9,8 +9,17 @@ let label(t: Darklang.Cli.Classic.Server.TlView): String =
   | _ -> t.name
 
 
+/// `fn('a','b')` for an onclick. Arguments are JS-quoted: a 404's path is whatever a visitor sent.
 let call(fn: String, args: List<String>): String =
-  fn + "(" + (args |> Stdlib.List.map(fun a -> "'" + a + "'") |> Stdlib.String.join(",")) + ")"
+  let quote(a: String): String =
+    "'"
+    + (a
+       |> Stdlib.String.replaceAll("\\", "\\\\")
+       |> Stdlib.String.replaceAll("'", "\\'")
+       |> Stdlib.String.replaceAll("\n", "\\n"))
+    + "'"
+
+  fn + "(" + (args |> Stdlib.List.map(fun a -> quote(a)) |> Stdlib.String.join(",")) + ")"
 
 
 let button(onclick: String, title: String, label: String): Stdlib.Html.Node =
@@ -160,7 +169,7 @@ let header(canvas: String, t: Darklang.Cli.Classic.Server.TlView): Stdlib.Html.N
     | "http" ->
       let openTab =
         if t.method == "GET" && Stdlib.Bool.not(Stdlib.String.contains(t.route, ":")) then
-          [ button("window.open('/x/" + canvas + t.route + "')", "open in a new tab", "↗") ]
+          [ button(call("window.open", [ "/x/" + canvas + t.route ]), "open in a new tab", "↗") ]
         else
           []
 
