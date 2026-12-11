@@ -299,37 +299,90 @@ let press(k: Key): Stdlib.Cli.UI.Widget.KeyPress =
       char = if k.char == "" then None else Some(k.char) }
 
 
+let applyKey(state: AppState, id: String, s: Session, st: Darklang.Fluid.Editor.State, k: Key): Result<View, String> =
+  match Darklang.Fluid.Widget.onKey(st, press(k)) with
+  | Emitted(st2, Save(root)) ->
+    let location = location(s.canvas, s.fnName)
+    match Darklang.Fluid.App.fnTarget(Darklang.Cli.Classic.Model.fullName(s.canvas, s.fnName)) with
+    | Ok((_, FnBody(fn, _))) ->
+      match Darklang.Fluid.App.fnSourceFor(fn, location, root) with
+      | Ok((_, source)) ->
+        let result = Darklang.Cli.Classic.Model.saveCode(state, s.canvas, source)
+        let s2 = { fromState(s, st2) with saved = root }
+        store(id, s2)
+        Ok(view(id, s2, st2, result.ok, Darklang.Cli.Classic.Server.stripAnsi(result.output)))
+      | Error(e) ->
+        let s2 = fromState(s, st2)
+        store(id, s2)
+        Ok(view(id, s2, st2, false, e))
+    | _ -> Error("the function is gone")
+  | Emitted(st2, _) ->
+    let s2 = fromState(s, st2)
+    store(id, s2)
+    Ok(view(id, s2, st2, false, ""))
+  | Handled(st2) ->
+    let s2 = fromState(s, st2)
+    store(id, s2)
+    Ok(view(id, s2, st2, false, ""))
+  | Ignored -> Ok(view(id, s, st, false, ""))
+
+
+/// `v` in NAV: the value of the expression under the caret, run with the handler's newest request
+/// (and its route variables) bound, which is how far Classic's caret live value goes without
+/// expression IDs.
+let evaluateHere(s: Session, st: Darklang.Fluid.Editor.State): String =
+  let settled = Darklang.Fluid.Editor.resolvePartial(st) |> Stdlib.Option.withDefault(st)
+  let scope = Darklang.Fluid.Editor.navPath(settled)
+  let scoped = Darklang.Fluid.slotAtPath(settled.root, scope) |> Stdlib.Option.withDefault(settled.root)
+  match Darklang.Fluid.App.docToSourceResult(scoped) with
+  | Error(e) -> "can't evaluate that: " + e
+  | Ok(src) ->
+    let context =
+      match Darklang.Cli.Classic.Model.find(s.canvas, s.tlid) with
+      | Some(t) ->
+        let newest =
+          Darklang.Cli.Classic.Exec.traces(s.canvas)
+          |> Stdlib.List.filter(fun r -> r.tlid == t.id && r.stash != "")
+          |> Stdlib.List.last
+
+        match t.spec, newest with
+        | Http(_, route), Some(r) ->
+          let req = Darklang.Cli.Classic.Exec.stashed(s.canvas, r.stash)
+          let path = Darklang.Cli.Classic.Server.normalizePath(Stdlib.HttpServer.getPath(req))
+          let values = Darklang.Cli.Classic.Server.bindRoute(route, path) |> Stdlib.Option.withDefault([])
+          let vars =
+            Stdlib.List.zipShortest(Darklang.Cli.Classic.Model.routeVars(route), values)
+            |> Stdlib.List.map(fun pair ->
+              let (k, v) = pair
+              "let " + k + " = " + Darklang.Cli.Classic.Exec.quote(v) + "\n")
+            |> Stdlib.String.join("")
+
+          "let request = Darklang.Cli.Classic.Exec.stashed("
+          + Darklang.Cli.Classic.Exec.quote(s.canvas)
+          + ", "
+          + Darklang.Cli.Classic.Exec.quote(r.stash)
+          + ")\n"
+          + vars
+        | _, _ -> ""
+      | None -> ""
+
+    let full = context + "let canvas = " + Darklang.Cli.Classic.Exec.quote(s.canvas) + "\n" + src
+    match Darklang.Cli.Eval.evaluateRaw(None, SCM.Branch.mainBranchId, full, [ "Canvases", Darklang.Classic.pascal(s.canvas) ], Darklang.Cli.Eval.Harmful.Halt) with
+    | Ok(Some(printed)) -> "= " + printed
+    | Ok(None) -> "(no value)"
+    | Error(e) -> "error: " + Darklang.Cli.Classic.Server.stripAnsi(Darklang.Cli.ExecutionError.formatForTerminal(None, SCM.Branch.mainBranchId, "v", e))
+
+
 /// One key. Ctrl-S saves through the same path as the text editor, so the save prints the same lines.
 let key(state: AppState, id: String, k: Key): Result<View, String> =
   match load(id) with
   | None -> Error("this editor session is gone; open the toplevel again")
   | Some(s) ->
     let st = toState(s)
-    match Darklang.Fluid.Widget.onKey(st, press(k)) with
-    | Emitted(st2, Save(root)) ->
-      let location = location(s.canvas, s.fnName)
-      match Darklang.Fluid.App.fnTarget(Darklang.Cli.Classic.Model.fullName(s.canvas, s.fnName)) with
-      | Ok((_, FnBody(fn, _))) ->
-        match Darklang.Fluid.App.fnSourceFor(fn, location, root) with
-        | Ok((_, source)) ->
-          let result = Darklang.Cli.Classic.Model.saveCode(state, s.canvas, source)
-          let s2 = { fromState(s, st2) with saved = root }
-          store(id, s2)
-          Ok(view(id, s2, st2, result.ok, Darklang.Cli.Classic.Server.stripAnsi(result.output)))
-        | Error(e) ->
-          let s2 = fromState(s, st2)
-          store(id, s2)
-          Ok(view(id, s2, st2, false, e))
-      | _ -> Error("the function is gone")
-    | Emitted(st2, _) ->
-      let s2 = fromState(s, st2)
-      store(id, s2)
-      Ok(view(id, s2, st2, false, ""))
-    | Handled(st2) ->
-      let s2 = fromState(s, st2)
-      store(id, s2)
-      Ok(view(id, s2, st2, false, ""))
-    | Ignored -> Ok(view(id, s, st, false, ""))
+    if k.char == "v" && Stdlib.Bool.not(k.ctrl) && st.mode == Darklang.Fluid.Editor.Mode.Nav && Stdlib.Bool.not(st.paletteOpen) then
+      Ok(view(id, s, st, true, evaluateHere(s, st)))
+    else
+      applyKey(state, id, s, st, k)
 
 
 /// A click puts the caret on the cell under it, at the character clicked, as Classic's did.
