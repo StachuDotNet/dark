@@ -333,6 +333,29 @@ let runToplevel(state: AppState, canvas: String, t: Toplevel, args: List<String>
     Darklang.Cli.Classic.Exec.runText(state, canvas, t, Stdlib.String.join(args, ", "), expr)
 
 
+/// A run for a handler that has never been hit: a made-up request
+let runSample(state: AppState, canvas: String, t: Toplevel, method: String, route: String): Darklang.Cli.Classic.Exec.Ran =
+  // Classic's sample trace: the route's variables set to their own names
+  let path =
+    Stdlib.String.split(route, "/")
+    |> Stdlib.List.map(fun seg -> if Stdlib.String.startsWith(seg, ":") then Stdlib.String.dropFirst(seg, 1) else seg)
+    |> Stdlib.String.join("/")
+
+  let method = if method == "*" || method == "" then "GET" else method
+  let req =
+    Stdlib.Http.Request
+      { method = method
+        url = "http://" + canvas + ".localhost" + path
+        headers = [ ("host", canvas + ".localhost") ]
+        body = Stdlib.Utf8.encode("") }
+
+  let id = Stdlib.display(Stdlib.Uuid.generate())
+  Darklang.Cli.Classic.Exec.stash(canvas, id, req)
+  let vars = bindRoute(route, path) |> Stdlib.Option.withDefault([])
+  let (ran, _) = Darklang.Cli.Classic.Exec.runHttp(state, canvas, t, id, vars, method + " " + path + " (sample)")
+  ran
+
+
 let replay(state: AppState, canvas: String, t: Toplevel, traceId: String): Stdlib.Http.Response =
   let row =
     Darklang.Cli.Classic.Exec.traces(canvas) |> Stdlib.List.findFirst(fun r -> r.traceId == traceId)
@@ -344,27 +367,7 @@ let replay(state: AppState, canvas: String, t: Toplevel, traceId: String): Stdli
     let vars = bindRoute(route, path) |> Stdlib.Option.withDefault([])
     let (ran, _) = Darklang.Cli.Classic.Exec.runHttp(state, canvas, t, r.stash, vars, r.input)
     json<Darklang.Cli.Classic.Exec.Ran>(ran)
-  | None, Http(method, route) ->
-    // Classic's sample trace: a handler that has never been hit runs on a made-up request,
-    // each route variable set to its own name
-    let path =
-      Stdlib.String.split(route, "/")
-      |> Stdlib.List.map(fun seg -> if Stdlib.String.startsWith(seg, ":") then Stdlib.String.dropFirst(seg, 1) else seg)
-      |> Stdlib.String.join("/")
-
-    let method = if method == "*" || method == "" then "GET" else method
-    let req =
-      Stdlib.Http.Request
-        { method = method
-          url = "http://" + canvas + ".localhost" + path
-          headers = [ ("host", canvas + ".localhost") ]
-          body = Stdlib.Utf8.encode("") }
-
-    let id = Stdlib.display(Stdlib.Uuid.generate())
-    Darklang.Cli.Classic.Exec.stash(canvas, id, req)
-    let vars = bindRoute(route, path) |> Stdlib.Option.withDefault([])
-    let (ran, _) = Darklang.Cli.Classic.Exec.runHttp(state, canvas, t, id, vars, method + " " + path + " (sample)")
-    json<Darklang.Cli.Classic.Exec.Ran>(ran)
+  | None, Http(method, route) -> json<Darklang.Cli.Classic.Exec.Ran>(runSample(state, canvas, t, method, route))
   | _, _ ->
     let ran = runToplevel(state, canvas, t, [])
     json<Darklang.Cli.Classic.Exec.Ran>(ran)
