@@ -314,6 +314,30 @@ let redact(canvas: String, text: String): String =
   |> Stdlib.List.fold(text, fun(acc, s) -> Stdlib.String.replaceAll(acc, s.value, "<secret " + s.name + ">"))
 
 
+let renameTo(state: AppState, canvas: String, t: Toplevel, spec: Darklang.Classic.Spec): Stdlib.Http.Response =
+  let newName = Darklang.Cli.Classic.Model.baseName(spec)
+  if newName == t.fnName then
+    message(true, "")
+  else
+    let ran =
+      Darklang.Cli.Classic.Model.runCommand(
+        state,
+        "rename",
+        [ Darklang.Cli.Classic.Model.fullName(canvas, t.fnName), Darklang.Cli.Classic.Model.fullName(canvas, newName) ])
+
+    if ran.ok then
+      let _ =
+        Darklang.Cli.Classic.Model.change(canvas, fun c ->
+          { c with
+              toplevels =
+                Stdlib.List.map(c.toplevels, fun x ->
+                  if x.id == t.id then { x with spec = spec, fnName = newName } else x) })
+
+      message(true, stripAnsi(ran.output))
+    else
+      message(false, stripAnsi(ran.output))
+
+
 let canvasView(state: AppState, canvas: Darklang.Classic.Canvas): CanvasView =
   let v = canvasData(state, canvas)
   { v with side = Stdlib.Html.nodeToString(Darklang.Cli.Classic.Side.render(v)) }
@@ -515,8 +539,13 @@ let api(state: AppState, req: Stdlib.Http.Request, segs: List<String>): Stdlib.H
   | "POST", ["c", canvas, "spec"] ->
     match specOf(body) with
     | Ok(spec) ->
-      Darklang.Cli.Classic.Model.setSpec(canvas, body.id, spec)
-      message(true, "")
+      match spec, Darklang.Cli.Classic.Model.find(canvas, body.id) with
+      // a function or type renamed: the store renames it, and its callers follow (Classic did this)
+      | Function(_), Some(t) -> renameTo(state, canvas, t, spec)
+      | UserType(_), Some(t) -> renameTo(state, canvas, t, spec)
+      | _, _ ->
+        Darklang.Cli.Classic.Model.setSpec(canvas, body.id, spec)
+        message(true, "")
     | Error(e) -> message(false, e)
   | "POST", ["c", canvas, "delete"] ->
     Darklang.Cli.Classic.Model.delete(state, canvas, body.id)

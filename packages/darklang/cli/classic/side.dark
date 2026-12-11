@@ -162,6 +162,8 @@ let header(canvas: String, t: Darklang.Cli.Classic.Server.TlView): Stdlib.Html.N
           t.interval) ]
     | "worker" -> [ input(16, t.name, setSpec(t.id, "name")) ]
     | "repl" -> [ input(16, t.name, setSpec(t.id, "name")) ]
+    | "function" -> [ input(16, t.name, setSpec(t.id, "name")) ]
+    | "type" -> [ input(16, t.name, setSpec(t.id, "name")) ]
     | _ -> [ Stdlib.Html.text(t.name) ]
 
   let byKind =
