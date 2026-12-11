@@ -658,9 +658,18 @@ let withEnclosingLets(node: Darklang.Fluid.Node, path: Darklang.Fluid.Path, sele
 /// `v` in NAV: the value of the expression under the caret, run with the handler's newest request
 /// (and its route variables) bound, which is how far Classic's caret live value goes without
 /// expression IDs.
+/// What `v` evaluates: the node NAV selects, or on a function's name, the call.
+let evalPath(st: Darklang.Fluid.Editor.State): Darklang.Fluid.Path =
+  let path = Darklang.Fluid.Editor.navPath(st)
+  match Darklang.Fluid.nodeAtPath(st.root, path) with
+  | Some(n) when n.kind == Darklang.Fluid.PT.exprKind("EFnName") && path != [] ->
+    Stdlib.List.take(path, Stdlib.List.length(path) - 1)
+  | _ -> path
+
+
 let evaluateHere(s: Session, st: Darklang.Fluid.Editor.State): String =
   let settled = Darklang.Fluid.Editor.resolvePartial(st) |> Stdlib.Option.withDefault(st)
-  let scope = Darklang.Fluid.Editor.navPath(settled)
+  let scope = evalPath(settled)
   let selected = Darklang.Fluid.slotAtPath(settled.root, scope) |> Stdlib.Option.withDefault(settled.root)
   let scoped =
     match Darklang.Fluid.Slot.node(settled.root) with
@@ -728,7 +737,22 @@ let keyPress(state: AppState, id: String, k: Stdlib.Cli.UI.Widget.KeyPress): Res
     let st = toState(s)
     let nav = Stdlib.Bool.not(k.modifiers.ctrl) && st.mode == Darklang.Fluid.Editor.Mode.Nav && Stdlib.Bool.not(st.paletteOpen)
     if k.char == Some("v") && nav then
-      Ok(view(id, s, st, true, evaluateHere(s, st)))
+      let result = evaluateHere(s, st)
+      // as Classic's execute-function did, the new value replaces the trace's at that expression
+      let node = Darklang.Fluid.nodeAtPath(st.root, evalPath(st))
+      let s2 =
+        match Stdlib.String.startsWith(result, "= "), node |> Stdlib.Option.andThen(fun n -> Darklang.Fluid.Node.text(n, "_id")) with
+        | true, Some(exprId) ->
+          let shown =
+            Stdlib.String.dropFirst(result, 2)
+            |> Stdlib.String.replaceAll("\n", " ")
+            |> Stdlib.String.first(200)
+
+          { s with values = Stdlib.List.prepend(Stdlib.List.filter(s.values, fun kv -> Stdlib.Tuple2.first(kv) != exprId), (exprId, shown)) }
+        | _ -> s
+
+      store(id, s2)
+      Ok(view(id, s2, st, true, result))
     else if k.char == Some("e") && nav then
       let st2 = extractVariable(st)
       let s2 = fromState(s, st2)
