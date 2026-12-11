@@ -698,7 +698,7 @@ let inferVariable(scope: Scope, id: Int64, name: String): (Model.Ty * Model.Cons
 /// index when the position is out of range or the current scope has no argument slots.
 let inferArg(scope: Scope, id: Int64, index: Int64): (Model.Ty * Model.Constraint) =
   match Stdlib.List.getAt(scope.arguments, index) with
-  | Some(t) -> (t, nothing())
+  | Some(t) -> (t, equal(id, Site.Expression, resultOf(id), t))
   | None ->
     (
       Model.Ty.TError,

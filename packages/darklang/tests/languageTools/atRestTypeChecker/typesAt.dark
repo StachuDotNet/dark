@@ -1,0 +1,31 @@
+module Darklang.LanguageTools.AtRestTypeChecker.Tests
+
+module TypesAt =
+  // what an editor asks for when it moves an expression into a new function: the type at each
+  // use of a variable
+  let typesIn(source: String): List<String> =
+    match parsePackageOps(source) with
+    | Error(message) -> [ message ]
+    | Ok(ops) ->
+      match Stdlib.List.filterMap(ops, fun op ->
+              match op with
+              | AddFn(fn) -> Some(fn)
+              | _ -> None) with
+      | [ fn ] ->
+        match fn.body with
+        | ELet(_, _, _, EArg(paramUse, _), EVariable(localUse, _)) ->
+          LanguageTools.AtRestTypeChecker.Run.typesAt(SCM.Branch.mainBranchId, fn, [ paramUse, localUse ])
+          |> Stdlib.List.map(fun pair ->
+            LanguageTools.AtRestTypeChecker.staticTypeToString(Stdlib.Tuple2.second(pair)))
+        | _ -> [ "expected `let y = x` then `y`" ]
+      | _ -> [ "expected one function" ]
+
+
+  test parameterAndLocal =
+    typesIn(src([ "let f(x: Int64): Int64 =", "  let y = x", "  y" ]))
+    |> Stdlib.Test.equal([ "Int64", "Int64" ])
+
+
+  test inferredFromTheReturnType =
+    typesIn(src([ "let f(x: List<String>): List<String> =", "  let y = x", "  y" ]))
+    |> Stdlib.Test.equal([ "List<String>", "List<String>" ])
