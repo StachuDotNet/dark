@@ -148,7 +148,7 @@ function renderDots(){
 function traceHtml(t, r){
   return '<div class="trace"><span class="muted">'+esc(new Date(r.at).toLocaleTimeString())+' · '+r.ms+' ms · trace '+r.traceId.slice(0,8)+'</span>\n'+
     '<b>input</b> '+esc(r.input)+'\n<b>'+(r.ok?'result':'error')+'</b> '+esc(r.result)+
-    (live[r.traceId]?'\n<div class="live">'+liveHtml(live[r.traceId])+'</div>':'\n<span class="muted">live values…</span>')+'</div>';
+    (live[r.traceId]?'\n<details'+(t.kind=="db"||t.kind=="type"?' open':'')+'><summary class="muted">the whole run, values beside each line</summary><div class="live">'+liveHtml(live[r.traceId])+'</div></details>':'')+'</div>';
 }
 function headerHtml(t){
   let spec = "";
