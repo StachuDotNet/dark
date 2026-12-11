@@ -189,6 +189,7 @@ module TypeReference =
       // but lower to a dedicated PT case (not a package type reference).
       match q.modules, q.typ.name, q.typeArgs with
       | [], "Stream", [ inner ] -> toPT inner |> PT.TStream
+      | [], "DB", [ inner ] -> toPT inner |> PT.TDB
       | _ ->
         let resolved =
           NR.resolveTypeName pm onMissing currentModule (qualifiedTypeName q)
@@ -1266,7 +1267,8 @@ module PackageFn =
     | PT.TVariable name when not (List.contains name acc) -> acc @ [ name ]
     | PT.TVariable _ -> acc
     | PT.TList inner
-    | PT.TStream inner -> collectTVars acc inner
+    | PT.TStream inner
+    | PT.TDB inner -> collectTVars acc inner
     | PT.TDict(key, value) -> collectTVars (collectTVars acc key) value
     | PT.TTuple(a, b, rest) ->
       let acc = collectTVars acc a

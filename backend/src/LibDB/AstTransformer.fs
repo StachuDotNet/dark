@@ -281,6 +281,7 @@ let rec private transformTypeRef
   | PT.TStream inner -> PT.TStream(r inner)
 
   | PT.TList inner -> PT.TList(r inner)
+  | PT.TDB inner -> PT.TDB(r inner)
   | PT.TDict(key, value) -> PT.TDict(r key, r value)
   | PT.TTuple(first, second, rest) ->
     PT.TTuple(r first, r second, rest |> List.map r)

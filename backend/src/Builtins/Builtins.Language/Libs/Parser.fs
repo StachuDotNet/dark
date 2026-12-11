@@ -1428,6 +1428,7 @@ module WrittenTypesToDarkTypes =
     | WT.DImpl impl -> [ DEnum(t, t, [], "Impl", [ implDeclToDT impl ]) ]
     | WT.DModule m -> [ DEnum(t, t, [], "SubModule", [ moduleDeclToDT path m ]) ]
     | WT.DExpr e -> [ expr e ]
+    | WT.DTypeDB td -> [ DEnum(t, t, [], "DB", [ typeDeclToDT td ]) ]
     | WT.DTest test -> [ DEnum(t, t, [], "Test", [ testDeclToDT test ]) ]
     // Both sides of the assertion, so the highlighter still colours the whole line.
     | WT.DAssertion t ->
@@ -1450,13 +1451,14 @@ module WrittenTypesToDarkTypes =
     | WT.DTrait tr -> Some(DEnum(t, t, [], "Trait", [ traitDeclToDT tr ]))
     | WT.DImpl impl -> Some(DEnum(t, t, [], "Impl", [ implDeclToDT impl ]))
     | WT.DTest test -> Some(DEnum(t, t, [], "Test", [ testDeclToDT test ]))
+    | WT.DTypeDB td -> Some(DEnum(t, t, [], "DB", [ typeDeclToDT td ]))
     | WT.DExpr _
     | WT.DAssertion _ -> None
 
   let parsedFileToDT (pf : WT.ParsedFile) : Dval =
     match pf with
     | WT.SourceFile sf ->
-      // Three WT.Declaration cases have no `SourceFileDeclaration` case; route each
+      // Two WT.Declaration cases have no `SourceFileDeclaration` case; route each
       // to the nearest thing the Dark type holds instead of raising (why they reach
       // here: see `moduleItemsToDT`):
       //   DExpr   -> exprsToEval

@@ -152,6 +152,7 @@ let toModuleDeclaration(
   : WrittenTypes.ModuleDeclaration.Declaration =
   match declaration with
   | Type(typ) -> WrittenTypes.ModuleDeclaration.Declaration.Type(typ)
+  | DB(typ) -> WrittenTypes.ModuleDeclaration.Declaration.DB(typ)
   | Function(fn) -> WrittenTypes.ModuleDeclaration.Declaration.Function(fn)
   | Value(value) -> WrittenTypes.ModuleDeclaration.Declaration.Value(value)
   // The branch carried its own copy of this mapping in `cli/packages/module.dark`; main moved

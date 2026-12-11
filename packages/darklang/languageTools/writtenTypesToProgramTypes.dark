@@ -223,11 +223,14 @@ module TypeReference =
     match t with
     | Builtin(b) -> Builtin.toPT(ctx, b)
     | QualifiedName(qn) ->
-      // `Stream<T>` in a type argument parses as a custom name, but is the builtin, as in F#
+      // `Stream<T>` and `DB<T>` parse as custom names, but are builtins, as in F#
       match qn.modules, qn.typ.name, qn.typeArgs with
       | [], "Stream", [inner] ->
         let (inner, unresolvedNames) = TypeReference.toPT(ctx, inner)
         (ProgramTypes.TypeReference.TStream(inner), unresolvedNames)
+      | [], "DB", [inner] ->
+        let (inner, unresolvedNames) = TypeReference.toPT(ctx, inner)
+        (ProgramTypes.TypeReference.TDB(inner), unresolvedNames)
       | _ ->
         let (typeName, typeArgs, unresolvedNames) = Identifiers.QualifiedType.toPT(ctx, qn)
         (ProgramTypes.TypeReference.TCustomType(typeName, typeArgs), unresolvedNames)
@@ -1285,6 +1288,7 @@ module FunctionDeclaration =
       if Stdlib.List.contains(acc, name) then acc else Stdlib.List.append(acc, name)
     | TList(inner) -> collectTVarsInTypeRef(acc, inner)
     | TStream(inner) -> collectTVarsInTypeRef(acc, inner)
+    | TDB(inner) -> collectTVarsInTypeRef(acc, inner)
     | TDict(key, value) ->
       let acc = collectTVarsInTypeRef(acc, key)
       collectTVarsInTypeRef(acc, value)
@@ -1704,7 +1708,8 @@ let moduleDeclarationWithOpsHelper(
     m.declarations
     |> Stdlib.List.filterMap(fun d ->
       match d with
-      | Type(t) ->
+      // a DB lowers as its row type for now
+      | Type(t) | DB(t) ->
         let typeName = t.name.name
         let (pt, unresolvedNames) = TypeDeclaration.toPackageTypePT(ctx, t)
         let pt = { pt with hash = locationPlaceholderHash(ctx.owner, ctx.currentModule, typeName) }
@@ -1923,7 +1928,7 @@ let declarationsToPT(
      List<ProgramTypes.PackageOp> *
      List<WrittenTypes.UnresolvedName>) =
   match d with
-  | Type(t) ->
+  | Type(t) | DB(t) ->
     let typeName = t.name.name
     let (t, unresolvedNames) = TypeDeclaration.toPackageTypePT(ctx, t)
     let t = { t with hash = locationPlaceholderHash(ctx.owner, ctx.currentModule, typeName) }

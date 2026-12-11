@@ -131,6 +131,7 @@ type TypeReference =
   | TCustomType(NameResolution<FQTypeName.FQTypeName>, typeArgs: List<TypeReference>)
   | TFn(List<TypeReference>, TypeReference)
   | TVariable(String)
+  | TDB(TypeReference)
 
 
 type TypeSymbolTable = Dict<String, TypeReference>
@@ -164,6 +165,7 @@ type KnownType =
   | KTDict(key: ValueType, value: ValueType)
   | KTFn(List<ValueType>, ValueType)
   | KTCustomType(FQTypeName.FQTypeName, typeArgs: List<ValueType>)
+  | KTDB(ValueType)
 
 
 type ValueType =
@@ -410,6 +412,8 @@ type Dval =
   | DApplicable(Applicable)
 
   // References
+  | DDB(String)
+
   | DBytes(Bytes)
 
   | DStreamStub(elemType: ValueType)

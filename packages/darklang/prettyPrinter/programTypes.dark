@@ -678,6 +678,7 @@ module References =
   let inTypeRef(t: LanguageTools.ProgramTypes.TypeReference): List<Reference> =
     match t with
     | TStream(inner) -> inTypeRef(inner)
+    | TDB(inner) -> inTypeRef(inner)
     | TList(inner) -> inTypeRef(inner)
     | TDict(key, value) -> Stdlib.List.concat(inTypeRef(key), inTypeRef(value))
     | TTuple(first, second, rest) ->
@@ -1051,6 +1052,7 @@ let typeReferenceDocWithFnParens(
 
   match t with
   | TStream(inner) -> angled("Stream", [ typeReferenceDocWithFnParens(ctx, FnParens.Bare, inner) ])
+  | TDB(inner) -> angled("DB", [ typeReferenceDocWithFnParens(ctx, FnParens.Bare, inner) ])
   | TList(inner) -> angled("List", [ typeReferenceDocWithFnParens(ctx, FnParens.Bare, inner) ])
   | TDict(key, value) ->
     angled(
@@ -1135,6 +1137,7 @@ let typeReferenceFlatAtPrecedence(
   | TUuid -> "Uuid"
   | TBytes -> "Bytes"
   | TStream(inner) -> $"Stream<{typeReferenceFlatAtPrecedence(ctx, FnParens.Bare, inner)}>"
+  | TDB(inner) -> $"DB<{typeReferenceFlatAtPrecedence(ctx, FnParens.Bare, inner)}>"
   | TList(inner) -> $"List<{typeReferenceFlatAtPrecedence(ctx, FnParens.Bare, inner)}>"
   | TTuple(first, second, theRest) ->
     Stdlib.List.concat([ first, second ], theRest)
@@ -3455,6 +3458,7 @@ let typeVariables(acc: List<String>, t: LanguageTools.ProgramTypes.TypeReference
     if Stdlib.List.contains(acc, name) then acc else Stdlib.List.append(acc, name)
   | TList(inner) -> typeVariables(acc, inner)
   | TStream(inner) -> typeVariables(acc, inner)
+  | TDB(inner) -> typeVariables(acc, inner)
   | TDict(key, value) -> typeVariables(typeVariables(acc, key), value)
   | TTuple(first, second, rest) ->
     Stdlib.List.fold(Stdlib.List.concat([ first, second ], rest), acc, typeVariables)

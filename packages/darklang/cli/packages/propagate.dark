@@ -86,6 +86,7 @@ let typeReferenceEqual(
   | TUuid, TUuid -> true
   | TBytes, TBytes -> true
   | TStream(innerA), TStream(innerB) -> typeReferenceEqual(branchId, innerA, innerB)
+  | TDB(innerA), TDB(innerB) -> typeReferenceEqual(branchId, innerA, innerB)
   | TList(innerA), TList(innerB) -> typeReferenceEqual(branchId, innerA, innerB)
   | TDict(keyA, valueA), TDict(keyB, valueB) ->
     typeReferenceEqual(branchId, keyA, keyB) && typeReferenceEqual(branchId, valueA, valueB)

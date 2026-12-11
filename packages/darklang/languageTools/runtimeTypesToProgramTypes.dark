@@ -152,5 +152,6 @@ let dvalToExpr(branchId: Uuid, dval: RuntimeTypes.Dval): Result<ProgramTypes.Exp
   | DDateTime(_) -> Error("DateTime has no literal expression (build one with Stdlib.DateTime)")
   | DUuid(_) -> Error("Uuid has no literal expression (parse one with Stdlib.Uuid.parse)")
   | DApplicable(_) -> Error("a function value has no source expression")
+  | DDB(_) -> Error("a database reference has no source expression")
   | DBytes(_) -> Error("bytes have no literal expression")
   | DStreamStub(_) -> Error("a stream has no literal expression")

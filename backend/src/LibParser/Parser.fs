@@ -4625,6 +4625,15 @@ and parseTestExpected (state : ParserState) (i : int) : WT.TestExpected * int =
   | TIdent "error", TStringLit s, _ -> (WT.TEError s, i + 2)
   | _ -> let (e, j) = parseExpr state i in (WT.TEExpr e, j)
 
+// `[<DB>]` before a type decl. Validation decides which source modes and shapes allow it.
+and isDbAttr (state : ParserState) (i : int) : bool =
+  tok state i = TLBracket
+  && tok state (i + 1) = TLt
+  && tok state (i + 2) = TIdent "DB"
+  && tok state (i + 3) = TGt
+  && tok state (i + 4) = TRBracket
+  && tok state (i + 5) = TType
+
 // Parse declarations/expressions whose start column is >= minCol (offside): a
 // less-indented item ends the scope. Used for the file body and, recursively,
 // for nested `module X =` blocks, so module nesting is preserved (FQN paths).
@@ -4691,6 +4700,7 @@ and private startsPackageItem (state : ParserState) (index : int) : bool =
   | TImpl, _
   | TIdent "module", _
   | TIdent "test", TIdent _ -> true
+  | TLBracket, TLt -> isDbAttr state index
   | _ -> false
 
 // A missing body can make the parser read the next declaration as a local `let`.
@@ -4791,6 +4801,13 @@ and private parseItemsFrom
           (d :: declsRev, exprsRev, k2, false)
       | TType, TIdent _ ->
         let (d, k2) = parseTypeDecl state k
+        (d :: declsRev, exprsRev, k2, false)
+      | TLBracket, TLt when isDbAttr state k ->
+        let (d, k2) = parseTypeDecl state (k + 5)
+        let d =
+          match d with
+          | WT.DType t -> WT.DTypeDB t
+          | other -> other
         (d :: declsRev, exprsRev, k2, false)
       | TTrait, TIdent _ ->
         let (d, k2) = parseTraitDecl state k

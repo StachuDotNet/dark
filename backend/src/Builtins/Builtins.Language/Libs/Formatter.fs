@@ -245,7 +245,8 @@ let private declRange (d : WT.Declaration) : WT.Range =
   | WT.DFunction f -> f.range
   | WT.DValue v -> v.range
   | WT.DModule m -> m.range
-  | WT.DType t -> t.range
+  | WT.DType t
+  | WT.DTypeDB t -> t.range
   | WT.DTrait t -> t.range
   | WT.DImpl i -> i.range
   | WT.DTest t -> t.range
@@ -428,6 +429,7 @@ let rec private declarations
               :: List.map snd members)
              |> String.concat " ")
           | [] -> verbatim)
+      | WT.DTypeDB _
       | WT.DExpr _
       | WT.DAssertion _ -> verbatim
     let last = min range.end_.row (ctx.lines.Length - 1)

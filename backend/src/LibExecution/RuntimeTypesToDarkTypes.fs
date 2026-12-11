@@ -354,6 +354,7 @@ module TypeReference =
       | TUuid -> "TUuid", []
       | TBytes -> "TBytes", []
       | TStream inner -> "TStream", [ toDT inner ]
+      | TDB inner -> "TDB", [ toDT inner ]
 
       | TList inner -> "TList", [ toDT inner ]
 
@@ -404,6 +405,7 @@ module TypeReference =
     | DEnum(_, _, [], "TUuid", []) -> TUuid
     | DEnum(_, _, [], "TBytes", []) -> TBytes
     | DEnum(_, _, [], "TStream", [ inner ]) -> TStream(fromDT inner)
+    | DEnum(_, _, [], "TDB", [ inner ]) -> TDB(fromDT inner)
 
     | DEnum(_, _, [], "TTuple", [ first; second; DList(_vtTODO, Items(theRest)) ]) ->
       TTuple(fromDT first, fromDT second, List.map fromDT theRest)
@@ -632,6 +634,7 @@ module KnownType =
       | KTDateTime -> "KTDateTime", []
       | KTBytes -> "KTBytes", []
       | KTStream inner -> "KTStream", [ ValueType.toDT inner ]
+      | KTDB inner -> "KTDB", [ ValueType.toDT inner ]
 
       | KTTuple(first, second, theRest) ->
         "KTTuple",
@@ -688,6 +691,7 @@ module KnownType =
     | DEnum(_, _, [], "KTDateTime", []) -> KTDateTime
     | DEnum(_, _, [], "KTBytes", []) -> KTBytes
     | DEnum(_, _, [], "KTStream", [ inner ]) -> KTStream(ValueType.fromDT inner)
+    | DEnum(_, _, [], "KTDB", [ inner ]) -> KTDB(ValueType.fromDT inner)
 
     | DEnum(_, _, [], "KTTuple", [ first; second; DList(_vtTODO, Items(theRest)) ]) ->
       KTTuple(
@@ -939,6 +943,8 @@ module Dval =
 
     | DApplicable applicable -> mk "DApplicable" [ Applicable.toDT applicable ]
 
+    | DDB name -> mk "DDB" [ DString name ]
+
     // Carry the opaque value itself. Reflection neither reveals storage nor
     // requires fetching or saving bytes, and fromDT preserves the live value.
     | DBytes _ as bytes -> mk "DBytes" [ bytes ]
@@ -1025,6 +1031,8 @@ module Dval =
 
     | DEnum(_, _, [], "DApplicable", [ applicable ]) ->
       DApplicable(Applicable.fromDT applicable)
+
+    | DEnum(_, _, [], "DDB", [ DString name ]) -> DDB name
 
     | DEnum(_, _, [], "DBytes", [ DBytes _ as bytes ]) -> bytes
 

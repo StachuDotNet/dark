@@ -457,6 +457,7 @@ and private writeValue
 
   // Not supported
   | DApplicable _
+  | DDB _
   | DBytes _
   | DStream _
   | DPromise _ -> raise (CannotSerialize dv)
@@ -993,7 +994,8 @@ let parse
     | TVariable _, _
     | TFn _, _
     | TBytes, _
-    | TStream _, _ -> raiseError (ParseError.UnsupportedType typ)
+    | TStream _, _
+    | TDB _, _ -> raiseError (ParseError.UnsupportedType typ)
 
 
     // exhaust TypeReferences

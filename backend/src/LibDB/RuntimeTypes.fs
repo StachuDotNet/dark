@@ -202,7 +202,8 @@ module Bytes =
       | RT.DStr _
       | RT.DDateTime _
       | RT.DUuid _
-      | RT.DApplicable _ -> acc
+      | RT.DApplicable _
+      | RT.DDB _ -> acc
       | RT.DList(_, RT.Items(items)) -> items |> List.fold go acc
       | RT.DTuple(a, b, rest) ->
         let acc = go acc a

@@ -234,4 +234,8 @@ test valuesWithoutLiteralSyntax =
     [ promote(LanguageTools.RuntimeTypes.Dval.DUuid(Stdlib.Uuid.generate()))
       |> Stdlib.Test.equal(
         Error(
-          "Uuid has no literal expression (parse one with Stdlib.Uuid.parse)")) ])
+          "Uuid has no literal expression (parse one with Stdlib.Uuid.parse)"))
+
+      promote(LanguageTools.RuntimeTypes.Dval.DDB("visits"))
+      |> Stdlib.Test.equal(
+        Error("a database reference has no source expression")) ])
