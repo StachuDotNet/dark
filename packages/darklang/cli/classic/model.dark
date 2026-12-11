@@ -124,13 +124,17 @@ let fullName(canvas: String, name: String): String = Darklang.Classic.moduleName
 
 
 let source(state: AppState, canvas: String, t: Toplevel): String =
+  sourceOn(state.currentBranchId, canvas, t)
+
+
+let sourceOn(branchId: Uuid, canvas: String, t: Toplevel): String =
   declNames(t)
   |> Stdlib.List.filterMap(fun pair ->
     let (_, name) = pair
     match LanguageTools.Live.locationOfName(fullName(canvas, name)) with
     | Some(loc) ->
       match Darklang.Cli.Packages.View.rawSource(
-              state.currentBranchId,
+              branchId,
               Darklang.Cli.Packages.PackageLocation.Function(loc)) with
       | Ok(text) -> Some(text)
       | Error(_) -> None

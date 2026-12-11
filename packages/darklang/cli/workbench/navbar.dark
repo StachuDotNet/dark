@@ -73,7 +73,8 @@ val workspaces =
         dest = mkDest(vTraces, 0)
         covers = [ extViewIndex("errors"), extViewIndex("processes") ] }
 
-    Workspace { name = "Docs", dest = mkDest(vDocs, 0), covers = [] } ]
+    Workspace { name = "Docs", dest = mkDest(vDocs, 0), covers = [] }
+    Workspace { name = "Canvases", dest = mkDest(extViewIndex("canvases"), 0), covers = [] } ]
 
 
 /// Can this account see `ws`'s view? A gated view drops out, and its item with it.

@@ -40,4 +40,13 @@ let extensionViews(): List<ViewDef> =
         loadItems = loadProcessItems
         render = renderProcesses
         detail = processDetailLines
-        hints = processHints } ]
+        hints = processHints }
+
+    ViewDef
+      { id = "canvases"
+        name = "Canvases"
+        behavior = ViewBehavior.Split
+        loadItems = Darklang.Cli.Classic.Tui.loadItems
+        render = Darklang.Cli.Classic.Tui.render
+        detail = Darklang.Cli.Classic.Tui.detail
+        hints = Darklang.Cli.Classic.Tui.hints } ]

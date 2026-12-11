@@ -1,0 +1,69 @@
+/// The workbench's Canvases view: every canvas's toplevels in the list, the selected one's code
+/// and its newest traces beside it. The same data the browser editor shows, over the same files.
+module Darklang.Cli.Classic.Tui
+
+let loadItems(): List<Darklang.Cli.Workbench.BodyItem> =
+  Darklang.Cli.Classic.Model.list()
+  |> Stdlib.List.filterMap(fun name -> Darklang.Cli.Classic.Model.load(name))
+  |> Stdlib.List.map(fun c ->
+    c.toplevels
+    |> Stdlib.List.map(fun t ->
+      Darklang.Cli.Workbench.BodyItem
+        { name = c.name + "  " + Darklang.Cli.Classic.Command.describe(t)
+          kind = "toplevel"
+          isModule = false
+          desc = "" }))
+  |> Stdlib.List.flatten
+
+
+let detail(state: Darklang.Cli.Workbench.State): List<String> =
+  match Stdlib.List.getAt(state.items, state.selected) with
+  | None -> [ "no canvases: `dark classic new <name>` makes one" ]
+  | Some(item) ->
+    let found =
+      Darklang.Cli.Classic.Model.list()
+      |> Stdlib.List.filterMap(fun name -> Darklang.Cli.Classic.Model.load(name))
+      |> Stdlib.List.filterMap(fun c ->
+        c.toplevels
+        |> Stdlib.List.findFirst(fun t -> c.name + "  " + Darklang.Cli.Classic.Command.describe(t) == item.name)
+        |> Stdlib.Option.map(fun t -> (c.name, t)))
+      |> Stdlib.List.head
+
+    match found with
+    | None -> [ "gone" ]
+    | Some((canvas, t)) ->
+      let code = Darklang.Cli.Classic.Model.sourceOn(state.branchId, canvas, t)
+      let traces =
+        Darklang.Cli.Classic.Exec.traces(canvas)
+        |> Stdlib.List.filter(fun r -> r.tlid == t.id)
+        |> Stdlib.List.reverse
+        |> Stdlib.List.take(5)
+        |> Stdlib.List.map(fun r ->
+          (if r.ok then "ok  " else "ERR ") + Stdlib.String.first(r.traceId, 8) + "  " + r.input + " -> " + r.result)
+
+      let traceLines =
+        match traces with
+        | [] -> [ "no traces yet" ]
+        | _ ->
+          Stdlib.List.append(
+            traces,
+            "dark traces show " + Darklang.Cli.Classic.Model.fullName(canvas, t.fnName) + " <id>  for live values")
+
+      Stdlib.List.flatten([ Stdlib.String.split(code, "\n"), [ "" ], traceLines ])
+
+
+let render(
+  state: Darklang.Cli.Workbench.State,
+  region: Stdlib.Cli.UI.Layout.Region)
+  : List<Stdlib.Cli.UI.Layout.Span> =
+  Darklang.Cli.Workbench.splitListPreview(
+    state,
+    region,
+    "Canvases",
+    "toplevel",
+    "Code and traces",
+    Stdlib.Cli.UI.Colors.dimText("(no canvases: `dark classic new <name>`)"))
+
+
+let hints(state: Darklang.Cli.Workbench.State): List<(String * String)> =
+  [ ("↑↓", "move"), ("f", "filter"), ("", "`dark classic` serves them; the editor is at /a/<canvas>") ]
