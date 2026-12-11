@@ -1692,6 +1692,18 @@ module NumbersStayNumbers =
           "match n with\n| 0 -> 1") ])
 
 
+module BackspaceAnEmptyCall =
+  // the call's last empty argument, backspaced: the call goes back to the hole it was typed into
+  test backspaceAnEmptyCall =
+    Stdlib.Test.all(
+      [ Stdlib.Test.equal(
+          Fixtures.screen(Stdlib.List.concat(Fixtures.chars("Stdlib.String.length("), [ "<BS>" ])),
+          "~⟨expression⟩")
+        Stdlib.Test.equal(
+          Fixtures.screen(Stdlib.List.concat(Fixtures.chars("Stdlib.String.length(1"), [ "<BS>" ])),
+          "Stdlib.String.length(~⟨arg⟩)") ])
+
+
 module PastedPipe =
   // the printer breaks a pipe one stage per line; pasted back, those line breaks continue the pipe
   test pastedPipe =

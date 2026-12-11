@@ -4346,7 +4346,17 @@ let backspace(st: State): State =
                     | Some(n) ->
                       match Node.field(n, slot) with
                       | Some(Many(items, _)) ->
-                        if Stdlib.List.length(items) > 1 then
+                        if Stdlib.List.length(items) == 1 && emptiedCall(n, slot) then
+                          // the last empty argument of a call: Backspace takes the call with it, back to
+                          // the hole it was typed into, as classic Fluid did
+                          let st1 =
+                            commit(
+                              st,
+                              [ Edit.Replace(caret.node, Slot.Empty(expectForSlot(st, caret.node))) ],
+                              caret)
+
+                          { st1 with caret = navCaretFor(st1.root, caret.node), mode = Mode.Insert }
+                        else if Stdlib.List.length(items) > 1 then
                           let st1 = commit(st, [ Edit.RemoveItem(caret.node, slot, i) ], caret)
                           let newI = if i > 0 then i - 1 else 0
                           let itemPath = Path.item(caret.node, slot, newI)
@@ -4362,6 +4372,37 @@ let backspace(st: State): State =
                     | None -> st
                   | _ -> st
                 | _ -> st
+
+
+let isLeaf(c: Node): Bool =
+  c.fields
+  |> Stdlib.List.all(fun f ->
+    match Stdlib.Tuple2.second(f) with
+    | Text(_) -> true
+    | _ -> false)
+
+
+/// A name applied to nothing but holes: besides the list `slot`, only leaves (a name, its hidden hash)
+/// and lists with nothing in them.
+let emptiedCall(n: Node, slot: String): Bool =
+  let others =
+    n.fields |> Stdlib.List.filter(fun f -> Stdlib.Tuple2.first(f) != slot)
+
+  let hasName =
+    others
+    |> Stdlib.List.any(fun f ->
+      match Stdlib.Tuple2.second(f) with
+      | One(Filled(c)) -> isLeaf(c)
+      | _ -> false)
+
+  hasName
+  && (others
+      |> Stdlib.List.all(fun f ->
+        match Stdlib.Tuple2.second(f) with
+        | Text(_) -> true
+        | One(Filled(c)) -> isLeaf(c)
+        | Many(items, _) -> Stdlib.List.isEmpty(items)
+        | _ -> false))
 
 
 /// Delete removes the character AFTER the caret.
