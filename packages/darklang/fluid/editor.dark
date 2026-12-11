@@ -3630,9 +3630,11 @@ let typeChar(st: State, c: String): State =
     // typeOne; every other character just goes into the text. Refreshing before all of them cost a package
     // search each -- ~70ms, measured -- and discarded all but the last. The end-of-keypress refresh in
     // withRefreshedMenu still happens either way, so what the popover shows is unchanged.
+    // A `(` after a name reads it too: it resolves the name from the menu, so a pasted
+    // `Stdlib.String.length("x")` left the name unresolved until the menu was refreshed there.
     Stdlib.List.fold(Stdlib.String.toList(c), st, fun(acc, g) ->
       let ch = Stdlib.display(g)
-      let ready = if ch == " " then refreshMenu(acc) else acc
+      let ready = if ch == " " || ch == "(" then refreshMenu(acc) else acc
       { typeOne(ready, ch) with lastChar = Some(ch) })
 
 

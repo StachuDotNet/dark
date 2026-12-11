@@ -349,6 +349,8 @@ async function attachFluid(t){
   const v = await post("/api/c/"+canvasName+"/fluid-open", {id:t.id, x:COLS});
   if(v.runs) paint(t.id, v); else { textMode[t.id] = true; render() }
   el.addEventListener("keydown", e => onFluidKey(t.id, e));
+  // a paste is typed as one run of characters, as Fluid does in a terminal
+  el.addEventListener("paste", e => { e.preventDefault(); const text = (e.clipboardData||window.clipboardData).getData("text"); if(text) send(t.id, "key", {key: "", char: text, ctrl: false, alt: false, shift: false}) });
   el.addEventListener("mousedown", e => {
     const doc = el.querySelector(".fl-doc"), r = doc.getBoundingClientRect();
     const col = Math.max(0, Math.round((e.clientX - r.left) / CW)), row = Math.floor((e.clientY - r.top) / LH);
