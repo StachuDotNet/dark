@@ -183,6 +183,28 @@ let stashed(canvas: String, id: String): Stdlib.Http.Request =
     Stdlib.Base64.decode(s.body) |> Stdlib.Result.withDefault(Stdlib.Bytes.empty))
 
 
+/// Does the handler's declared return type name `Stdlib.Http.Response`
+let returnsResponse(state: AppState, canvas: String, t: Toplevel): Bool =
+  let at(name: String): LanguageTools.ProgramTypes.PackageLocation =
+    LanguageTools.ProgramTypes.parsePackageLocation(name)
+
+  let fnHash =
+    LanguageTools.PackageManager.Function.find(
+      state.currentBranchId,
+      at(Darklang.Cli.Classic.Model.fullName(canvas, t.fnName)))
+
+  let response = LanguageTools.PackageManager.Type.find(state.currentBranchId, at("Darklang.Stdlib.Http.Response"))
+  match fnHash |> Stdlib.Option.andThen(fun h -> LanguageTools.PackageManager.Function.get(h)), response with
+  | Some(fn), Some(responseHash) ->
+    match fn.returnType with
+    | TCustomType(nr, []) ->
+      match nr.resolved with
+      | Ok(r) -> r.name == LanguageTools.ProgramTypes.FQTypeName.FQTypeName.Package(responseHash)
+      | Error(_) -> false
+    | _ -> false
+  | _ -> false
+
+
 /// Run an HTTP handler on a stashed request; Error is the text of a failed run
 let runHttp(
   state: AppState,
@@ -198,13 +220,8 @@ let runHttp(
   let args = Stdlib.List.prepend(Stdlib.List.map(vars, fun v -> quote(v)), requestArg)
 
   // Classic answered with any value: text as text, anything else as JSON
-  let signature =
-    match Stdlib.String.splitFirst(Darklang.Cli.Classic.Model.source(state, canvas, t), "=") with
-    | Some((sig, _)) -> Stdlib.String.trim(sig)
-    | None -> ""
-
   let expr =
-    if Stdlib.String.endsWith(signature, "Stdlib.Http.Response") then
+    if returnsResponse(state, canvas, t) then
       call(canvas, t, args)
     else
       "Darklang.Classic.respond(" + call(canvas, t, args) + ")"
