@@ -2871,8 +2871,18 @@ let typeOne(st: State, c: String): State =
                     | None -> settled
                   | None -> settled
 
+                // ...unless the list it closes is followed by a hole of the same node: a lambda's `)` closes its
+                // parameters, and its body is still to come. Landing after the whole lambda put `-> body` outside it.
+                let holeFollows =
+                  match enclosingListItem(caret) with
+                  | Some((parentPath, slot, _)) ->
+                    match nodeAtPath(dropped.root, parentPath) with
+                    | Some(parent) -> emptyOneAfter(parent.fields, slot, false)
+                    | None -> false
+                  | None -> false
+
                 match target with
-                | Some(p) -> { dropped with caret = Caret.afterNode(p) }
+                | Some(p) -> if holeFollows then nextHole(dropped) else { dropped with caret = Caret.afterNode(p) }
                 | None -> moveRight(dropped)
               else if
                 (Stdlib.List.contains(st.reg.syntax.separators, c) || punctToNextSlot(st, c))
@@ -4885,6 +4895,19 @@ let cycleCandidate(st: State, delta: Int64): State =
 
 /// The list the caret is inside, as (node holding the list, slot, index of the current item). Used by
 /// Enter-to-add: from a match arm's body it finds the `cases` list; from a list element it finds the list.
+/// Whether an empty single slot comes after the field named `slot`.
+let emptyOneAfter(fields: List<(String * Field)>, slot: String, seen: Bool): Bool =
+  match fields with
+  | [] -> false
+  | [ (name, field), ...rest ] ->
+    if seen then
+      match field with
+      | One(Empty(_)) -> true
+      | _ -> emptyOneAfter(rest, slot, true)
+    else
+      emptyOneAfter(rest, slot, name == slot)
+
+
 let enclosingListItem(c: Caret): Option<(Path * String * Int64)> =
   match c.part with
   | InItem(slot, i) -> Some((c.node, slot, i))

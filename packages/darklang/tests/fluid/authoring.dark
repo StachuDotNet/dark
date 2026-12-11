@@ -1739,21 +1739,19 @@ module LambdaParams =
           Fixtures.screen([ "f", "u", "n", " ", "a", " ", "b" ]),
           "(fun(a) -> b~)")
 
-        // CLEANUP typing `fun(` does not open a parameter list yet.
         Stdlib.Test.equal(
           Fixtures.program(
             Stdlib.List.concat(
               Fixtures.chars("fun(a, b) -> a + b"),
               [ "<Esc>", "<Esc>" ])),
-          "ERR hole: body")
+          "(fun(a, b) -> a + b)")
 
-        // CLEANUP typing `fun(` does not open a parameter list yet.
         Stdlib.Test.equal(
           Fixtures.program(
             Stdlib.List.concat(
               Fixtures.chars("fun(a, b, c) -> c"),
               [ "<Esc>", "<Esc>" ])),
-          "ERR hole: body") ])
+          "(fun(a, b, c) -> c)") ])
 
 
 module NamesStayNames =
@@ -3892,13 +3890,12 @@ module AParenAroundOneThingIsAGroup =
               [ "<Esc>", "<Esc>" ])),
           "Stdlib.List.map([ 1, 2, 3 ], fun x -> x * x)")
 
-        // CLEANUP typing `fun(` does not open a parameter list yet.
         Stdlib.Test.equal(
           Fixtures.program(
             Stdlib.List.concat(
               Fixtures.chars("Stdlib.List.fold(xs, 0, fun(acc, x) -> acc + x)"),
               [ "<Esc>", "<Esc>" ])),
-          "ERR hole: body")
+          "Stdlib.List.fold(xs, 0, fun(acc, x) -> acc + x)")
 
         // The two it must NOT collapse. A comma means a tuple was meant, and an immediate `)` is still unit.
         Stdlib.Test.equal(Fixtures.screen(Fixtures.chars("(1, 2)")), "(1, 2)~")

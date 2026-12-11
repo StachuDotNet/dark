@@ -3971,11 +3971,10 @@ module TypingThePrintedFormBack =
             "xs |> Stdlib.List.filter(fun x -> x > 0) |> Stdlib.List.map(fun x -> x * 2)"),
           "")
 
-        // CLEANUP typing `fun(` does not open a parameter list yet.
         Stdlib.Test.equal(
           TypingThePrintedFormBack.check(
             "Stdlib.List.fold(xs, 0, fun(acc, x) -> acc + x)"),
-          "typed: ERR hole: body\nwant:  Stdlib.List.fold(xs, 0, fun(acc, x) -> acc + x)")
+          "")
 
         // The match arms, with the bars the printer writes. These are the ones that were failing.
         Stdlib.Test.equal(
@@ -4086,11 +4085,10 @@ module TypingAWholeBody =
           "")
 
         // Nine more, from widening the same net.
-        // CLEANUP typing `fun(` does not open a parameter list yet.
         Stdlib.Test.equal(
           TypingAWholeBody.check(
             "Stdlib.List.fold(xs, 0, fun(acc, x) -> acc + x)"),
-          "typed: ERR hole: body\nwant:  Stdlib.List.fold(xs, 0, fun(acc, x) -> acc + x)") ])
+          "") ])
 
 
   test typingAWholeBody2 =
