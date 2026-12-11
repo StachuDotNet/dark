@@ -240,6 +240,7 @@ async function rows(id, name){
   o.innerHTML = '<table><tr><th>key</th><th>value</th></tr>'+r.rows.map(x=>'<tr><td>'+esc(x.key)+'</td><td>'+esc(x.value)+'</td></tr>').join("")+'</table>';
 }
 async function undo(id){ const r = await api("undo",{id}); showOut(id, r.ok, r.output.trim()); await refresh(); render() }
+async function redo(id){ const r = await api("redo",{id}); showOut(id, r.ok, r.output.trim()); await refresh(); render() }
 async function docs(name){ const r = await api("docs",{name}); $("#docsOut").textContent = r.output.trim(); $("#docs").style.display="block" }
 async function del(id){ if(!confirm("Delete this toplevel?")) return; await api("delete",{id}); await load() }
 async function forget(id){ if(!confirm("Delete forever?")) return; await api("forget",{id}); await load() }

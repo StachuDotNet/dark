@@ -563,21 +563,13 @@ let api(state: AppState, req: Stdlib.Http.Request, segs: List<String>): Stdlib.H
     Darklang.Cli.Classic.Exec.delete404(canvas, body.space, body.method, body.path)
     message(true, "")
   | "POST", ["c", canvas, "undo"] ->
-    // Classic's per-toplevel undo is the store's per-item undo
     withTl(canvas, fun t ->
-      let outputs =
-        Darklang.Cli.Classic.Model.declNames(t)
-        |> Stdlib.List.map(fun pair ->
-          let (_, name) = pair
-          let saved =
-            Darklang.Cli.Classic.Model.runCommand(
-              state,
-              "undo",
-              [ Darklang.Cli.Classic.Model.fullName(canvas, name) ])
-
-          stripAnsi(saved.output))
-
-      message(true, Stdlib.String.join(outputs, "\n")))
+      let r = Darklang.Cli.Classic.Model.undo(state, canvas, t)
+      message(r.ok, stripAnsi(r.output)))
+  | "POST", ["c", canvas, "redo"] ->
+    withTl(canvas, fun t ->
+      let r = Darklang.Cli.Classic.Model.redo(state, canvas, t)
+      message(r.ok, stripAnsi(r.output)))
   | "POST", ["c", canvas, "docs"] ->
     let saved = Darklang.Cli.Classic.Model.runCommand(state, "view", [ body.name ])
     message(saved.ok, stripAnsi(saved.output))

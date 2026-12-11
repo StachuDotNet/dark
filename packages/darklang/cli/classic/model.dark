@@ -153,6 +153,51 @@ let captured(f: Unit -> 'a): ('a * String) =
 type Saved = { ok: Bool, output: String }
 
 
+/// One undo, kept so it can be redone: the code before it and the code it left.
+type Undone = { before: String, after: String }
+
+
+let redoPath(canvas: String, id: String): String =
+  Darklang.Classic.canvasDir(canvas) + "/redo/" + id + ".json"
+
+
+/// Classic's per-toplevel undo: the store steps each item back a version, and what it replaced is
+/// kept for redo.
+let undo(state: AppState, canvas: String, t: Toplevel): Saved =
+  let before = source(state, canvas, t)
+  let outputs =
+    declNames(t)
+    |> Stdlib.List.map(fun pair ->
+      let (_, name) = pair
+      runCommand(state, "undo", [ fullName(canvas, name) ]))
+
+  let after = source(state, canvas, t)
+  let _ =
+    if after != before then
+      Darklang.Classic.update<List<Undone>>(redoPath(canvas, t.id), [], fun stack ->
+        Stdlib.List.prepend(stack, Undone { before = before, after = after }))
+    else
+      []
+
+  Saved
+    { ok = Stdlib.List.all(outputs, fun o -> o.ok)
+      output = Stdlib.String.join(Stdlib.List.map(outputs, fun o -> o.output), "\n") }
+
+
+/// Put back what the last undo took away, unless the code changed since.
+let redo(state: AppState, canvas: String, t: Toplevel): Saved =
+  match Darklang.Classic.readJson<List<Undone>>(redoPath(canvas, t.id), []) with
+  | [] -> Saved { ok = false, output = "nothing to redo" }
+  | [ top, ...rest ] ->
+    if source(state, canvas, t) != top.after then
+      let _ = Darklang.Classic.writeJson<List<Undone>>(redoPath(canvas, t.id), [])
+      Saved { ok = false, output = "the code changed since the undo; nothing to redo" }
+    else
+      let saved = saveCode(state, canvas, top.before)
+      let _ = Darklang.Classic.writeJson<List<Undone>>(redoPath(canvas, t.id), rest)
+      saved
+
+
 let saveCode(state: AppState, canvas: String, code: String): Saved =
   let (after, output) =
     captured(fun () ->

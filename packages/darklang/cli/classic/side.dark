@@ -194,6 +194,7 @@ let header(canvas: String, t: Darklang.Cli.Classic.Server.TlView): Stdlib.Html.N
   let always =
     [ button(call("toggleText", [ t.id ]), "edit as text / structurally", "text")
       button(call("undo", [ t.id ]), "undo: step this code back a version", "↶")
+      button(call("redo", [ t.id ]), "redo: put back what the last undo took", "↷")
       button(call("del", [ t.id ]), "delete", "✕") ]
 
   Stdlib.Html.div(
