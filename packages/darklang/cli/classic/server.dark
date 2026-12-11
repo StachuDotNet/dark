@@ -329,7 +329,7 @@ let canvasData(state: AppState, canvas: Darklang.Classic.Canvas): CanvasView =
     { name = canvas.name
       toplevels = Stdlib.List.map(canvas.toplevels, fun t -> tlView(state, canvas, t, true))
       deleted = Stdlib.List.map(canvas.deleted, fun t -> tlView(state, canvas, t, false))
-      notFounds = Darklang.Cli.Classic.Exec.notFounds(canvas.name)
+      notFounds = Darklang.Cli.Classic.Exec.openNotFounds(canvas)
       secrets = Darklang.Classic.Secrets.all(canvas.name) |> Stdlib.List.map(fun s -> s.name)
       statics =
         Stdlib.Cli.Dir.list(Darklang.Classic.canvasDir(canvas.name) + "/static")

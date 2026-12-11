@@ -243,7 +243,7 @@ async function docs(name){ const r = await api("docs",{name}); $("#docsOut").tex
 async function del(id){ if(!confirm("Delete this toplevel?")) return; await api("delete",{id}); await load() }
 async function forget(id){ if(!confirm("Delete forever?")) return; await api("forget",{id}); await load() }
 async function restore(id){ const r = await api("restore",{id}); if(!r.ok) alert(r.output); await load() }
-async function from404(space, method, path){ await addSpec({kind:"http", method, route:path}); }
+async function from404(space, method, path){ await addSpec(space=="WORKER" ? {kind:"worker", name:path} : {kind:"http", method, route:path}); }
 async function del404(space, method, path){ await api("404-delete",{space, method, path}); await refresh() }
 async function addSecret(){ const n = prompt("Secret name (UPPERCASE_AND_DIGITS)"); if(!n) return; if(!/^[A-Z0-9_]+$/.test(n)){ alert("uppercase letters, digits and _ only"); return } const v = prompt("Value"); if(v===null) return; await api("secret",{name:n, value:v}); await refresh() }
 async function delSecret(n){ await api("secret-delete",{name:n}); await refresh() }

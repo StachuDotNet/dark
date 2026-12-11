@@ -12,8 +12,30 @@ let loadItems(): List<Darklang.Cli.Workbench.BodyItem> =
         { name = c.name + "  " + Darklang.Cli.Classic.Command.describe(t)
           kind = "toplevel"
           isModule = false
-          desc = "" }))
+          desc = "" })
+    |> Stdlib.List.concat(
+      Darklang.Cli.Classic.Exec.openNotFounds(c)
+      |> Stdlib.List.map(fun n ->
+        Darklang.Cli.Workbench.BodyItem
+          { name = c.name + "  404 " + n.space + " " + n.method + " " + n.path + "  x" + Stdlib.display(n.count)
+            kind = "404"
+            isModule = false
+            desc = "" })))
   |> Stdlib.List.flatten
+
+
+/// What a key does on a Canvases row, as a `dark` command line to hand the terminal to.
+/// `e` edits a toplevel in Fluid or makes the handler a 404 asks for; `r` runs a toplevel by hand.
+let launchFor(key: String, item: Darklang.Cli.Workbench.BodyItem): Option<String> =
+  let words = Stdlib.String.split(item.name, " ") |> Stdlib.List.filter(fun w -> w != "")
+  match key, item.kind, words with
+  | "e", "toplevel", [ canvas, ...rest ] ->
+    Stdlib.List.last(rest) |> Stdlib.Option.map(fun fnName -> $"classic edit {canvas} {fnName}")
+  | "r", "toplevel", [ canvas, ...rest ] ->
+    Stdlib.List.last(rest) |> Stdlib.Option.map(fun fnName -> $"classic run {canvas} {fnName}")
+  | "e", "404", [ canvas, _, "WORKER", _, name, _ ] -> Some($"classic add {canvas} worker {name}")
+  | "e", "404", [ canvas, _, "HTTP", method, path, _ ] -> Some($"classic add {canvas} http {method} {path}")
+  | _ -> None
 
 
 let detail(state: Darklang.Cli.Workbench.State): List<String> =
@@ -30,7 +52,15 @@ let detail(state: Darklang.Cli.Workbench.State): List<String> =
       |> Stdlib.List.head
 
     match found with
-    | None -> [ "gone" ]
+    | None ->
+      if item.kind == "404" then
+        [ "a request nothing handles yet:"
+          ""
+          "  " + Stdlib.String.join(Stdlib.List.drop(Stdlib.String.split(item.name, " ") |> Stdlib.List.filter(fun w -> w != ""), 2), " ")
+          ""
+          "e: make the handler, then e on it to write it in Fluid" ]
+      else
+        [ "gone" ]
     | Some((canvas, t)) ->
       let code = Darklang.Cli.Classic.Model.sourceOn(state.branchId, canvas, t)
       let traces =
@@ -66,4 +96,4 @@ let render(
 
 
 let hints(state: Darklang.Cli.Workbench.State): List<(String * String)> =
-  [ ("↑↓", "move"), ("e", "edit in Fluid"), ("f", "filter"), ("", "`dark classic` serves them; the editor is at /a/<canvas>") ]
+  [ ("↑↓", "move"), ("e", "edit in Fluid, or make a 404's handler"), ("r", "run"), ("f", "filter"), ("", "`dark classic` serves them; the editor is at /a/<canvas>") ]

@@ -68,14 +68,8 @@ let toplevels(v: Darklang.Cli.Classic.Server.CanvasView, kind: String): List<Std
 
 
 let render(v: Darklang.Cli.Classic.Server.CanvasView): Stdlib.Html.Node =
-  let handled =
-    v.toplevels
-    |> Stdlib.List.filter(fun t -> t.kind == "http")
-    |> Stdlib.List.map(fun t -> t.method + " " + t.route)
-
   let notFounds =
     v.notFounds
-    |> Stdlib.List.filter(fun n -> Stdlib.Bool.not(Stdlib.List.contains(handled, n.method + " " + n.path)))
     |> Stdlib.List.map(fun n ->
       let args = [ n.space, n.method, n.path ]
       item(

@@ -56,6 +56,20 @@ let notFounds(canvas: String): List<NotFound> =
   Darklang.Classic.readJson<List<NotFound>>(notFoundPath(canvas), [])
 
 
+/// The 404s nothing handles yet: a handler made for one takes it off the list.
+let openNotFounds(canvas: Darklang.Classic.Canvas): List<NotFound> =
+  let handled =
+    canvas.toplevels
+    |> Stdlib.List.map(fun t ->
+      match t.spec with
+      | Http(method, route) -> "HTTP " + method + " " + route
+      | Worker(name) -> "WORKER _ " + name
+      | _ -> "")
+
+  notFounds(canvas.name)
+  |> Stdlib.List.filter(fun n -> Stdlib.Bool.not(Stdlib.List.contains(handled, n.space + " " + n.method + " " + n.path)))
+
+
 let record404(canvas: String, space: String, method: String, path: String): Unit =
   let now = Darklang.Classic.nowMs()
   let _ =

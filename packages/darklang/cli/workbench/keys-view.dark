@@ -8,6 +8,16 @@ module Darklang.Cli.Workbench
 /// prompt, quit, ` for the nav, and the number keys for the workspaces.
 /// None if `keyChar` isn't one of them. Both the nav and the plain view
 /// fall through to this, so neither has to repeat it.
+/// Canvases: a key on a toplevel or 404 row hands the terminal to a `classic` command.
+let canvasKey(state: State, key: String): Step =
+  match Stdlib.List.getAt(state.items, state.selected) with
+  | Some(item) ->
+    match Darklang.Cli.Classic.Tui.launchFor(key, item) with
+    | Some(line) -> Step.Launch(state, line)
+    | None -> Step.Continue(state)
+  | None -> Step.Continue(state)
+
+
 let globalKey(state: State, keyChar: Option<String>): Option<Step> =
   match keyChar with
   | Some("S") -> Some(openBranchPicker(state))
@@ -191,17 +201,7 @@ let handleViewKey(
           if item.isModule then Step.Continue(state) else openEditExisting(state, item)
         | None -> Step.Continue(state)
       else
-        // Canvases: open the toplevel in Fluid, as the browser editor shows it
-        match Stdlib.List.getAt(state.items, state.selected) with
-        | Some(item) ->
-          if item.kind == "toplevel" then
-            let words = Stdlib.String.split(item.name, " ") |> Stdlib.List.filter(fun w -> w != "")
-            match Stdlib.List.head(words), Stdlib.List.last(words) with
-            | Some(canvas), Some(fnName) -> Step.Launch(state, $"classic edit {canvas} {fnName}")
-            | _ -> Step.Continue(state)
-          else
-            Step.Continue(state)
-        | None -> Step.Continue(state)
+        canvasKey(state, "e")
     | Some("n") ->
       if state.activeView == vMatter then
         startNew(state, "fn")
@@ -462,7 +462,7 @@ let handleViewKey(
                           action = "rename" }) })
         | None -> Step.Continue(state)
       else
-        Step.Continue(state)
+        canvasKey(state, "r")
     | _ ->
       match globalKey(state, keyChar) with
       | Some(step) -> step

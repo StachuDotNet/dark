@@ -73,7 +73,7 @@ let show(canvas: Darklang.Classic.Canvas): Unit =
       if n > 0 then Some($"  {t.fnName}: {Stdlib.display(n)} pending") else None)
 
   let notFounds =
-    Darklang.Cli.Classic.Exec.notFounds(canvas.name)
+    Darklang.Cli.Classic.Exec.openNotFounds(canvas)
     |> Stdlib.List.map(fun n -> $"  {n.space} {n.method} {n.path}  x{Stdlib.display(n.count)}")
 
   let traces =
