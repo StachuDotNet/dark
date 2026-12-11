@@ -1,0 +1,332 @@
+/// Fluid in the browser: the same editor `dark edit` opens in a terminal, driven over HTTP.
+///
+/// Dark does everything: the document, the caret, completion, what each key means. The page sends
+/// one key at a time and paints the cells it gets back. Between keys the editor's state is kept in
+/// a session file, so any request (and a restarted server) picks it up where it was.
+module Darklang.Cli.Classic.FluidWeb
+
+/// What survives between keys: the editor's state without its registry and caches, which are
+/// rebuilt from the store on each key.
+type Session =
+  { canvas: String
+    tlid: String
+    fnName: String
+    root: Darklang.Fluid.Slot
+    saved: Darklang.Fluid.Slot
+    caret: Darklang.Fluid.Caret
+    insert: Bool
+    width: Int64
+    history: List<Darklang.Fluid.Editor.Snapshot>
+    future: List<Darklang.Fluid.Editor.Snapshot>
+    completionIndex: Int64
+    menuDismissed: Bool
+    paletteOpen: Bool
+    paletteFilter: String
+    paletteIndex: Int64
+    clipboard: List<Darklang.Fluid.Node>
+    lastTyped: Option<String>
+    lastChar: Option<String>
+    message: String
+    docVersion: Int64
+    anchor: Option<Darklang.Fluid.Path>
+    descent: Option<Darklang.Fluid.Path> }
+
+
+type Run =
+  { row: Int64
+    col: Int64
+    text: String
+    style: String
+    hole: Bool }
+
+
+type Item =
+  { label: String
+    detail: String }
+
+
+/// What the page paints after each key.
+type View =
+  { session: String
+    runs: List<Run>
+    caretRow: Int64
+    caretCol: Int64
+    mode: String
+    menu: List<Item>
+    menuIndex: Int64
+    message: String
+    dirty: Bool
+    saved: Bool
+    output: String }
+
+
+type Key =
+  { key: String
+    char: String
+    ctrl: Bool
+    alt: Bool
+    shift: Bool }
+
+
+let dir(): String = Darklang.Classic.root() + "/.fluid"
+
+let path(id: String): String = dir() + "/" + id + ".json"
+
+
+let location(canvas: String, fnName: String): LanguageTools.ProgramTypes.PackageLocation =
+  LanguageTools.ProgramTypes.parsePackageLocation(Darklang.Cli.Classic.Model.fullName(canvas, fnName))
+
+
+let registry(canvas: String): Darklang.Fluid.Registry =
+  Darklang.Fluid.Registry.inModule(
+    Darklang.Fluid.App.defaultRegistry(),
+    Stdlib.List.concat([ "Canvases" ], [ Darklang.Classic.pascal(canvas) ]))
+
+
+let toState(s: Session): Darklang.Fluid.Editor.State =
+  let base = Darklang.Fluid.Editor.init(registry(s.canvas), s.root, s.width)
+  let st =
+    { base with
+        caret = s.caret
+        mode = if s.insert then Darklang.Fluid.Editor.Mode.Insert else Darklang.Fluid.Editor.Mode.Nav
+        history = s.history
+        future = s.future
+        completionIndex = s.completionIndex
+        menuDismissed = s.menuDismissed
+        paletteOpen = s.paletteOpen
+        paletteFilter = s.paletteFilter
+        paletteIndex = s.paletteIndex
+        clipboard = s.clipboard
+        lastTyped = s.lastTyped
+        lastChar = s.lastChar
+        message = s.message
+        docVersion = s.docVersion
+        anchor = s.anchor
+        descent = s.descent }
+
+  { st with menu = Darklang.Fluid.Editor.computeCandidates(st) }
+
+
+let fromState(s: Session, st: Darklang.Fluid.Editor.State): Session =
+  { s with
+      root = st.root
+      caret = st.caret
+      insert =
+        match st.mode with
+        | Insert -> true
+        | Nav -> false
+      history = Stdlib.List.take(st.history, 30)
+      future = Stdlib.List.take(st.future, 30)
+      completionIndex = st.completionIndex
+      menuDismissed = st.menuDismissed
+      paletteOpen = st.paletteOpen
+      paletteFilter = st.paletteFilter
+      paletteIndex = st.paletteIndex
+      clipboard = st.clipboard
+      lastTyped = st.lastTyped
+      lastChar = st.lastChar
+      message = st.message
+      docVersion = st.docVersion
+      anchor = st.anchor
+      descent = st.descent }
+
+
+let styleName(s: Darklang.Fluid.Layout.Style): String =
+  match s with
+  | Plain -> "plain"
+  | Keyword -> "keyword"
+  | Punct -> "punct"
+  | Literal -> "literal"
+  | Name -> "name"
+  | Hole -> "hole"
+  | Partial -> "partial"
+  | Dim -> "dim"
+  | Error -> "error"
+
+
+let view(id: String, s: Session, st: Darklang.Fluid.Editor.State, saved: Bool, output: String): View =
+  let rows = Darklang.Fluid.Editor.layout(st)
+  let runs =
+    rows
+    |> Stdlib.List.indexedMap(fun(r, row) ->
+      let (_, cells) =
+        Stdlib.List.fold(row, (0, []), fun(acc, c) ->
+          let (col, out) = acc
+          let run =
+            Run
+              { row = r
+                col = col
+                text = c.text
+                style = styleName(c.style)
+                hole =
+                  match c.style with
+                  | Hole -> true
+                  | _ -> false }
+
+          (col + c.width, Stdlib.List.prepend(out, run)))
+
+      Stdlib.List.reverse(cells))
+    |> Stdlib.List.flatten
+
+  let (cr, cc) = Darklang.Fluid.Widget.caretPosIn(rows, st) |> Stdlib.Option.withDefault((0, 0))
+  View
+    { session = id
+      runs = runs
+      caretRow = cr
+      caretCol = cc
+      mode =
+        match st.mode with
+        | Insert -> "INSERT"
+        | Nav -> "NAV"
+      menu =
+        if st.menuDismissed then
+          []
+        else
+          st.menu |> Stdlib.List.take(12) |> Stdlib.List.map(fun c -> Item { label = c.label, detail = c.detail })
+      menuIndex = st.completionIndex
+      message = st.message
+      dirty = st.root != s.saved
+      saved = saved
+      output = output }
+
+
+let load(id: String): Option<Session> =
+  if Stdlib.Cli.File.exists(path(id)) then
+    match Stdlib.Cli.File.readText(path(id)) with
+    | Ok(text) -> Stdlib.Json.parse<Session>(text) |> Stdlib.Result.toOption
+    | Error(_) -> None
+  else
+    None
+
+
+let store(id: String, s: Session): Unit =
+  let _ = Stdlib.Cli.Dir.createRecursive(dir())
+  Darklang.Classic.writeJson<Session>(path(id), s)
+
+
+/// Open a toplevel's function as a Fluid document. Each open is a new session.
+let open(canvas: String, tlid: String, width: Int64): Result<View, String> =
+  match Darklang.Cli.Classic.Model.find(canvas, tlid) with
+  | None -> Error("no such toplevel")
+  | Some(t) ->
+    match Darklang.Fluid.App.fnTarget(Darklang.Cli.Classic.Model.fullName(canvas, t.fnName)) with
+    | Error(e) -> Error(e)
+    | Ok((root, _)) ->
+      let id = Stdlib.display(Stdlib.Uuid.generate())
+      let st = Darklang.Fluid.Editor.init(registry(canvas), root, width)
+      let s =
+        fromState(
+          Session
+            { canvas = canvas
+              tlid = tlid
+              fnName = t.fnName
+              root = root
+              saved = root
+              caret = st.caret
+              insert = false
+              width = width
+              history = []
+              future = []
+              completionIndex = -1
+              menuDismissed = false
+              paletteOpen = false
+              paletteFilter = ""
+              paletteIndex = 0
+              clipboard = []
+              lastTyped = None
+              lastChar = None
+              message = ""
+              docVersion = 0
+              anchor = None
+              descent = None },
+          st)
+
+      store(id, s)
+      Ok(view(id, s, st, false, ""))
+
+
+let keyOf(name: String): Stdlib.Cli.Stdin.Key.Key =
+  match name with
+  | "Backspace" -> Stdlib.Cli.Stdin.Key.Key.Backspace
+  | "Tab" -> Stdlib.Cli.Stdin.Key.Key.Tab
+  | "Enter" -> Stdlib.Cli.Stdin.Key.Key.Enter
+  | "Escape" -> Stdlib.Cli.Stdin.Key.Key.Escape
+  | " " -> Stdlib.Cli.Stdin.Key.Key.Spacebar
+  | "PageUp" -> Stdlib.Cli.Stdin.Key.Key.PageUp
+  | "PageDown" -> Stdlib.Cli.Stdin.Key.Key.PageDown
+  | "End" -> Stdlib.Cli.Stdin.Key.Key.End
+  | "Home" -> Stdlib.Cli.Stdin.Key.Key.Home
+  | "ArrowLeft" -> Stdlib.Cli.Stdin.Key.Key.LeftArrow
+  | "ArrowUp" -> Stdlib.Cli.Stdin.Key.Key.UpArrow
+  | "ArrowRight" -> Stdlib.Cli.Stdin.Key.Key.RightArrow
+  | "ArrowDown" -> Stdlib.Cli.Stdin.Key.Key.DownArrow
+  | "Delete" -> Stdlib.Cli.Stdin.Key.Key.Delete
+  | other ->
+    match Stdlib.String.toUppercase(other) with
+    | "A" -> Stdlib.Cli.Stdin.Key.Key.A
+    | "B" -> Stdlib.Cli.Stdin.Key.Key.B
+    | "C" -> Stdlib.Cli.Stdin.Key.Key.C
+    | "D" -> Stdlib.Cli.Stdin.Key.Key.D
+    | "E" -> Stdlib.Cli.Stdin.Key.Key.E
+    | "F" -> Stdlib.Cli.Stdin.Key.Key.F
+    | "G" -> Stdlib.Cli.Stdin.Key.Key.G
+    | "H" -> Stdlib.Cli.Stdin.Key.Key.H
+    | "I" -> Stdlib.Cli.Stdin.Key.Key.I
+    | "J" -> Stdlib.Cli.Stdin.Key.Key.J
+    | "K" -> Stdlib.Cli.Stdin.Key.Key.K
+    | "L" -> Stdlib.Cli.Stdin.Key.Key.L
+    | "M" -> Stdlib.Cli.Stdin.Key.Key.M
+    | "N" -> Stdlib.Cli.Stdin.Key.Key.N
+    | "O" -> Stdlib.Cli.Stdin.Key.Key.O
+    | "P" -> Stdlib.Cli.Stdin.Key.Key.P
+    | "Q" -> Stdlib.Cli.Stdin.Key.Key.Q
+    | "R" -> Stdlib.Cli.Stdin.Key.Key.R
+    | "S" -> Stdlib.Cli.Stdin.Key.Key.S
+    | "T" -> Stdlib.Cli.Stdin.Key.Key.T
+    | "U" -> Stdlib.Cli.Stdin.Key.Key.U
+    | "V" -> Stdlib.Cli.Stdin.Key.Key.V
+    | "W" -> Stdlib.Cli.Stdin.Key.Key.W
+    | "X" -> Stdlib.Cli.Stdin.Key.Key.X
+    | "Y" -> Stdlib.Cli.Stdin.Key.Key.Y
+    | "Z" -> Stdlib.Cli.Stdin.Key.Key.Z
+    | _ -> Stdlib.Cli.Stdin.Key.Key.None
+
+
+let press(k: Key): Stdlib.Cli.UI.Widget.KeyPress =
+  Stdlib.Cli.UI.Widget.KeyPress
+    { key = keyOf(k.key)
+      modifiers = Stdlib.Cli.Stdin.Modifiers.Modifiers { alt = k.alt, ctrl = k.ctrl, shift = k.shift }
+      char = if k.char == "" then None else Some(k.char) }
+
+
+/// One key. Ctrl-S saves through the same path as the text editor, so the save prints the same lines.
+let key(state: AppState, id: String, k: Key): Result<View, String> =
+  match load(id) with
+  | None -> Error("this editor session is gone; open the toplevel again")
+  | Some(s) ->
+    let st = toState(s)
+    match Darklang.Fluid.Widget.onKey(st, press(k)) with
+    | Emitted(st2, Save(root)) ->
+      let location = location(s.canvas, s.fnName)
+      match Darklang.Fluid.App.fnTarget(Darklang.Cli.Classic.Model.fullName(s.canvas, s.fnName)) with
+      | Ok((_, FnBody(fn, _))) ->
+        match Darklang.Fluid.App.fnSourceFor(fn, location, root) with
+        | Ok((_, source)) ->
+          let result = Darklang.Cli.Classic.Model.saveCode(state, s.canvas, source)
+          let s2 = { fromState(s, st2) with saved = root }
+          store(id, s2)
+          Ok(view(id, s2, st2, result.ok, result.output))
+        | Error(e) ->
+          let s2 = fromState(s, st2)
+          store(id, s2)
+          Ok(view(id, s2, st2, false, e))
+      | _ -> Error("the function is gone")
+    | Emitted(st2, _) ->
+      let s2 = fromState(s, st2)
+      store(id, s2)
+      Ok(view(id, s2, st2, false, ""))
+    | Handled(st2) ->
+      let s2 = fromState(s, st2)
+      store(id, s2)
+      Ok(view(id, s2, st2, false, ""))
+    | Ignored -> Ok(view(id, s, st, false, ""))

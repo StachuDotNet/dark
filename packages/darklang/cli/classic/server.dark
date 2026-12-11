@@ -409,6 +409,18 @@ let api(state: AppState, req: Stdlib.Http.Request, segs: List<String>): Stdlib.H
     match result with
     | Ok(_) -> message(true, body.name)
     | Error(e) -> message(false, e)
+  | "POST", ["fluid", session, "key"] ->
+    // one key for a Fluid session; the body is the key, not the editor's usual Body
+    match Stdlib.Json.parse<Darklang.Cli.Classic.FluidWeb.Key>(Stdlib.Utf8.decodeWithReplacement(req.body)) with
+    | Error(e) -> message(false, "bad key: " + e)
+    | Ok(k) ->
+      match Darklang.Cli.Classic.FluidWeb.key(state, session, k) with
+      | Ok(v) -> json<Darklang.Cli.Classic.FluidWeb.View>(v)
+      | Error(e) -> message(false, e)
+  | "POST", ["c", canvas, "fluid-open"] ->
+    match Darklang.Cli.Classic.FluidWeb.open(canvas, body.id, if body.x > 20 then body.x else 80) with
+    | Ok(v) -> json<Darklang.Cli.Classic.FluidWeb.View>(v)
+    | Error(e) -> message(false, e)
   | "POST", ["import"] ->
     // a Classic oplist, sent as text: the same as `dark classic import`
     let file = Darklang.Classic.root() + "/.import-" + body.name + ".json"
