@@ -34,6 +34,8 @@ type Session =
     descent: Option<Darklang.Fluid.Path>
     /// the trace picked with a dot; "" follows the newest
     pinned: String
+    /// whether the store had editor specs of its own when this session opened
+    declaredSpecs: Bool
     /// the trace the values below came from, and each call's value by the call's id
     valuesFrom: String
     values: List<(String * String)> }
@@ -87,14 +89,20 @@ let location(canvas: String, fnName: String): LanguageTools.ProgramTypes.Package
   LanguageTools.ProgramTypes.parsePackageLocation(Darklang.Cli.Classic.Model.fullName(canvas, fnName))
 
 
-let registry(canvas: String): Darklang.Fluid.Registry =
-  Darklang.Fluid.Registry.inModule(
-    Darklang.Fluid.App.defaultRegistry(),
-    Stdlib.List.concat([ "Canvases" ], [ Darklang.Classic.pascal(canvas) ]))
+/// <param declared>: whether the store held any editor specs when the session opened. Looking
+/// for them costs more than the rest of building the registry, and there usually are none.
+let registry(canvas: String, declared: Bool): Darklang.Fluid.Registry =
+  let base =
+    if declared then
+      Darklang.Fluid.App.defaultRegistry()
+    else
+      Darklang.Fluid.Registry.ofList(Darklang.Fluid.App.builtinSpecs())
+
+  Darklang.Fluid.Registry.inModule(base, [ "Canvases", Darklang.Classic.pascal(canvas) ])
 
 
 let toState(s: Session): Darklang.Fluid.Editor.State =
-  let base = Darklang.Fluid.Editor.init(registry(s.canvas), s.root, s.width)
+  let base = Darklang.Fluid.Editor.init(registry(s.canvas, s.declaredSpecs), s.root, s.width)
   let st =
     { base with
         caret = s.caret
@@ -469,7 +477,8 @@ let open(canvas: String, tlid: String, width: Int64): Result<View, String> =
     | Error(e) -> Error(e)
     | Ok((root, _)) ->
       let id = Stdlib.display(Stdlib.Uuid.generate())
-      let st = Darklang.Fluid.Editor.init(registry(canvas), root, width)
+      let declared = Darklang.Fluid.App.discoveredSpecs(SCM.Branch.mainBranchId) != []
+      let st = Darklang.Fluid.Editor.init(registry(canvas, declared), root, width)
       let s =
         fromState(
           Session
@@ -497,6 +506,7 @@ let open(canvas: String, tlid: String, width: Int64): Result<View, String> =
               anchor = None
               descent = None
               pinned = ""
+              declaredSpecs = declared
               valuesFrom = ""
               values = [] },
           st)
