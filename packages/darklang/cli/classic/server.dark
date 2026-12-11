@@ -417,6 +417,9 @@ let api(state: AppState, req: Stdlib.Http.Request, segs: List<String>): Stdlib.H
     match Darklang.Cli.Classic.Model.restore(state, canvas, body.id) with
     | Ok(saved) -> message(saved.ok, stripAnsi(saved.output))
     | Error(e) -> message(false, e)
+  | "POST", ["c", canvas, "forget"] ->
+    Darklang.Cli.Classic.Model.forget(canvas, body.id)
+    message(true, "")
   | "POST", ["c", canvas, "run"] ->
     withTl(canvas, fun t -> json<Darklang.Cli.Classic.Exec.Ran>(runToplevel(state, canvas, t, body.args)))
   | "POST", ["c", canvas, "replay"] -> withTl(canvas, fun t -> replay(state, canvas, t, body.traceId))

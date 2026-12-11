@@ -107,7 +107,7 @@ function renderSide(){
   const handled = s.toplevels.filter(t=>t.kind=="http").map(t=>t.method+" "+t.route);
   const f404 = s.notFounds.filter(n=>!handled.includes(n.method+" "+n.path)).map(n=>'<div class="item">'+esc(n.space+" "+n.method+" "+n.path)+' <span class="muted">×'+n.count+'</span> <button onclick="from404(\''+esc(n.space)+'\',\''+esc(n.method)+'\',\''+esc(n.path)+'\')">+</button><button onclick="del404(\''+esc(n.space)+'\',\''+esc(n.method)+'\',\''+esc(n.path)+'\')">−</button></div>').join("");
   const secrets = s.secrets.map(n=>'<div class="item">'+esc(n)+' <button onclick="delSecret(\''+n+'\')">−</button></div>').join("");
-  const deleted = s.deleted.map(t=>'<div class="item">'+esc(t.kind+" "+label(t))+' <button onclick="restore(\''+t.id+'\')">restore</button></div>').join("");
+  const deleted = s.deleted.map(t=>'<div class="item">'+esc(t.kind+" "+label(t))+' <button onclick="restore(\''+t.id+'\')">restore</button> <button title="delete forever" onclick="forget(\''+t.id+'\')">✕</button></div>').join("");
   $("#side").innerHTML =
     sec("HTTP","http",items("http"))+sec("Cron","cron",items("cron"))+sec("Workers","worker",items("worker"))+
     sec("REPLs","repl",items("repl"))+sec("Datastores","db",items("db"))+sec("Functions","function",items("function"))+
@@ -228,6 +228,7 @@ async function rows(id, name){
 async function undo(id){ const r = await api("undo",{id}); showOut(id, r.ok, r.output.trim()); await refresh(); render() }
 async function docs(name){ const r = await api("docs",{name}); $("#docsOut").textContent = r.output.trim(); $("#docs").style.display="block" }
 async function del(id){ if(!confirm("Delete this toplevel?")) return; await api("delete",{id}); await load() }
+async function forget(id){ if(!confirm("Delete forever?")) return; await api("forget",{id}); await load() }
 async function restore(id){ const r = await api("restore",{id}); if(!r.ok) alert(r.output); await load() }
 async function from404(space, method, path){ await addSpec({kind:"http", method, route:path}); }
 async function del404(space, method, path){ await api("404-delete",{space, method, path}); await refresh() }

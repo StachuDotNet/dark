@@ -286,6 +286,14 @@ let restore(state: AppState, canvas: String, id: String): Result<Saved, String> 
       Ok(saved)
 
 
+/// Classic's "delete forever": the stashed source goes and the entry leaves the Deleted list.
+/// The store keeps its history, as it does for every deprecation.
+let forget(canvas: String, id: String): Unit =
+  let _ = Stdlib.Cli.File.delete(Darklang.Classic.canvasDir(canvas) + "/deleted/" + id + ".dark")
+  let _ = change(canvas, fun c -> { c with deleted = Stdlib.List.filter(c.deleted, fun x -> x.id != id) })
+  ()
+
+
 /// a copy of every toplevel, with the canvas name in the code rewritten (Classic's CanvasClone)
 let clone(state: AppState, from: String, to: String): Result<Canvas, String> =
   match load(from), load(to) with
