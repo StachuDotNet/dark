@@ -592,3 +592,39 @@ let checkModule(branchId: Uuid, modules: List<String>): Report =
         searchDepth = ProgramTypes.Search.SearchDepth.AllDescendants
         entityTypes = []
         exactMatch = false })
+
+
+/// The type the checker settles on for each of <param ids>, expressions in <param fn>'s body,
+/// where it settles on one. For editors: a refactor that moves an expression into a new
+/// function needs the types of what it uses and of what it gives back.
+let typesAt(
+  branchId: Uuid,
+  fn: ProgramTypes.PackageFn.PackageFn,
+  ids: List<Int64>)
+  : List<(Int64 * StaticType)> =
+  let builtins = Environment.builtins(branchId)
+  let refs =
+    Stdlib.List.concat(Environment.signatureRefs(fn), Environment.exprRefs(builtins, fn.body))
+
+  let dependencies =
+    Environment.loadClosureFrom(
+      Environment.emptyClosure(),
+      builtins,
+      [ ProgramTypes.Reference.PackageFn(fn.hash) ],
+      refs)
+
+  let env =
+    Stdlib.List.fold(
+      Stdlib.Dict.values(dependencies.fns),
+      Stdlib.List.fold(Stdlib.Dict.values(dependencies.types), builtins, fun(env, t) ->
+        Items.addType(env, t)),
+      fun(env, f) -> Items.addFunctionSignature(env, f))
+
+  let (env, _) = Items.checkBatchWithEnv(env, [], Stdlib.Dict.values(dependencies.values), [])
+  let (s, _) = Items.solveFunction(env, fn, None)
+  ids
+  |> Stdlib.List.filterMap(fun id ->
+    let ty = Solve.zonk(s, Model.Ty.TVar(Model.Var.Of(id, Model.Role.Result)))
+    match Types.toStatic(ty) with
+    | TInferenceVariable(_) -> None
+    | t -> Some((id, t)))

@@ -311,6 +311,21 @@ let checkFunctionKnowing(
   fn: ProgramTypes.PackageFn.PackageFn,
   duplicate: Option<Model.Finding>)
   : (Outcome * Model.Environment) =
+  let (s, self) = solveFunction(env, fn, duplicate)
+  let bodyId = ProgramTypes.Expr.toID(fn.body)
+  (
+    interpolationContext(
+      fn.body,
+      finish(withoutInterpolationFallbacks(fn.body, s), Some(bodyId), monomorphic(self))),
+    s.env)
+
+
+/// The solver's state after a function's signature and body, and the function's own type.
+let solveFunction(
+  env: Model.Environment,
+  fn: ProgramTypes.PackageFn.PackageFn,
+  duplicate: Option<Model.Finding>)
+  : (Solve.State * Model.Ty) =
   let none = None
   // Declared type parameters must stay generic while checking the body; choosing
   // a concrete type for one would accept a function that fails for other callers.
@@ -351,13 +366,7 @@ let checkFunctionKnowing(
         | Some(problem) -> Generate.report(problem)
         | None -> Generate.check(scope, ret, Site.FunctionReturnValue, fn.body) ])
 
-  let s = Solve.solve(Solve.start(env), constraints)
-  let bodyId = ProgramTypes.Expr.toID(fn.body)
-  (
-    interpolationContext(
-      fn.body,
-      finish(withoutInterpolationFallbacks(fn.body, s), Some(bodyId), monomorphic(self))),
-    s.env)
+  (Solve.solve(Solve.start(env), constraints), self)
 
 
 /// Solve the requirements prepared for a package value and infer its type.

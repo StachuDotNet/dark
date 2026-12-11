@@ -679,7 +679,8 @@ let inferVariable(scope: Scope, id: Int64, name: String): (Model.Ty * Model.Cons
   match Stdlib.Dict.get(scope.locals, name) with
   | Some(binder) ->
     match binder with
-    | Mono(t) -> (t, nothing())
+    // the use's own unknown is tied to the binding's type, so a tool can ask what type it has here
+    | Mono(t) -> (t, equal(id, Site.Expression, resultOf(id), t))
     | Poly(key) -> (resultOf(id), Model.Constraint.UseLocal(id, key, resultOf(id)))
   | None ->
     (
