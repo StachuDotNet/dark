@@ -135,6 +135,44 @@ module Request =
     | items -> Some(String.join(items, ","))
 
 
+  /// The fields of an HTML form sent with {{method="post"}}: the body as
+  /// {{application/x-www-form-urlencoded}}, decoded as <fn queryParams> decodes a
+  /// query string ({{+}} is a space), in order and with repeats kept.
+  let formParams(req: Request): List<(String * String)> =
+    let body = Utf8.decodeWithReplacement(req.body)
+    Url.queryParams({ requestTarget("/") with query = Some(body) })
+
+
+  /// One form field's value, or {{None}} when the form has no such field. A field sent
+  /// more than once comes back joined with commas, as <fn queryParam> does.
+  let formParam(req: Request, key: String): Option<String> =
+    match List.filterMap(formParams(req), fun((k, v)) -> if k == key then Some(v) else None) with
+    | [] -> None
+    | [v] -> Some(v)
+    | items -> Some(String.join(items, ","))
+
+
+  /// The cookies the client sent, from every {{Cookie}} header, as name-value pairs in
+  /// order. Values are as sent: a cookie is not percent-decoded unless you encoded it.
+  let cookies(req: Request): List<(String * String)> =
+    req.headers
+    |> List.filter(fun((k, _)) -> String.toLowercase(k) == "cookie")
+    |> List.map(fun((_, v)) -> String.split(v, ";"))
+    |> List.flatten
+    |> List.filterMap(fun pair ->
+      match String.splitFirst(String.trim(pair), "=") with
+      | Some((name, value)) -> if name == "" then None else Some((name, value))
+      | None -> None)
+
+
+  /// The value of the cookie <param name>, or {{None}} when the client sent none.
+  /// The first one wins when the client sent the name twice.
+  let cookie(req: Request, name: String): Option<String> =
+    cookies(req)
+    |> List.findFirst(fun((k, _)) -> k == name)
+    |> Option.map(fun((_, v)) -> v)
+
+
 /// An HTTP response status, 100 to 599. Build one with <fn Status.fromInt64>, or name a
 /// common one (<val Status.notFound>); the field is not for constructing directly.
 type Status =

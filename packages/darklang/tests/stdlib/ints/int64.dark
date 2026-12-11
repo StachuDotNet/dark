@@ -877,3 +877,31 @@ test limits =
       Stdlib.Int64.maxValue |> Stdlib.Test.equal(9223372036854775807)
       Stdlib.Int64.bitWidth |> Stdlib.Test.equal(64)
       Stdlib.Int64.maxValue + 1 |> Stdlib.Test.equal(Stdlib.Int64.minValue) ])
+
+
+test popCount =
+  Stdlib.Test.all(
+    [ Stdlib.Int64.popCount(0) |> Stdlib.Test.equal(0)
+      Stdlib.Int64.popCount(11) |> Stdlib.Test.equal(3)
+      Stdlib.Int64.popCount(-1) |> Stdlib.Test.equal(64)
+      Stdlib.Int64.popCount(Stdlib.Int64.maxValue) |> Stdlib.Test.equal(63)
+      Stdlib.Int64.popCount(Stdlib.Int64.minValue) |> Stdlib.Test.equal(1) ])
+
+
+test trailingZeros =
+  Stdlib.Test.all(
+    [ Stdlib.Int64.trailingZeros(0) |> Stdlib.Test.equal(64)
+      Stdlib.Int64.trailingZeros(1) |> Stdlib.Test.equal(0)
+      Stdlib.Int64.trailingZeros(8) |> Stdlib.Test.equal(3)
+      Stdlib.Int64.trailingZeros(96) |> Stdlib.Test.equal(5)
+      Stdlib.Int64.trailingZeros(-1) |> Stdlib.Test.equal(0)
+      Stdlib.Int64.trailingZeros(1 << 63) |> Stdlib.Test.equal(63) ])
+
+
+test leadingZeros =
+  Stdlib.Test.all(
+    [ Stdlib.Int64.leadingZeros(0) |> Stdlib.Test.equal(64)
+      Stdlib.Int64.leadingZeros(1) |> Stdlib.Test.equal(63)
+      Stdlib.Int64.leadingZeros(255) |> Stdlib.Test.equal(56)
+      Stdlib.Int64.leadingZeros(Stdlib.Int64.maxValue) |> Stdlib.Test.equal(1)
+      Stdlib.Int64.leadingZeros(-1) |> Stdlib.Test.equal(0) ])

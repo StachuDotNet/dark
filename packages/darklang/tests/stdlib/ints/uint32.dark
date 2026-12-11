@@ -471,3 +471,31 @@ test limits =
       Stdlib.UInt32.maxValue |> Stdlib.Test.equal(4294967295)
       Stdlib.UInt32.bitWidth |> Stdlib.Test.equal(32)
       Stdlib.UInt32.maxValue + 1 |> Stdlib.Test.equal(Stdlib.UInt32.minValue) ])
+
+
+test popCount =
+  Stdlib.Test.all(
+    [ Stdlib.UInt32.popCount(0) |> Stdlib.Test.equal(0)
+      Stdlib.UInt32.popCount(11) |> Stdlib.Test.equal(3)
+      Stdlib.UInt32.popCount(4294967295) |> Stdlib.Test.equal(32)
+      Stdlib.UInt32.popCount(Stdlib.UInt32.maxValue) |> Stdlib.Test.equal(32)
+      Stdlib.UInt32.popCount(Stdlib.UInt32.minValue) |> Stdlib.Test.equal(0) ])
+
+
+test trailingZeros =
+  Stdlib.Test.all(
+    [ Stdlib.UInt32.trailingZeros(0) |> Stdlib.Test.equal(32)
+      Stdlib.UInt32.trailingZeros(1) |> Stdlib.Test.equal(0)
+      Stdlib.UInt32.trailingZeros(8) |> Stdlib.Test.equal(3)
+      Stdlib.UInt32.trailingZeros(96) |> Stdlib.Test.equal(5)
+      Stdlib.UInt32.trailingZeros(4294967295) |> Stdlib.Test.equal(0)
+      Stdlib.UInt32.trailingZeros(1 << 31) |> Stdlib.Test.equal(31) ])
+
+
+test leadingZeros =
+  Stdlib.Test.all(
+    [ Stdlib.UInt32.leadingZeros(0) |> Stdlib.Test.equal(32)
+      Stdlib.UInt32.leadingZeros(1) |> Stdlib.Test.equal(31)
+      Stdlib.UInt32.leadingZeros(255) |> Stdlib.Test.equal(24)
+      Stdlib.UInt32.leadingZeros(Stdlib.UInt32.maxValue) |> Stdlib.Test.equal(0)
+      Stdlib.UInt32.leadingZeros(4294967295) |> Stdlib.Test.equal(0) ])

@@ -17,6 +17,41 @@ val maxValue = 255u8
 val bitWidth = 8
 
 
+/// The number of 1 bits in <param a>.
+/// {{popCount(11u8)}} is {{3}}.
+let popCount(a: UInt8): Int64 =
+  let x1 = a - (a >> 1 & 85)
+  let x2 = (x1 & 51) + (x1 >> 2 & 51)
+  let x3 = x2 + (x2 >> 4) & 15
+  Int64.fromUInt8(x3)
+
+
+/// The number of 0 bits below the lowest 1 bit of <param a>: the index of that bit,
+/// counting from 0. {{trailingZeros(8u8)}} is {{3}}; {{trailingZeros(0u8)}} is {{8}}.
+let trailingZeros(a: UInt8): Int64 =
+  if a == 0 then
+    8
+  else
+    let (_, count) =
+      List.fold([ (4, 4, 15), (2, 2, 3), (1, 1, 1) ], (a, 0), fun((x, n), (shift, width, mask)) ->
+        if x & mask == 0 then (x >> shift, n + width) else (x, n))
+
+    count
+
+
+/// The number of 0 bits above the highest 1 bit of <param a>.
+/// {{leadingZeros(1u8)}} is {{7}}; {{leadingZeros(0u8)}} is {{8}}.
+let leadingZeros(a: UInt8): Int64 =
+  if a == 0 then
+    8
+  else
+    let (_, highest) =
+      List.fold([ (4, 4), (2, 2), (1, 1) ], (a, 0), fun((x, p), (shift, width)) ->
+        if x >> shift != 0 then (x >> shift, p + width) else (x, p))
+
+    7 - highest
+
+
 impl Modulo for UInt8 =
   /// The remainder after <param a> `/` <param b>. Raises when <param b> is {{0}}.
   let modulo(a: UInt8, b: UInt8): UInt8 =

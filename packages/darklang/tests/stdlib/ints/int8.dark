@@ -638,3 +638,31 @@ test limits =
       Stdlib.Int8.maxValue |> Stdlib.Test.equal(127)
       Stdlib.Int8.bitWidth |> Stdlib.Test.equal(8)
       Stdlib.Int8.maxValue + 1 |> Stdlib.Test.equal(Stdlib.Int8.minValue) ])
+
+
+test popCount =
+  Stdlib.Test.all(
+    [ Stdlib.Int8.popCount(0) |> Stdlib.Test.equal(0)
+      Stdlib.Int8.popCount(11) |> Stdlib.Test.equal(3)
+      Stdlib.Int8.popCount(-1) |> Stdlib.Test.equal(8)
+      Stdlib.Int8.popCount(Stdlib.Int8.maxValue) |> Stdlib.Test.equal(7)
+      Stdlib.Int8.popCount(Stdlib.Int8.minValue) |> Stdlib.Test.equal(1) ])
+
+
+test trailingZeros =
+  Stdlib.Test.all(
+    [ Stdlib.Int8.trailingZeros(0) |> Stdlib.Test.equal(8)
+      Stdlib.Int8.trailingZeros(1) |> Stdlib.Test.equal(0)
+      Stdlib.Int8.trailingZeros(8) |> Stdlib.Test.equal(3)
+      Stdlib.Int8.trailingZeros(96) |> Stdlib.Test.equal(5)
+      Stdlib.Int8.trailingZeros(-1) |> Stdlib.Test.equal(0)
+      Stdlib.Int8.trailingZeros(1 << 7) |> Stdlib.Test.equal(7) ])
+
+
+test leadingZeros =
+  Stdlib.Test.all(
+    [ Stdlib.Int8.leadingZeros(0) |> Stdlib.Test.equal(8)
+      Stdlib.Int8.leadingZeros(1) |> Stdlib.Test.equal(7)
+      Stdlib.Int8.leadingZeros(15) |> Stdlib.Test.equal(4)
+      Stdlib.Int8.leadingZeros(Stdlib.Int8.maxValue) |> Stdlib.Test.equal(1)
+      Stdlib.Int8.leadingZeros(-1) |> Stdlib.Test.equal(0) ])

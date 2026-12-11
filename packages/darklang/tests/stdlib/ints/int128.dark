@@ -712,3 +712,31 @@ test limits =
       Stdlib.Int128.bitWidth |> Stdlib.Test.equal(128)
 
       Stdlib.Int128.maxValue + 1 |> Stdlib.Test.equal(Stdlib.Int128.minValue) ])
+
+
+test popCount =
+  Stdlib.Test.all(
+    [ Stdlib.Int128.popCount(0) |> Stdlib.Test.equal(0)
+      Stdlib.Int128.popCount(11) |> Stdlib.Test.equal(3)
+      Stdlib.Int128.popCount(-1) |> Stdlib.Test.equal(128)
+      Stdlib.Int128.popCount(Stdlib.Int128.maxValue) |> Stdlib.Test.equal(127)
+      Stdlib.Int128.popCount(Stdlib.Int128.minValue) |> Stdlib.Test.equal(1) ])
+
+
+test trailingZeros =
+  Stdlib.Test.all(
+    [ Stdlib.Int128.trailingZeros(0) |> Stdlib.Test.equal(128)
+      Stdlib.Int128.trailingZeros(1) |> Stdlib.Test.equal(0)
+      Stdlib.Int128.trailingZeros(8) |> Stdlib.Test.equal(3)
+      Stdlib.Int128.trailingZeros(96) |> Stdlib.Test.equal(5)
+      Stdlib.Int128.trailingZeros(-1) |> Stdlib.Test.equal(0)
+      Stdlib.Int128.trailingZeros(1 << 127) |> Stdlib.Test.equal(127) ])
+
+
+test leadingZeros =
+  Stdlib.Test.all(
+    [ Stdlib.Int128.leadingZeros(0) |> Stdlib.Test.equal(128)
+      Stdlib.Int128.leadingZeros(1) |> Stdlib.Test.equal(127)
+      Stdlib.Int128.leadingZeros(15) |> Stdlib.Test.equal(124)
+      Stdlib.Int128.leadingZeros(Stdlib.Int128.maxValue) |> Stdlib.Test.equal(1)
+      Stdlib.Int128.leadingZeros(-1) |> Stdlib.Test.equal(0) ])

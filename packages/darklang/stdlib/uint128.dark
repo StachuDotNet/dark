@@ -17,6 +17,56 @@ val maxValue = 340282366920938463463374607431768211455u128
 val bitWidth = 128
 
 
+/// The number of 1 bits in <param a>.
+/// {{popCount(11u128)}} is {{3}}.
+let popCount(a: UInt128): Int64 =
+  let x1 = a - (a >> 1 & 113427455640312821154458202477256070485u128)
+  let x2 =
+    (x1 & 68056473384187692692674921486353642291u128)
+    + (x1 >> 2 & 68056473384187692692674921486353642291u128)
+
+  let x3 = x2 + (x2 >> 4) & 20016609818878733144904388672456953615u128
+  Int64.fromUInt128(x3 * 1334440654591915542993625911497130241u128 >> 120 & 255)
+  |> Option.withDefault(0)
+
+
+/// The number of 0 bits below the lowest 1 bit of <param a>: the index of that bit,
+/// counting from 0. {{trailingZeros(8u128)}} is {{3}}; {{trailingZeros(0u128)}} is {{128}}.
+let trailingZeros(a: UInt128): Int64 =
+  if a == 0 then
+    128
+  else
+    let (_, count) =
+      List.fold(
+        [ (64, 64, 18446744073709551615u128)
+          (32, 32, 4294967295)
+          (16, 16, 65535)
+          (8, 8, 255)
+          (4, 4, 15)
+          (2, 2, 3)
+          (1, 1, 1) ],
+        (a, 0),
+        fun((x, n), (shift, width, mask)) ->
+          if x & mask == 0 then (x >> shift, n + width) else (x, n))
+
+    count
+
+
+/// The number of 0 bits above the highest 1 bit of <param a>.
+/// {{leadingZeros(1u128)}} is {{127}}; {{leadingZeros(0u128)}} is {{128}}.
+let leadingZeros(a: UInt128): Int64 =
+  if a == 0 then
+    128
+  else
+    let (_, highest) =
+      List.fold(
+        [ (64, 64), (32, 32), (16, 16), (8, 8), (4, 4), (2, 2), (1, 1) ],
+        (a, 0),
+        fun((x, p), (shift, width)) -> if x >> shift != 0 then (x >> shift, p + width) else (x, p))
+
+    127 - highest
+
+
 impl Modulo for UInt128 =
   /// The remainder after <param a> `/` <param b>. Raises when <param b> is {{0}}.
   let modulo(a: UInt128, b: UInt128): UInt128 =

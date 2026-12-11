@@ -656,3 +656,31 @@ test limits =
       Stdlib.Int32.maxValue |> Stdlib.Test.equal(2147483647)
       Stdlib.Int32.bitWidth |> Stdlib.Test.equal(32)
       Stdlib.Int32.maxValue + 1 |> Stdlib.Test.equal(Stdlib.Int32.minValue) ])
+
+
+test popCount =
+  Stdlib.Test.all(
+    [ Stdlib.Int32.popCount(0) |> Stdlib.Test.equal(0)
+      Stdlib.Int32.popCount(11) |> Stdlib.Test.equal(3)
+      Stdlib.Int32.popCount(-1) |> Stdlib.Test.equal(32)
+      Stdlib.Int32.popCount(Stdlib.Int32.maxValue) |> Stdlib.Test.equal(31)
+      Stdlib.Int32.popCount(Stdlib.Int32.minValue) |> Stdlib.Test.equal(1) ])
+
+
+test trailingZeros =
+  Stdlib.Test.all(
+    [ Stdlib.Int32.trailingZeros(0) |> Stdlib.Test.equal(32)
+      Stdlib.Int32.trailingZeros(1) |> Stdlib.Test.equal(0)
+      Stdlib.Int32.trailingZeros(8) |> Stdlib.Test.equal(3)
+      Stdlib.Int32.trailingZeros(96) |> Stdlib.Test.equal(5)
+      Stdlib.Int32.trailingZeros(-1) |> Stdlib.Test.equal(0)
+      Stdlib.Int32.trailingZeros(1 << 31) |> Stdlib.Test.equal(31) ])
+
+
+test leadingZeros =
+  Stdlib.Test.all(
+    [ Stdlib.Int32.leadingZeros(0) |> Stdlib.Test.equal(32)
+      Stdlib.Int32.leadingZeros(1) |> Stdlib.Test.equal(31)
+      Stdlib.Int32.leadingZeros(255) |> Stdlib.Test.equal(24)
+      Stdlib.Int32.leadingZeros(Stdlib.Int32.maxValue) |> Stdlib.Test.equal(1)
+      Stdlib.Int32.leadingZeros(-1) |> Stdlib.Test.equal(0) ])

@@ -17,6 +17,46 @@ val maxValue = 32767s16
 val bitWidth = 16
 
 
+/// The number of 1 bits in <param a> (two's complement, so a negative value counts its sign bits).
+/// {{popCount(11s16)}} is {{3}}.
+let popCount(a: Int16): Int64 =
+  let x1 = a - (a >> 1 & 21845)
+  let x2 = (x1 & 13107) + (x1 >> 2 & 13107)
+  let x3 = x2 + (x2 >> 4) & 3855
+  Int64.fromInt16(x3 * 257 >> 8)
+
+
+/// The number of 0 bits below the lowest 1 bit of <param a>: the index of that bit,
+/// counting from 0. {{trailingZeros(8s16)}} is {{3}}; {{trailingZeros(0s16)}} is {{16}}.
+let trailingZeros(a: Int16): Int64 =
+  if a == 0 then
+    16
+  else
+    let (_, count) =
+      List.fold(
+        [ (8, 8, 255), (4, 4, 15), (2, 2, 3), (1, 1, 1) ],
+        (a, 0),
+        fun((x, n), (shift, width, mask)) ->
+          if x & mask == 0 then (x >> shift, n + width) else (x, n))
+
+    count
+
+
+/// The number of 0 bits above the highest 1 bit of <param a>, which is 0 for a negative value.
+/// {{leadingZeros(1s16)}} is {{15}}; {{leadingZeros(0s16)}} is {{16}}.
+let leadingZeros(a: Int16): Int64 =
+  if a == 0 then
+    16
+  else if a < 0 then
+    0
+  else
+    let (_, highest) =
+      List.fold([ (8, 8), (4, 4), (2, 2), (1, 1) ], (a, 0), fun((x, p), (shift, width)) ->
+        if x >> shift != 0 then (x >> shift, p + width) else (x, p))
+
+    15 - highest
+
+
 impl Modulo for Int16 =
   /// The remainder after <param a> `/` <param b>, with <param a>'s sign:
   /// {{-7s16 % 3s16 == -1s16}} and {{7s16 % -3s16 == 1s16}}. Raises when <param b> is {{0}}.

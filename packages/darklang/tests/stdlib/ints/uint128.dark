@@ -453,3 +453,44 @@ test limits =
 
       Stdlib.UInt128.maxValue + 1
       |> Stdlib.Test.equal(Stdlib.UInt128.minValue) ])
+
+
+test popCount =
+  Stdlib.Test.all(
+    [ Stdlib.UInt128.popCount(0) |> Stdlib.Test.equal(0)
+      Stdlib.UInt128.popCount(11) |> Stdlib.Test.equal(3)
+      Stdlib.UInt128.popCount(Stdlib.UInt128.maxValue) |> Stdlib.Test.equal(128)
+      Stdlib.UInt128.popCount(Stdlib.UInt128.maxValue) |> Stdlib.Test.equal(128)
+      Stdlib.UInt128.popCount(Stdlib.UInt128.minValue)
+      |> Stdlib.Test.equal(0) ])
+
+
+test trailingZeros =
+  Stdlib.Test.all(
+    [ Stdlib.UInt128.trailingZeros(0) |> Stdlib.Test.equal(128)
+
+      Stdlib.UInt128.trailingZeros(1) |> Stdlib.Test.equal(0)
+
+      Stdlib.UInt128.trailingZeros(8) |> Stdlib.Test.equal(3)
+
+      Stdlib.UInt128.trailingZeros(96) |> Stdlib.Test.equal(5)
+
+      Stdlib.UInt128.trailingZeros(Stdlib.UInt128.maxValue)
+      |> Stdlib.Test.equal(0)
+
+      Stdlib.UInt128.trailingZeros(1 << 127) |> Stdlib.Test.equal(127) ])
+
+
+test leadingZeros =
+  Stdlib.Test.all(
+    [ Stdlib.UInt128.leadingZeros(0) |> Stdlib.Test.equal(128)
+
+      Stdlib.UInt128.leadingZeros(1) |> Stdlib.Test.equal(127)
+
+      Stdlib.UInt128.leadingZeros(15) |> Stdlib.Test.equal(124)
+
+      Stdlib.UInt128.leadingZeros(Stdlib.UInt128.maxValue)
+      |> Stdlib.Test.equal(0)
+
+      Stdlib.UInt128.leadingZeros(Stdlib.UInt128.maxValue)
+      |> Stdlib.Test.equal(0) ])

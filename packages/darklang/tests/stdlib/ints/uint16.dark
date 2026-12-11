@@ -452,3 +452,38 @@ test limits =
       Stdlib.UInt16.maxValue |> Stdlib.Test.equal(65535)
       Stdlib.UInt16.bitWidth |> Stdlib.Test.equal(16)
       Stdlib.UInt16.maxValue + 1 |> Stdlib.Test.equal(Stdlib.UInt16.minValue) ])
+
+
+test popCount =
+  Stdlib.Test.all(
+    [ Stdlib.UInt16.popCount(0) |> Stdlib.Test.equal(0)
+      Stdlib.UInt16.popCount(11) |> Stdlib.Test.equal(3)
+      Stdlib.UInt16.popCount(Stdlib.UInt16.maxValue) |> Stdlib.Test.equal(16)
+      Stdlib.UInt16.popCount(Stdlib.UInt16.maxValue) |> Stdlib.Test.equal(16)
+      Stdlib.UInt16.popCount(Stdlib.UInt16.minValue) |> Stdlib.Test.equal(0) ])
+
+
+test trailingZeros =
+  Stdlib.Test.all(
+    [ Stdlib.UInt16.trailingZeros(0) |> Stdlib.Test.equal(16)
+
+      Stdlib.UInt16.trailingZeros(1) |> Stdlib.Test.equal(0)
+
+      Stdlib.UInt16.trailingZeros(8) |> Stdlib.Test.equal(3)
+
+      Stdlib.UInt16.trailingZeros(96) |> Stdlib.Test.equal(5)
+
+      Stdlib.UInt16.trailingZeros(Stdlib.UInt16.maxValue)
+      |> Stdlib.Test.equal(0)
+
+      Stdlib.UInt16.trailingZeros(1 << 15) |> Stdlib.Test.equal(15) ])
+
+
+test leadingZeros =
+  Stdlib.Test.all(
+    [ Stdlib.UInt16.leadingZeros(0) |> Stdlib.Test.equal(16)
+      Stdlib.UInt16.leadingZeros(1) |> Stdlib.Test.equal(15)
+      Stdlib.UInt16.leadingZeros(15) |> Stdlib.Test.equal(12)
+      Stdlib.UInt16.leadingZeros(Stdlib.UInt16.maxValue) |> Stdlib.Test.equal(0)
+      Stdlib.UInt16.leadingZeros(Stdlib.UInt16.maxValue)
+      |> Stdlib.Test.equal(0) ])

@@ -17,6 +17,46 @@ val maxValue = 18446744073709551615u64
 val bitWidth = 64
 
 
+/// The number of 1 bits in <param a>.
+/// {{popCount(11u64)}} is {{3}}.
+let popCount(a: UInt64): Int64 =
+  let x1 = a - (a >> 1 & 6148914691236517205)
+  let x2 = (x1 & 3689348814741910323) + (x1 >> 2 & 3689348814741910323)
+  let x3 = x2 + (x2 >> 4) & 1085102592571150095
+  toInt64(x3 * 72340172838076673 >> 56) |> Option.withDefault(0)
+
+
+/// The number of 0 bits below the lowest 1 bit of <param a>: the index of that bit,
+/// counting from 0. {{trailingZeros(8u64)}} is {{3}}; {{trailingZeros(0u64)}} is {{64}}.
+let trailingZeros(a: UInt64): Int64 =
+  if a == 0 then
+    64
+  else
+    let (_, count) =
+      List.fold(
+        [ (32, 32, 4294967295), (16, 16, 65535), (8, 8, 255), (4, 4, 15), (2, 2, 3), (1, 1, 1) ],
+        (a, 0),
+        fun((x, n), (shift, width, mask)) ->
+          if x & mask == 0 then (x >> shift, n + width) else (x, n))
+
+    count
+
+
+/// The number of 0 bits above the highest 1 bit of <param a>.
+/// {{leadingZeros(1u64)}} is {{63}}; {{leadingZeros(0u64)}} is {{64}}.
+let leadingZeros(a: UInt64): Int64 =
+  if a == 0 then
+    64
+  else
+    let (_, highest) =
+      List.fold(
+        [ (32, 32), (16, 16), (8, 8), (4, 4), (2, 2), (1, 1) ],
+        (a, 0),
+        fun((x, p), (shift, width)) -> if x >> shift != 0 then (x >> shift, p + width) else (x, p))
+
+    63 - highest
+
+
 impl Modulo for UInt64 =
   /// The remainder after <param a> `/` <param b>. Raises when <param b> is {{0}}.
   let modulo(a: UInt64, b: UInt64): UInt64 =
