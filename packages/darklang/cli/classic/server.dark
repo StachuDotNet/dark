@@ -203,7 +203,9 @@ type TlView =
     paused: Bool
     count: Int64
     /// the toplevels that call this function or use this type or datastore (Classic's "used in")
-    usedBy: List<String> }
+    usedBy: List<String>
+    /// the box's header, rendered here (`Side.header`)
+    header: String }
 
 
 type CanvasView =
@@ -276,6 +278,11 @@ let usedBy(canvas: Darklang.Classic.Canvas, t: Toplevel): List<String> =
 
 
 let tlView(state: AppState, canvas: Darklang.Classic.Canvas, t: Toplevel, withCode: Bool): TlView =
+  let v = tlData(state, canvas, t, withCode)
+  { v with header = Stdlib.Html.nodeToString(Darklang.Cli.Classic.Side.header(canvas.name, v)) }
+
+
+let tlData(state: AppState, canvas: Darklang.Classic.Canvas, t: Toplevel, withCode: Bool): TlView =
   let (kind, method, route, name, interval) = kindOf(t.spec)
   let count =
     match t.spec with
@@ -296,7 +303,8 @@ let tlView(state: AppState, canvas: Darklang.Classic.Canvas, t: Toplevel, withCo
       pending = Darklang.Cli.Classic.Exec.pending(canvas.name, t)
       paused = Stdlib.List.contains(canvas.paused, t.id)
       count = count
-      usedBy = if withCode then usedBy(canvas, t) else [] }
+      usedBy = if withCode then usedBy(canvas, t) else []
+      header = "" }
 
 
 /// Classic redacted secrets wherever the editor showed a value; so does this, by value.

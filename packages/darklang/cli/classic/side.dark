@@ -110,3 +110,85 @@ let render(v: Darklang.Cli.Classic.Server.CanvasView): Stdlib.Html.Node =
       section("Static assets", "", statics, "dark classic static " + v.name + " FILE", [])
       section("Secret keys", "", secrets, "", [ button("addSecret()", "", "Add secret key") ])
       section("Deleted", "", deleted, "none", []) ])
+
+
+let option(value: String, selected: Bool): Stdlib.Html.Node =
+  let attrs = if selected then [ ("selected", None) ] else []
+  Stdlib.Html.htmlTagNode("option", attrs, [ Stdlib.Html.text(value) ])
+
+
+let select(onchange: String, options: List<String>, current: String): Stdlib.Html.Node =
+  Stdlib.Html.htmlTagNode(
+    "select",
+    [ ("onchange", Some(onchange)) ],
+    options |> Stdlib.List.map(fun o -> option(o, o == current)))
+
+
+let input(size: Int64, value: String, onchange: String): Stdlib.Html.Node =
+  Stdlib.Html.htmlTagNode(
+    "input",
+    [ ("size", Some(Stdlib.display(size))), ("value", Some(value)), ("onchange", Some(onchange)) ],
+    [])
+
+
+/// `setSpec('<id>',{<field>:this.value})`
+let setSpec(id: String, field: String): String =
+  "setSpec('" + id + "',{" + field + ":this.value})"
+
+
+/// A toplevel's header: its kind, its spec as fields to edit, and its buttons.
+let header(canvas: String, t: Darklang.Cli.Classic.Server.TlView): Stdlib.Html.Node =
+  let spec =
+    match t.kind with
+    | "http" ->
+      [ select(setSpec(t.id, "method"), [ "GET", "POST", "PUT", "PATCH", "DELETE" ], t.method)
+        Stdlib.Html.text(" ")
+        input(22, t.route, setSpec(t.id, "route")) ]
+    | "cron" ->
+      [ input(12, t.name, setSpec(t.id, "name"))
+        Stdlib.Html.text(" ")
+        select(
+          setSpec(t.id, "interval"),
+          [ "Every 1min", "Every 1hr", "Every 12hrs", "Daily", "Weekly", "Fortnightly" ],
+          t.interval) ]
+    | "worker" -> [ input(16, t.name, setSpec(t.id, "name")) ]
+    | "repl" -> [ input(16, t.name, setSpec(t.id, "name")) ]
+    | _ -> [ Stdlib.Html.text(t.name) ]
+
+  let byKind =
+    match t.kind with
+    | "http" ->
+      let openTab =
+        if t.method == "GET" && Stdlib.Bool.not(Stdlib.String.contains(t.route, ":")) then
+          [ button("window.open('/x/" + canvas + t.route + "')", "open in a new tab", "↗") ]
+        else
+          []
+
+      Stdlib.List.flatten(
+        [ [ button(call("replay", [ t.id ]), "replay the selected trace", "▶") ]
+          openTab
+          [ button(call("curl", [ t.id ]), "copy request as curl", "curl") ] ])
+    | "cron" -> [ button(call("run", [ t.id ]), "run", "▶") ]
+    | "repl" -> [ button(call("run", [ t.id ]), "run", "▶") ]
+    | "function" -> [ button(call("execFn", [ t.id ]), "execute", "▶") ]
+    | "worker" ->
+      [ muted(Stdlib.display(t.pending) + " pending")
+        button("pause('" + t.id + "'," + (if t.paused then "false" else "true") + ")", "", if t.paused then "Run" else "Pause")
+        button(call("emit", [ t.name ]), "emit an event", "emit") ]
+    | "db" ->
+      [ muted(Stdlib.display(t.count) + " entries")
+        button(call("rows", [ t.id, t.name ]), "", "rows") ]
+    | _ -> []
+
+  let always =
+    [ button(call("toggleText", [ t.id ]), "edit as text / structurally", "text")
+      button(call("undo", [ t.id ]), "undo: step this code back a version", "↶")
+      button(call("del", [ t.id ]), "delete", "✕") ]
+
+  Stdlib.Html.div(
+    [ ("class", Some("hd")), ("data-id", Some(t.id)) ],
+    Stdlib.List.flatten(
+      [ [ Stdlib.Html.span([ ("class", Some("kind k-" + t.kind)) ], [ Stdlib.Html.text(Stdlib.String.toUppercase(t.kind)) ])
+          Stdlib.Html.span([ ("class", Some("spec")) ], spec) ]
+        byKind
+        always ]))

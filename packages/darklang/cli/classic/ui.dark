@@ -149,24 +149,8 @@ function traceHtml(t, r){
     '<b>input</b> '+esc(r.input)+'\n<b>'+(r.ok?'result':'error')+'</b> '+esc(r.result)+
     (live[r.traceId]?'\n<details'+(t.kind=="db"||t.kind=="type"?' open':'')+'><summary class="muted">the whole run, values beside each line</summary><div class="live">'+liveHtml(live[r.traceId])+'</div></details>':'')+'</div>';
 }
-function headerHtml(t){
-  let spec = "";
-  if(t.kind=="http") spec = '<select onchange="setSpec(\''+t.id+'\',{method:this.value})">'+["GET","POST","PUT","PATCH","DELETE"].map(m=>'<option'+(m==t.method?' selected':'')+'>'+m+'</option>').join("")+'</select> <input size="22" value="'+esc(t.route)+'" onchange="setSpec(\''+t.id+'\',{route:this.value})">';
-  else if(t.kind=="cron") spec = '<input size="12" value="'+esc(t.name)+'" onchange="setSpec(\''+t.id+'\',{name:this.value})"> <select onchange="setSpec(\''+t.id+'\',{interval:this.value})">'+["Every 1min","Every 1hr","Every 12hrs","Daily","Weekly","Fortnightly"].map(m=>'<option'+(m==t.interval?' selected':'')+'>'+m+'</option>').join("")+'</select>';
-  else if(t.kind=="worker"||t.kind=="repl") spec = '<input size="16" value="'+esc(t.name)+'" onchange="setSpec(\''+t.id+'\',{name:this.value})">';
-  else spec = esc(t.name);
-  let btns = "";
-  if(t.kind=="http"){ btns += '<button title="replay the selected trace" onclick="replay(\''+t.id+'\')">▶</button>';
-    if(t.method=="GET" && !t.route.includes(":")) btns += '<button title="open in a new tab" onclick="window.open(\'http://'+canvasHost()+t.route+'\')">↗</button>';
-    btns += '<button title="copy request as curl" onclick="curl(\''+t.id+'\')">curl</button>'; }
-  if(t.kind=="cron"||t.kind=="repl") btns += '<button title="run" onclick="run(\''+t.id+'\')">▶</button>';
-  if(t.kind=="function") btns += '<button title="execute" onclick="execFn(\''+t.id+'\')">▶</button>';
-  if(t.kind=="worker") btns += '<span class="muted">'+t.pending+' pending</span><button onclick="pause(\''+t.id+'\','+(!t.paused)+')">'+(t.paused?'Run':'Pause')+'</button><button title="emit an event" onclick="emit(\''+esc(t.name)+'\')">emit</button>';
-  if(t.kind=="db") btns += '<span class="muted">'+t.count+' entries</span><button onclick="rows(\''+t.id+'\',\''+esc(t.name)+'\')">rows</button>';
-  if(!["db","type"].includes(t.kind)) btns += '<button title="edit as text / structurally" onclick="toggleText(\''+t.id+'\')">'+(textMode[t.id]?'fluid':'text')+'</button>';
-  btns += '<button title="undo: step this code back a version" onclick="undo(\''+t.id+'\')">↶</button><button title="delete" onclick="del(\''+t.id+'\')">✕</button>';
-  return '<div class="hd" data-id="'+t.id+'"><span class="kind k-'+t.kind+'">'+t.kind.toUpperCase()+'</span><span class="spec">'+spec+'</span>'+btns+'</div>';
-}
+// the header comes rendered from Dark (Classic.Side.header); only the text/fluid label is ours
+function headerHtml(t){ return textMode[t.id] ? t.header.replace('>text</button>', '>fluid</button>') : t.header }
 function render(){
   renderSide();
   const w = $("#world"); w.innerHTML = "";
