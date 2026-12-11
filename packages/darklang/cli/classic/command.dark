@@ -296,8 +296,7 @@ let execute(state: AppState, args: List<String>): AppState =
         failed(state))
   | ["edit", canvas, name] ->
     // the same Fluid editor the browser draws, full screen in the terminal
-    withToplevel(state, canvas, name, fun t ->
-      Darklang.Fluid.App.editFn(state, Darklang.Cli.Classic.Model.fullName(canvas, t.fnName)))
+    withToplevel(state, canvas, name, fun t -> Darklang.Cli.Classic.Term.edit(state, canvas, t))
   | ["code", canvas, name] ->
     withToplevel(state, canvas, name, fun t ->
       say([ Darklang.Cli.Classic.Model.source(state, canvas, t) ])

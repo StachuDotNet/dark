@@ -1,0 +1,174 @@
+/// `classic edit` in the terminal: the browser's Fluid session, painted with ANSI instead of spans.
+/// Keys go to the same `FluidWeb.keyPress`, so the two editors are one editor with two painters.
+module Darklang.Cli.Classic.Term
+
+type State =
+  { app: AppState
+    session: String
+    view: Darklang.Cli.Classic.FluidWeb.View
+    canvas: String
+    tlid: String
+    title: String
+    error: String }
+
+
+let color(style: String): String =
+  match style with
+  | "keyword" -> Stdlib.Cli.UI.Colors.keywordColor
+  | "punct" -> Stdlib.Cli.UI.Colors.brightBlack
+  | "literal" -> Stdlib.Cli.UI.Colors.green
+  | "hole" -> Stdlib.Cli.UI.Colors.cyan
+  | "partial" -> Stdlib.Cli.UI.Colors.yellow
+  | "dim" -> Stdlib.Cli.UI.Colors.dim
+  | "error" -> Stdlib.Cli.UI.Colors.red
+  | _ -> ""
+
+
+/// The code rows, each run in its colour; branches the trace did not take are dim.
+let codeRows(v: Darklang.Cli.Classic.FluidWeb.View): List<String> =
+  let last =
+    v.runs
+    |> Stdlib.List.map(fun r -> r.row)
+    |> Stdlib.List.fold(0, fun(a, b) -> Stdlib.max(a, b))
+
+  Stdlib.List.range(0, last)
+  |> Stdlib.List.map(fun row ->
+    let (_, line) =
+      v.runs
+      |> Stdlib.List.filter(fun r -> r.row == row)
+      |> Stdlib.List.sortBy(fun r -> r.col)
+      |> Stdlib.List.fold((0, ""), fun(acc, r) ->
+        let (col, out) = acc
+        let pad = Stdlib.String.repeat(" ", Stdlib.max(0, r.col - col))
+        let fade = if r.faded then Stdlib.Cli.UI.Colors.dim else ""
+        let text = fade + color(r.style) + r.text + Stdlib.Cli.UI.Colors.reset
+        (r.col + Stdlib.String.length(r.text), out + pad + text))
+
+    line)
+
+
+let view(st: State, size: Stdlib.Cli.Tui.Size): Stdlib.Cli.Tui.View =
+  let v = st.view
+  let header =
+    Stdlib.Cli.UI.Colors.bold
+    + st.title
+    + Stdlib.Cli.UI.Colors.reset
+    + "  "
+    + v.mode
+    + (if v.dirty then "  unsaved, Ctrl-S" else "")
+
+  let code = codeRows(v)
+  let menu =
+    v.menu
+    |> Stdlib.List.take(8)
+    |> Stdlib.List.indexedMap(fun(i, m) ->
+      let mark = if i == v.menuIndex then Stdlib.Cli.UI.Colors.reverse else ""
+      "  " + mark + m.label + Stdlib.Cli.UI.Colors.reset + "  " + Stdlib.Cli.UI.Colors.dim + m.detail + Stdlib.Cli.UI.Colors.reset)
+
+  let valueLine =
+    if Stdlib.String.startsWith(v.output, "= ") || Stdlib.String.startsWith(v.output, "error: ") then
+      Stdlib.Cli.UI.Colors.blue + "now: " + v.output + Stdlib.Cli.UI.Colors.reset
+    else if v.live != "" then
+      Stdlib.Cli.UI.Colors.yellow + "trace " + v.liveFrom + ": " + v.live + Stdlib.Cli.UI.Colors.reset
+    else
+      ""
+
+  let message =
+    [ st.error, v.message, (if Stdlib.String.startsWith(v.output, "= ") then "" else v.output) ]
+    |> Stdlib.List.filter(fun m -> m != "")
+    |> Stdlib.String.join("  ")
+
+  let hints =
+    Stdlib.Cli.UI.Colors.dim
+    + "Esc NAV  v value  Ctrl-T older trace  Ctrl-S save  Ctrl-Q quit"
+    + Stdlib.Cli.UI.Colors.reset
+
+  let rows =
+    Stdlib.List.flatten([ [ header, "" ], code, menu, [ "", valueLine, message, hints ] ])
+    |> Stdlib.List.map(fun r -> Stdlib.String.replaceAll(r, "\n", " "))
+
+  Stdlib.Cli.Tui.View
+    { rows = rows
+      cursor = Stdlib.Cli.Tui.Cursor.Visible(v.caretRow + 2, v.caretCol)
+      mode = Stdlib.Cli.Tui.ViewMode.Fullscreen }
+
+
+let applied(st: State, r: Result<Darklang.Cli.Classic.FluidWeb.View, String>): Darklang.Cli.Component.Step<State> =
+  match r with
+  | Ok(v) -> Darklang.Cli.Component.Step.Stay({ st with view = v, error = "" })
+  | Error(e) -> Darklang.Cli.Component.Step.Stay({ st with error = e })
+
+
+/// The trace after the one the values come from now, oldest last; back to the newest after that.
+let olderTrace(st: State): String =
+  let ids =
+    Darklang.Cli.Classic.Exec.traces(st.canvas)
+    |> Stdlib.List.filter(fun r -> r.tlid == st.tlid)
+    |> Stdlib.List.reverse
+    |> Stdlib.List.map(fun r -> r.traceId)
+
+  let current = st.view.liveFrom
+  let after =
+    ids
+    |> Stdlib.List.dropWhile(fun id -> Stdlib.Bool.not(Stdlib.String.startsWith(id, current)))
+    |> Stdlib.List.drop(1)
+
+  match after with
+  | [ next, ..._ ] -> next
+  | [] -> Stdlib.List.head(ids) |> Stdlib.Option.withDefault("")
+
+
+let onKey(
+  st: State,
+  key: Stdlib.Cli.Stdin.Key.Key,
+  mods: Stdlib.Cli.Stdin.Modifiers.Modifiers,
+  ch: Option<String>)
+  : Darklang.Cli.Component.Step<State> =
+  if mods.ctrl && (ch == Some("q") || ch == Some("c") || key == Stdlib.Cli.Stdin.Key.Key.Q || key == Stdlib.Cli.Stdin.Key.Key.C) then
+    Darklang.Cli.Component.Step.Exit(st)
+  else if mods.ctrl && (ch == Some("t") || key == Stdlib.Cli.Stdin.Key.Key.T) then
+    applied(st, Darklang.Cli.Classic.FluidWeb.pick(st.session, olderTrace(st)))
+  else
+    let r =
+      Darklang.Cli.Classic.FluidWeb.keyPress(
+        st.app,
+        st.session,
+        Stdlib.Cli.UI.Widget.KeyPress { key = key, modifiers = mods, char = ch })
+
+    match r with
+    | Ok(v) ->
+      // a save printed through the CLI; paint the whole screen again
+      if v.saved then
+        Darklang.Cli.Component.Step.Repaint({ st with view = v, error = "" })
+      else
+        Darklang.Cli.Component.Step.Stay({ st with view = v, error = "" })
+    | Error(e) -> Darklang.Cli.Component.Step.Stay({ st with error = e })
+
+
+let component(): Darklang.Cli.Component.Component<State> =
+  Darklang.Cli.Component.simple(view, onKey, Darklang.Cli.Component.noSave)
+
+
+let edit(state: AppState, canvas: String, t: Darklang.Classic.Toplevel): AppState =
+  match Darklang.Cli.Classic.FluidWeb.open(canvas, t.id, 80) with
+  | Error(e) ->
+    Stdlib.printLine(Stdlib.Cli.UI.Colors.error(e))
+    state
+  | Ok(v) ->
+    let title = canvas + ": " + Stdlib.String.trim(Darklang.Cli.Classic.Command.describe(t))
+    let init =
+      State
+        { app = state
+          session = v.session
+          view = v
+          canvas = canvas
+          tlid = t.id
+          title = title
+          error = "" }
+
+    match Stdlib.Cli.Tui.TerminalSupport.current() with
+    | Available -> Darklang.Cli.Component.launch(state, component(), init)
+    | Unavailable(_) ->
+      // no terminal: the document as text, with the trace value at the top call
+      codeRows(v) |> Stdlib.List.iter(fun r -> Stdlib.printLine(r))
+      state

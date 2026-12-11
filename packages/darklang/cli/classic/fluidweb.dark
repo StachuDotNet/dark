@@ -427,8 +427,14 @@ let press(k: Key): Stdlib.Cli.UI.Widget.KeyPress =
       char = if k.char == "" then None else Some(k.char) }
 
 
-let applyKey(state: AppState, id: String, s: Session, st: Darklang.Fluid.Editor.State, k: Key): Result<View, String> =
-  match Darklang.Fluid.Widget.onKey(st, press(k)) with
+let applyKey(
+  state: AppState,
+  id: String,
+  s: Session,
+  st: Darklang.Fluid.Editor.State,
+  k: Stdlib.Cli.UI.Widget.KeyPress)
+  : Result<View, String> =
+  match Darklang.Fluid.Widget.onKey(st, k) with
   | Emitted(st2, Save(root)) ->
     let location = location(s.canvas, s.fnName)
     match Darklang.Fluid.App.fnTarget(Darklang.Cli.Classic.Model.fullName(s.canvas, s.fnName)) with
@@ -552,16 +558,22 @@ let evaluateHere(s: Session, st: Darklang.Fluid.Editor.State): String =
 
 
 /// One key. Ctrl-S saves through the same path as the text editor, so the save prints the same lines.
-let key(state: AppState, id: String, k: Key): Result<View, String> =
+/// One key for a session, from the browser or the terminal: Fluid's own keys, plus `v` in NAV.
+let keyPress(state: AppState, id: String, k: Stdlib.Cli.UI.Widget.KeyPress): Result<View, String> =
   match load(id) with
   | None -> Error("this editor session is gone; open the toplevel again")
   | Some(s0) ->
     let s = refreshValues(s0)
     let st = toState(s)
-    if k.char == "v" && Stdlib.Bool.not(k.ctrl) && st.mode == Darklang.Fluid.Editor.Mode.Nav && Stdlib.Bool.not(st.paletteOpen) then
+    if k.char == Some("v") && Stdlib.Bool.not(k.modifiers.ctrl) && st.mode == Darklang.Fluid.Editor.Mode.Nav && Stdlib.Bool.not(st.paletteOpen) then
       Ok(view(id, s, st, true, evaluateHere(s, st)))
     else
       applyKey(state, id, s, st, k)
+
+
+/// A key as the browser sends it.
+let key(state: AppState, id: String, k: Key): Result<View, String> =
+  keyPress(state, id, press(k))
 
 
 /// A trace dot picked: values at the caret now come from that trace.
