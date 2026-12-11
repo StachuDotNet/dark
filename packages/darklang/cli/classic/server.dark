@@ -141,6 +141,9 @@ let serveCanvas(state: AppState, canvasName: String, req: Stdlib.Http.Request): 
           ("Access-Control-Allow-Headers", "*")
           ("Access-Control-Allow-Methods", "GET,PUT,POST,DELETE,PATCH,HEAD,OPTIONS") ],
         Stdlib.Bytes.empty)
+    | [] when path == "/favicon.ico" ->
+      // a browser asks every canvas for one; Classic answered it and kept it off the 404 list
+      Stdlib.Http.responseWithHeaders(204, [], Stdlib.Bytes.empty)
     | [] ->
       Darklang.Cli.Classic.Exec.record404(canvasName, "HTTP", req.method, path)
       Stdlib.Http.responseWithText(404, "No route matches")
