@@ -262,31 +262,22 @@ let runHttp(
 
 // --- crons and workers ---
 
-/// the parameter type of a worker fn, as the eval needs it named: `(event: Signup)` -> the
-/// canvas's `Signup`
+/// the parameter type of a worker fn, fully named, as the eval needs it
 let eventType(state: AppState, canvas: String, t: Toplevel): String =
-  let code = Darklang.Cli.Classic.Model.source(state, canvas, t)
-  let afterColon =
-    match Stdlib.String.splitFirst(code, "(") with
-    | Some((_, rest)) ->
-      match Stdlib.String.splitFirst(rest, ":") with
-      | Some((_, typ)) -> typ
-      | None -> "String"
-    | None -> "String"
+  let location =
+    LanguageTools.ProgramTypes.parsePackageLocation(Darklang.Cli.Classic.Model.fullName(canvas, t.fnName))
 
-  let typ =
-    match Stdlib.String.splitFirst(afterColon, ")") with
-    | Some((t, _)) -> Stdlib.String.trim(t)
-    | None -> "String"
+  let param =
+    LanguageTools.PackageManager.Function.find(state.currentBranchId, location)
+    |> Stdlib.Option.andThen(fun h -> LanguageTools.PackageManager.Function.get(h))
+    |> Stdlib.Option.andThen(fun fn -> Stdlib.List.head(fn.parameters))
 
-  let builtin =
-    [ "String", "Int64", "Bool", "Float64", "Uuid", "DateTime", "Char", "Unit" ]
-
-  if Stdlib.String.contains(typ, ".") || Stdlib.List.contains(builtin, typ)
-     || Stdlib.String.startsWith(typ, "List<") || Stdlib.String.startsWith(typ, "Dict<") then
-    typ
-  else
-    Darklang.Classic.moduleName(canvas) + "." + typ
+  match param with
+  | Some(p) ->
+    PrettyPrinter.ProgramTypes.typeReference(
+      PrettyPrinter.ProgramTypes.Context.forBranch(state.currentBranchId),
+      p.typ)
+  | None -> "String"
 
 
 let cronInterval(i: Darklang.Classic.CronInterval): Int64 =
