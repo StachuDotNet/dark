@@ -493,7 +493,7 @@ let evalTarget(source: String): Result<(Registry * Slot * Target), String> =
   let branchId = SCM.Branch.mainBranchId
   match Cli.Eval.evaluateToDval(None, branchId, source) with
   | Ok(dval) -> Ok(valueTargetFor(branchId, source, dval))
-  | Error(err) -> Error(Cli.ExecutionError.toString(None, branchId, err))
+  | Error(err) -> Error(Cli.ExecutionError.toString(None, branchId, "fluid", err))
 
 
 /// `fluid eval <source>`: evaluate, then edit the value.
@@ -1388,7 +1388,7 @@ let evaluateSelection(st: State): State =
                 Cli.Eval.Harmful.Halt) with
         | Ok(Some(printed)) -> printed
         | Ok(None) -> "(no value)"
-        | Error(e) -> "error: " + Cli.ExecutionError.toString(None, SCM.Branch.mainBranchId, e)
+        | Error(e) -> "error: " + Cli.ExecutionError.toString(None, SCM.Branch.mainBranchId, "fluid", e)
 
       { st with evaluated = Some((scope, answer)) }
 

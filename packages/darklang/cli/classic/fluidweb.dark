@@ -29,7 +29,10 @@ type Session =
     message: String
     docVersion: Int64
     anchor: Option<Darklang.Fluid.Path>
-    descent: Option<Darklang.Fluid.Path> }
+    descent: Option<Darklang.Fluid.Path>
+    /// the trace the values below came from, and each call's value by the call's id
+    valuesFrom: String
+    values: List<(String * String)> }
 
 
 type Run =
@@ -54,6 +57,8 @@ type View =
     mode: String
     menu: List<Item>
     menuIndex: Int64
+    live: String
+    liveFrom: String
     message: String
     dirty: Bool
     saved: Bool
@@ -144,6 +149,47 @@ let styleName(s: Darklang.Fluid.Layout.Style): String =
   | Error -> "error"
 
 
+/// The newest recorded run through this function, replayed (no effect performed), when it is not
+/// the one the session already has values from.
+let refreshValues(s: Session): Session =
+  let location = location(s.canvas, s.fnName)
+  match LanguageTools.Live.Values.newestRun(SCM.Branch.mainBranchId, location) with
+  | None -> s
+  | Some(run) ->
+    if run.id == s.valuesFrom then
+      s
+    else
+      let v = LanguageTools.Live.Values.replayRun(None, SCM.Branch.mainBranchId, run)
+      let values =
+        v.byExpr
+        |> Stdlib.Dict.toList
+        |> Stdlib.List.map(fun pair ->
+          let (k, dv) = pair
+          (k, PrettyPrinter.RuntimeTypes.dvalOneLine(SCM.Branch.mainBranchId, 80, dv)))
+
+      { s with valuesFrom = run.id, values = values }
+
+
+/// The value of the innermost call around the caret, from the trace.
+let liveAt(s: Session, st: Darklang.Fluid.Editor.State): String =
+  let path = st.caret.node
+  let prefixes =
+    Stdlib.List.range(0, Stdlib.List.length(path))
+    |> Stdlib.List.reverse
+    |> Stdlib.List.map(fun n -> Stdlib.List.take(path, n))
+
+  prefixes
+  |> Stdlib.List.filterMap(fun p ->
+    Darklang.Fluid.nodeAtPath(st.root, p)
+    |> Stdlib.Option.andThen(fun n -> Darklang.Fluid.Node.text(n, "_id"))
+    |> Stdlib.Option.andThen(fun callId ->
+      s.values
+      |> Stdlib.List.findFirst(fun kv -> Stdlib.Tuple2.first(kv) == callId)
+      |> Stdlib.Option.map(fun kv -> Stdlib.Tuple2.second(kv))))
+  |> Stdlib.List.head
+  |> Stdlib.Option.withDefault("")
+
+
 let view(id: String, s: Session, st: Darklang.Fluid.Editor.State, saved: Bool, output: String): View =
   let rows = Darklang.Fluid.Editor.layout(st)
   let runs =
@@ -184,6 +230,8 @@ let view(id: String, s: Session, st: Darklang.Fluid.Editor.State, saved: Bool, o
         else
           st.menu |> Stdlib.List.take(12) |> Stdlib.List.map(fun c -> Item { label = c.label, detail = c.detail })
       menuIndex = st.completionIndex
+      live = liveAt(s, st)
+      liveFrom = Stdlib.String.first(s.valuesFrom, 8)
       message = st.message
       dirty = st.root != s.saved
       saved = saved
@@ -238,8 +286,11 @@ let open(canvas: String, tlid: String, width: Int64): Result<View, String> =
               message = ""
               docVersion = 0
               anchor = None
-              descent = None },
+              descent = None
+              valuesFrom = ""
+              values = [] },
           st)
+        |> refreshValues
 
       store(id, s)
       Ok(view(id, s, st, false, ""))
@@ -406,7 +457,8 @@ let evaluateHere(s: Session, st: Darklang.Fluid.Editor.State): String =
 let key(state: AppState, id: String, k: Key): Result<View, String> =
   match load(id) with
   | None -> Error("this editor session is gone; open the toplevel again")
-  | Some(s) ->
+  | Some(s0) ->
+    let s = refreshValues(s0)
     let st = toState(s)
     if k.char == "v" && Stdlib.Bool.not(k.ctrl) && st.mode == Darklang.Fluid.Editor.Mode.Nav && Stdlib.Bool.not(st.paletteOpen) then
       Ok(view(id, s, st, true, evaluateHere(s, st)))

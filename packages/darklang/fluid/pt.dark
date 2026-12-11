@@ -960,7 +960,7 @@ let toDoc(e: Expr): Node =
       exprKind("ELambda"),
       [ many("params", Stdlib.List.map(params, fun p -> letPatToDoc(p)), letPatExpect("param"))
         one("body", toDoc(body)) ])
-  | EApply(_, fn, typeArgs, args) ->
+  | EApply(callId, fn, typeArgs, args) ->
     // A call carries its TYPE ARGUMENTS. `Stdlib.Json.parse<Wire> x` used to go opaque -- printed source
     // held as text -- which made it the single largest thing Fluid could not edit: 556 nodes across the
     // store, mostly this shape.
@@ -976,7 +976,9 @@ let toDoc(e: Expr): Node =
            match args with
            | [EUnit(_)] -> []
            | _ -> args
-         many("args", Stdlib.List.map(shown, fun a -> toDoc(a)), exprExpect("arg"))) ])
+         many("args", Stdlib.List.map(shown, fun a -> toDoc(a)), exprExpect("arg")))
+        // hidden: the call's id, so a trace's value for this call can be found from the caret
+        text("_id", Stdlib.display(callId)) ])
   | EFnName(_, nr, _, []) ->
     Node.make(exprKind("EFnName"), [ text("name", nameOf(nr)), text("_hash", hashOf(nr)) ])
   | EStatement(_, first, next) ->
