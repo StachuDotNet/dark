@@ -1,0 +1,453 @@
+/// `dark classic import <canvas> <oplist.json>`: a Classic canvas (its oplist, as the Classic
+/// integration tests and the API's ops carry it) brought in as a canvas here. The toplevels, their
+/// positions and DB schemas come across whole; the code is translated to Dark text best-effort,
+/// and what does not translate is left as a comment for a person to finish.
+module Darklang.Cli.Classic.Import
+
+type Json = Stdlib.AltJson.Json
+
+
+let str(j: Json): String =
+  match j with
+  | String(s) -> s
+  | Integer(i) -> Stdlib.display(i)
+  | _ -> ""
+
+
+let int(j: Json): Int64 =
+  match j with
+  | Integer(i) -> i
+  | _ -> 0
+
+
+let items(j: Json): List<Json> =
+  match j with
+  | Array(xs) -> xs
+  | _ -> []
+
+
+let field(j: Json, name: String): Json =
+  match j with
+  | Object(fields) ->
+    fields
+    |> Stdlib.List.findFirst(fun f -> Stdlib.Tuple2.first(f) == name)
+    |> Stdlib.Option.map(fun f -> Stdlib.Tuple2.second(f))
+    |> Stdlib.Option.withDefault(Json.Null)
+  | _ -> Json.Null
+
+
+let at(j: Json, i: Int64): Json =
+  Stdlib.List.getAt(items(j), i) |> Stdlib.Option.withDefault(Json.Null)
+
+
+let quote(s: String): String =
+  "\""
+  + (s
+     |> Stdlib.String.replaceAll("\\", "\\\\")
+     |> Stdlib.String.replaceAll("\"", "\\\"")
+     |> Stdlib.String.replaceAll("\n", "\\n"))
+  + "\""
+
+
+// --- names ---
+
+/// Classic stdlib module -> new Dark's
+let moduleFor(m: String): String =
+  match m with
+  | "Int" -> "Int64"
+  | "Float" -> "Float64"
+  | "Object" -> "Dict"
+  | "JSON" -> "Json"
+  | "Date" -> "DateTime"
+  | "UUID" | "Uuid" -> "Uuid"
+  | other -> other
+
+
+/// (module, fn) of a call's name, whatever form it was saved in
+let fnName(name: Json): (String * String) =
+  match name with
+  | String(s) ->
+    match Stdlib.String.splitFirst(s, "::") with
+    | Some((m, f)) -> (m, Stdlib.List.head(Stdlib.String.split(f, "_v")) |> Stdlib.Option.withDefault(f))
+    | None -> ("", s)
+  | Array([String("Stdlib"), info]) -> (str(field(info, "module_")), str(field(info, "function_")))
+  | Array([String("User"), String(n)]) -> ("User", n)
+  | Array([String("Package"), info]) -> ("Package", str(field(info, "function_")))
+  | _ -> ("", "unknown")
+
+
+let dbVal(dbName: String): String = Darklang.Cli.Classic.Model.lowerFirst(dbName)
+
+let dbRow(dbName: String): String = Darklang.Classic.pascal(dbVal(dbName)) + "Row"
+
+
+// --- expressions ---
+
+let indentBy(code: String, by: String): String =
+  code |> Stdlib.String.split("\n") |> Stdlib.List.map(fun l -> by + l) |> Stdlib.String.join("\n")
+
+
+/// A Classic expression as Dark text. `dbs` are the canvas's DB names, so `Users` is its val.
+let expr(dbs: List<String>, e: Json): String =
+  let go = fun x -> expr(dbs, x)
+  let paren = fun x -> "(" + go(x) + ")"
+  match e with
+  | Array([String("EBlank"), _]) -> "Builtin.unwrap(None) // blank in Classic"
+  | Array([String("EString"), _, String(s)]) -> quote(s)
+  | Array([String("EInteger"), _, Integer(i)]) -> Stdlib.display(i)
+  | Array([String("EInteger"), _, String(i)]) -> i
+  | Array([String("EBool"), _, Bool(b)]) -> if b then "true" else "false"
+  | Array([String("ENull"), _]) -> "()"
+  | Array([String("EFloat"), _, sign, String(whole), String(frac)]) ->
+    let minus =
+      match sign with
+      | Array([String("Negative")]) -> "-"
+      | _ -> ""
+
+    minus + whole + "." + frac
+  | Array([String("ECharacter"), _, String(c)]) -> "'" + c + "'"
+  | Array([String("EVariable"), _, String(v)]) ->
+    if Stdlib.List.contains(dbs, v) then dbVal(v) else v
+  | Array([String("EPartial"), _, _, inner]) -> go(inner)
+  | Array([String("ERightPartial"), _, _, inner]) -> go(inner)
+  | Array([String("ELeftPartial"), _, _, inner]) -> go(inner)
+  | Array([String("ELet"), _, String(name), value, body]) ->
+    let n = if name == "" then "_" else name
+    "let " + n + " =\n" + indentBy(go(value), "  ") + "\n" + go(body)
+  | Array([String("EIf"), _, cond, thenE, elseE]) ->
+    "if " + go(cond) + " then\n" + indentBy(go(thenE), "  ") + "\nelse\n" + indentBy(go(elseE), "  ")
+  | Array([String("EFieldAccess"), _, Array([String("EVariable"), _, String("request")]), String(f)]) ->
+    match f with
+    | "body" | "fullBody" -> "Darklang.Classic.body(request)"
+    | "jsonBody" -> "Darklang.Classic.body(request) // jsonBody: Darklang.Classic.jsonBody<YourType>(request)"
+    | "url" -> "request.url"
+    | other -> "(Darklang.Classic.request(request))." + other
+  | Array([String("EFieldAccess"), _, target, String(f)]) -> paren(target) + "." + f
+  | Array([String("EList"), _, Array(xs)]) ->
+    "[ " + (xs |> Stdlib.List.map(go) |> Stdlib.String.join(", ")) + " ]"
+  | Array([String("ETuple"), _, a, b, Array(rest)]) ->
+    let all = Stdlib.List.concat([ a, b ], rest)
+    "(" + (all |> Stdlib.List.map(go) |> Stdlib.String.join(", ")) + ")"
+  | Array([String("ERecord"), _, Array(fields)]) ->
+    // Dark has no anonymous records: a Classic record becomes JSON
+    let parts =
+      fields
+      |> Stdlib.List.filterMap(fun f ->
+        match f with
+        | Array([String(k), v]) when k != "" ->
+          Some("(" + quote(k) + ", Darklang.Classic.toJson(" + go(v) + "))")
+        | _ -> None)
+
+    "Stdlib.AltJson.Json.Object([ " + Stdlib.String.join(parts, ", ") + " ])"
+  | Array([String("EConstructor"), _, String(c), Array(args)]) ->
+    let name =
+      match c with
+      | "Just" -> "Some"
+      | "Nothing" -> "None"
+      | other -> other
+
+    match args with
+    | [] -> name
+    | _ -> name + "(" + (args |> Stdlib.List.map(go) |> Stdlib.String.join(", ")) + ")"
+  | Array([String("ELambda"), _, Array(params), body]) ->
+    let names = params |> Stdlib.List.map(fun p -> str(at(p, 1)))
+    let head =
+      match names with
+      | [ one ] -> "fun " + one + " ->"
+      | _ -> "fun(" + Stdlib.String.join(names, ", ") + ") ->"
+
+    "(" + head + "\n" + indentBy(go(body), "  ") + ")"
+  | Array([String("EInfix"), _, op, a, b]) ->
+    let opName =
+      match op with
+      | Array([String("InfixFnCall"), info, _]) -> str(field(info, "function_"))
+      | Array([String("BinOp"), String("BinOpAnd")]) -> "&&"
+      | Array([String("BinOp"), String("BinOpOr")]) -> "||"
+      | Array([String("BinOp"), Array([String(o)])]) -> if o == "BinOpAnd" then "&&" else "||"
+      | _ -> "?"
+
+    let darkOp =
+      match opName with
+      | "++" -> "+"
+      | "<>" -> "!="
+      | "^" -> "**"
+      | o -> o
+
+    paren(a) + " " + darkOp + " " + paren(b)
+  | Array([String("EPipe"), _, first, second, Array(rest)]) ->
+    Stdlib.List.concat([ first, second ], rest)
+    |> Stdlib.List.map(go)
+    |> Stdlib.String.join("\n|> ")
+  | Array([String("EPipeTarget"), _]) -> "__PIPE__"
+  | Array([String("EMatch"), _, target, Array(cases)]) ->
+    let arms =
+      cases
+      |> Stdlib.List.map(fun c -> "| " + pattern(at(c, 0)) + " ->\n" + indentBy(go(at(c, 1)), "    "))
+
+    "match " + go(target) + " with\n" + Stdlib.String.join(arms, "\n")
+  | Array([String("EFeatureFlag"), _, String(name), _cond, oldE, _newE]) ->
+    "// feature flag " + name + ": the old code runs; the new code is in the Classic export\n" + go(oldE)
+  | Array([String("EFnCall"), _, name, Array(args), _rail]) -> call(dbs, name, args)
+  | other -> "Builtin.unwrap(None) // not translated: " + Stdlib.String.first(Stdlib.AltJson.format(other), 80)
+
+
+let pattern(p: Json): String =
+  match p with
+  | Array([String("MPVariable"), _, String(v)]) -> v
+  | Array([String("MPBlank"), _]) -> "_"
+  | Array([String("MPInteger"), _, Integer(i)]) -> Stdlib.display(i)
+  | Array([String("MPString"), _, String(s)]) -> quote(s)
+  | Array([String("MPBool"), _, Bool(b)]) -> if b then "true" else "false"
+  | Array([String("MPNull"), _]) -> "()"
+  | Array([String("MPConstructor"), _, String(c), Array(args)]) ->
+    let name =
+      match c with
+      | "Just" -> "Some"
+      | "Nothing" -> "None"
+      | other -> other
+
+    match args with
+    | [] -> name
+    | _ -> name + "(" + (args |> Stdlib.List.map(pattern) |> Stdlib.String.join(", ")) + ")"
+  | _ -> "_"
+
+
+/// A call, with Classic's argument orders and names put into new Dark's. A pipe target is
+/// dropped, since `|>` passes the first argument.
+let call(dbs: List<String>, name: Json, args: List<Json>): String =
+  let isTarget = fun a ->
+    match a with
+    | Array([String("EPipeTarget"), _]) -> true
+    | _ -> false
+
+  let rendered = args |> Stdlib.List.filter(fun a -> Stdlib.Bool.not(isTarget(a))) |> Stdlib.List.map(fun a -> expr(dbs, a))
+  let joined = fun xs -> Stdlib.String.join(xs, ", ")
+  let tableOf = fun a ->
+    match a with
+    | Array([String("EVariable"), _, String(v)]) -> v
+    | _ -> ""
+
+  let lastArg = Stdlib.List.last(args) |> Stdlib.Option.withDefault(Json.Null)
+  let row = dbRow(tableOf(lastArg))
+  let (m, f) = fnName(name)
+  match m, f, rendered with
+  | "User", fn, _ -> fn + "(" + joined(rendered) + ")"
+  | "DB", "set", [ v, k, t ] -> $"Darklang.Classic.DB.set<{row}>({t}, {k}, {v})"
+  | "DB", "add", [ v, t ] -> $"Darklang.Classic.DB.add<{row}>({t}, {v})"
+  | "DB", "get", [ k, t ] -> $"Darklang.Classic.DB.get<{row}>({t}, {k})"
+  | "DB", "getAll", [ t ] -> $"Darklang.Classic.DB.getAll<{row}>({t})"
+  | "DB", "getAllWithKeys", [ t ] -> $"Darklang.Classic.DB.getAllWithKeys<{row}>({t})"
+  | "DB", "delete", [ k, t ] -> $"Darklang.Classic.DB.delete({t}, {k})"
+  | "DB", "deleteAll", [ t ] -> $"Darklang.Classic.DB.deleteAll({t})"
+  | "DB", "keys", [ t ] -> $"Darklang.Classic.DB.keys({t})"
+  | "DB", "count", [ t ] -> $"Darklang.Classic.DB.count({t})"
+  | "DB", "query", [ t, l ] -> $"Darklang.Classic.DB.query<{Darklang.Classic.pascal(Stdlib.String.trim(t))}Row>({t}, {l})"
+  | "DB", "queryOne", [ t, l ] -> $"Darklang.Classic.DB.queryOne<{Darklang.Classic.pascal(Stdlib.String.trim(t))}Row>({t}, {l})"
+  | "DB", "generateKey", [] -> "Darklang.Classic.DB.generateKey()"
+  | "Http", "response", [ v, code ] -> $"Darklang.Classic.jsonWith({code}, {v})"
+  | "Http", "responseWithJson", [ v, code ] -> $"Darklang.Classic.jsonWith({code}, {v})"
+  | "Http", "responseWithText", [ v, code ] -> $"Stdlib.Http.responseWithText({code}, {v})"
+  | "Http", "responseWithHtml", [ v, code ] -> $"Stdlib.Http.responseWithHtml({code}, {v})"
+  | "Http", "redirectTo", [ url ] -> $"Stdlib.Http.redirectTo({url})"
+  | "Http", "badRequest", [ msg ] -> $"Stdlib.Http.badRequest({msg})"
+  | "Http", "notFound", [] -> "Stdlib.Http.notFound()"
+  | "Http", "success", [ v ] -> $"Darklang.Classic.json({v})"
+  | "", "emit", [ v, n ] -> $"Darklang.Classic.emit(canvas, {n}, {v})"
+  | "", "toString", [ v ] -> $"Stdlib.display({v})"
+  | "", fn, _ -> fn + "(" + joined(rendered) + ")"
+  | "Package", fn, _ -> "Stdlib." + fn + "(" + joined(rendered) + ") // a Classic package fn"
+  | m, fn, _ -> "Stdlib." + moduleFor(m) + "." + fn + "(" + joined(rendered) + ")"
+
+
+// --- the oplist ---
+
+type Col = { id: String, name: String, typ: String, typeId: String }
+
+type DbState = { tlid: String, name: String, x: Int64, y: Int64, cols: List<Col> }
+
+type Replayed =
+  { handlers: List<(String * Json)>
+    positions: List<(String * (Int64 * Int64))>
+    fns: List<(String * Json)>
+    dbs: List<DbState>
+    deleted: List<String> }
+
+
+let setIn(xs: List<(String * 'a)>, k: String, v: 'a): List<(String * 'a)> =
+  Stdlib.List.append(Stdlib.List.filter(xs, fun p -> Stdlib.Tuple2.first(p) != k), (k, v))
+
+
+let updateDb(dbs: List<DbState>, tlid: String, f: DbState -> DbState): List<DbState> =
+  Stdlib.List.map(dbs, fun d -> if d.tlid == tlid then f(d) else d)
+
+
+let replay(ops: List<Json>): Replayed =
+  let empty = Replayed { handlers = [], positions = [], fns = [], dbs = [], deleted = [] }
+  Stdlib.List.fold(ops, empty, fun(r, op) ->
+    match op with
+    | Array([String("SetHandler"), tlid, pos, h]) ->
+      { r with
+          handlers = setIn(r.handlers, str(tlid), h)
+          positions = setIn(r.positions, str(tlid), (int(field(pos, "x")), int(field(pos, "y")))) }
+    | Array([String("MoveTL"), tlid, pos]) ->
+      { r with positions = setIn(r.positions, str(tlid), (int(field(pos, "x")), int(field(pos, "y")))) }
+    | Array([String("SetFunction"), f]) -> { r with fns = setIn(r.fns, str(field(f, "tlid")), f) }
+    | Array([String("CreateDB"), tlid, pos, String(name)]) ->
+      { r with
+          dbs =
+            Stdlib.List.append(
+              r.dbs,
+              DbState { tlid = str(tlid), name = name, x = int(field(pos, "x")), y = int(field(pos, "y")), cols = [] }) }
+    | Array([String("CreateDBWithBlankOr"), tlid, pos, _, String(name)]) ->
+      { r with
+          dbs =
+            Stdlib.List.append(
+              r.dbs,
+              DbState { tlid = str(tlid), name = name, x = int(field(pos, "x")), y = int(field(pos, "y")), cols = [] }) }
+    | Array([String("RenameDBname"), tlid, String(name)]) ->
+      { r with dbs = updateDb(r.dbs, str(tlid), fun d -> { d with name = name }) }
+    | Array([String("AddDBCol"), tlid, colId, typeId]) ->
+      { r with
+          dbs =
+            updateDb(r.dbs, str(tlid), fun d ->
+              { d with cols = Stdlib.List.append(d.cols, Col { id = str(colId), name = "", typ = "", typeId = str(typeId) }) }) }
+    | Array([String("SetDBColName"), tlid, colId, String(name)]) ->
+      { r with
+          dbs =
+            updateDb(r.dbs, str(tlid), fun d ->
+              { d with cols = Stdlib.List.map(d.cols, fun c -> if c.id == str(colId) then { c with name = name } else c) }) }
+    | Array([String("SetDBColType"), tlid, typeId, String(typ)]) ->
+      { r with
+          dbs =
+            updateDb(r.dbs, str(tlid), fun d ->
+              { d with cols = Stdlib.List.map(d.cols, fun c -> if c.typeId == str(typeId) then { c with typ = typ } else c) }) }
+    | Array([String("DeleteTL"), tlid]) -> { r with deleted = Stdlib.List.append(r.deleted, str(tlid)) }
+    | Array([String("DeleteFunction"), tlid]) -> { r with deleted = Stdlib.List.append(r.deleted, str(tlid)) }
+    | _ -> r)
+
+
+let darkType(t: String): String =
+  match Stdlib.String.toLowercase(t) with
+  | "str" | "string" | "password" -> "String"
+  | "int" -> "Int64"
+  | "float" -> "Float64"
+  | "bool" | "boolean" -> "Bool"
+  | "date" -> "DateTime"
+  | "uuid" -> "Uuid"
+  | "list" -> "List<String>"
+  | "dict" | "obj" -> "Dict<String, String>"
+  | _ -> "String"
+
+
+type Imported = { added: Int64, lines: List<String> }
+
+
+let run(state: AppState, canvas: String, path: String): Imported =
+  let text = Stdlib.Cli.File.readText(path) |> Stdlib.Result.withDefault("[]")
+  let ops = Stdlib.AltJson.parse(text) |> Stdlib.Result.withDefault(Json.Array([])) |> items
+  let r = replay(ops)
+  let live = fun tlid -> Stdlib.Bool.not(Stdlib.List.contains(r.deleted, tlid))
+  let dbNames = r.dbs |> Stdlib.List.filter(fun d -> live(d.tlid)) |> Stdlib.List.map(fun d -> d.name)
+  let posOf = fun tlid ->
+    r.positions
+    |> Stdlib.List.findFirst(fun p -> Stdlib.Tuple2.first(p) == tlid)
+    |> Stdlib.Option.map(fun p -> Stdlib.Tuple2.second(p))
+    |> Stdlib.Option.withDefault((-1, -1))
+
+  let _ = Darklang.Cli.Classic.Model.create(state, canvas)
+  let addOne = fun((spec, pos, code)) ->
+    let (x, y) = pos
+    match Darklang.Cli.Classic.Model.add(state, canvas, spec, x, y, Some(code)) with
+    | Ok(a) ->
+      let mark = if a.saved.ok then "ok " else "fix"
+      $"{mark} {Darklang.Cli.Classic.Command.describe(a.toplevel)}"
+    | Error(e) -> "ERR " + e
+
+  let dbLines =
+    r.dbs
+    |> Stdlib.List.filter(fun d -> live(d.tlid))
+    |> Stdlib.List.map(fun d ->
+      let fields =
+        d.cols
+        |> Stdlib.List.filter(fun c -> c.name != "")
+        |> Stdlib.List.map(fun c -> c.name + ": " + darkType(c.typ))
+
+      let fields = if Stdlib.List.isEmpty(fields) then [ "key: String" ] else fields
+      let code =
+        "type " + dbRow(d.name) + " =\n  { " + Stdlib.String.join(fields, "\n    ") + " }\n\nval "
+        + dbVal(d.name) + ": Darklang.Classic.Db = Darklang.Classic.db(" + quote(canvas) + ", " + quote(d.name) + ")"
+
+      addOne((Darklang.Classic.Spec.Datastore(d.name), (d.x, d.y), code)))
+
+  let handlerLines =
+    r.handlers
+    |> Stdlib.List.filter(fun p -> live(Stdlib.Tuple2.first(p)))
+    |> Stdlib.List.filterMap(fun p ->
+      let (tlid, h) = p
+      let spec = field(h, "spec")
+      let body = expr(dbNames, field(h, "ast"))
+      let kind = str(at(spec, 0))
+      let name = str(at(spec, 1))
+      let modifier = str(at(spec, 2))
+      let specOpt =
+        match kind with
+        | "HTTP" when name != "" && modifier != "" ->
+          Some(Darklang.Classic.Spec.Http(Stdlib.String.toUppercase(modifier), name))
+        | "CRON" | "Cron" ->
+          let interval =
+            Darklang.Cli.Classic.Exec.parseInterval(modifier)
+            |> Stdlib.Option.withDefault(Darklang.Classic.CronInterval.Daily)
+
+          Some(Darklang.Classic.Spec.Cron(name, interval))
+        | "WORKER" | "Worker" -> Some(Darklang.Classic.Spec.Worker(name))
+        | "REPL" -> Some(Darklang.Classic.Spec.Repl(name))
+        | _ -> if name != "" then Some(Darklang.Classic.Spec.Repl(name)) else None
+
+      match specOpt with
+      | None -> None
+      | Some(spec) ->
+        let fnName = Darklang.Cli.Classic.Model.baseName(spec)
+        let code =
+          match spec with
+          | Http(_, route) ->
+            let vars =
+              Darklang.Cli.Classic.Model.routeVars(route)
+              |> Stdlib.List.map(fun v -> ", " + v + ": String")
+              |> Stdlib.String.join("")
+
+            "let " + fnName + "(request: Stdlib.Http.Request" + vars + "): Stdlib.Http.Response =\n  Darklang.Classic.respond(\n"
+            + indentBy(body, "    ") + ")"
+          | Worker(_) ->
+            "let " + fnName + "(event: String): String =\n  Stdlib.display(\n" + indentBy(body, "    ") + ")"
+          | _ -> "let " + fnName + "(): String =\n  Stdlib.display(\n" + indentBy(body, "    ") + ")"
+
+        Some(addOne((spec, posOf(tlid), code))))
+
+  let fnLines =
+    r.fns
+    |> Stdlib.List.filter(fun p -> live(Stdlib.Tuple2.first(p)))
+    |> Stdlib.List.filterMap(fun p ->
+      let (_, f) = p
+      let name = str(field(f, "name"))
+      if name == "" then
+        None
+      else
+        let params =
+          items(field(f, "parameters"))
+          |> Stdlib.List.map(fun prm ->
+            let pname = str(field(prm, "name"))
+            let ptyp =
+              match items(field(prm, "typ")) with
+              | [String(t), ..._rest] -> darkType(Stdlib.String.dropFirst(t, 1))
+              | _ -> "String"
+
+            pname + ": " + ptyp)
+
+        let code =
+          "let " + name + "(" + Stdlib.String.join(params, ", ") + "): String =\n  Stdlib.display(\n"
+          + indentBy(expr(dbNames, field(f, "body")), "    ") + ")"
+
+        Some(addOne((Darklang.Classic.Spec.Function(name), (-1, -1), code))))
+
+  let lines = Stdlib.List.flatten([ dbLines, handlerLines, fnLines ])
+  Imported { added = Stdlib.List.length(lines), lines = lines }

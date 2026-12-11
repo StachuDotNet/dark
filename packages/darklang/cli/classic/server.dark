@@ -378,6 +378,13 @@ let api(state: AppState, req: Stdlib.Http.Request, segs: List<String>): Stdlib.H
     match result with
     | Ok(_) -> message(true, body.name)
     | Error(e) -> message(false, e)
+  | "POST", ["import"] ->
+    // a Classic oplist, sent as text: the same as `dark classic import`
+    let file = Darklang.Classic.root() + "/.import-" + body.name + ".json"
+    let _ = Stdlib.Cli.File.writeText(file, body.value)
+    let imported = Darklang.Cli.Classic.Import.run(state, body.name, file)
+    let _ = Stdlib.Cli.File.delete(file)
+    message(true, Stdlib.String.join(imported.lines, "\n"))
   | "GET", ["c", canvas] ->
     // Classic made a canvas by opening its URL
     match Darklang.Cli.Classic.Model.create(state, canvas) with

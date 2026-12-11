@@ -345,3 +345,27 @@ let request(r: Stdlib.Http.Request): Request =
       fullBody = fullBody
       formBody = Stdlib.Http.parseQueryString("?" + fullBody)
       cookies = cookies }
+
+
+/// any value as JSON, for Classic code translated into Dark (a Classic record has no Dark type)
+let toJson(value: 'a): Stdlib.AltJson.Json =
+  Stdlib.AltJson.parse(Stdlib.Json.serialize<'a>(value))
+  |> Stdlib.Result.withDefault(Stdlib.AltJson.Json.Null)
+
+
+/// What a Classic handler's value became: a string as text, a response as itself, anything
+/// else as JSON
+let respond(value: 'a): Stdlib.Http.Response =
+  let text = Stdlib.Json.serialize<'a>(value)
+  match LanguageTools.RuntimeTypes.reflect(value) with
+  | DString(s) -> Stdlib.Http.responseWithText(200, s)
+  | DRecord(_, _, _, _) ->
+    match Stdlib.Json.parse<Stdlib.Http.Response>(text) with
+    | Ok(r) -> r
+    | Error(_) -> Stdlib.Http.responseWithJson(200, text)
+  | DEnum(_, _, _, case, _) when
+    Stdlib.List.contains([ "Null", "Bool", "Integer", "Float", "String", "Array", "Object" ], case) ->
+    match Stdlib.Json.parse<Stdlib.AltJson.Json>(text) with
+    | Ok(j) -> Stdlib.Http.responseWithJson(200, Stdlib.AltJson.format(j))
+    | Error(_) -> Stdlib.Http.responseWithJson(200, text)
+  | _ -> Stdlib.Http.responseWithJson(200, text)

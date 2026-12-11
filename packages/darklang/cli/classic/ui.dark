@@ -50,6 +50,7 @@ td,th{border:1px solid #444;padding:2px 5px;text-align:left}
 <select id="canvasSel"></select>
 <button onclick="newCanvas()">New canvas</button>
 <button onclick="cloneCanvas()">Clone</button>
+<button onclick="$('#importFile').click()">Import Classic canvas</button><input type="file" id="importFile" accept=".json" style="display:none" onchange="importCanvas(this.files[0])">
 <span class="muted" id="hostinfo"></span>
 <span style="flex:1"></span>
 <span class="muted">Ctrl-K: new / goto</span></div>
@@ -233,6 +234,9 @@ function curl(id){
   const c = "curl -X "+t.method+" 'http://"+canvasHost()+t.route+"'";
   navigator.clipboard && navigator.clipboard.writeText(c); showOut(id, true, c);
 }
+async function importCanvas(file){
+  if(!file) return; const n = prompt("Import into canvas named", file.name.replace(/\.json$/,"").toLowerCase().replace(/[^a-z0-9_-]/g,"-")); if(!n) return;
+  const r = await post("/api/import",{name:n, value: await file.text()}); alert(r.output); location.href = "/a/"+n }
 async function newCanvas(){ const n = prompt("New canvas name (lowercase, digits, - and _)"); if(n) location.href = "/a/"+n }
 async function cloneCanvas(){ const n = prompt("Clone "+canvasName+" as"); if(!n) return; const r = await post("/api/canvases",{name:n, from:canvasName}); if(!r.ok) alert(r.output); else location.href = "/a/"+n }
 // dragging toplevels and panning
