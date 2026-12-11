@@ -1,0 +1,84 @@
+/// The omnibox's choices for what has been typed, as Classic's offered them: make a toplevel,
+/// jump to one, open docs. The page lists them and runs the one picked.
+module Darklang.Cli.Classic.Omni
+
+type Choice =
+  { label: String
+    /// add | goto | docs
+    action: String
+    kind: String
+    method: String
+    route: String
+    name: String
+    interval: String
+    id: String }
+
+
+let choice(label: String, action: String): Choice =
+  Choice
+    { label = label
+      action = action
+      kind = ""
+      method = ""
+      route = ""
+      name = ""
+      interval = ""
+      id = "" }
+
+
+val methods = [ "GET", "POST", "PUT", "PATCH", "DELETE" ]
+
+
+let candidates(canvas: String, q: String): List<Choice> =
+  let text = Stdlib.String.trim(q)
+  let lower = Stdlib.String.toLowercase(text)
+  let words = Stdlib.String.split(text, " ") |> Stdlib.List.filter(fun w -> w != "")
+  let route = if Stdlib.String.startsWith(text, "/") then text else "/" + text
+  let ident = Darklang.Cli.Classic.Model.lowerFirst(Darklang.Classic.pascal(text))
+  let typeName = Darklang.Classic.pascal(text)
+  let gotos =
+    match Darklang.Cli.Classic.Model.load(canvas) with
+    | None -> []
+    | Some(c) ->
+      c.toplevels
+      |> Stdlib.List.filter(fun t ->
+        let label = Stdlib.String.toLowercase(Darklang.Cli.Classic.Command.describe(t))
+        lower == "" || Stdlib.String.contains(label, lower))
+      |> Stdlib.List.map(fun t ->
+        { choice("Jump to " + Stdlib.String.trim(Darklang.Cli.Classic.Command.describe(t)), "goto") with id = t.id })
+
+  let creates =
+    if text == "" then
+      [ { choice("New REPL", "add") with kind = "repl", name = "repl" + Stdlib.String.first(Darklang.Cli.Classic.Model.newId(), 4) } ]
+    else
+      let explicit =
+        match words with
+        | [ m, r ] ->
+          if Stdlib.List.contains(methods, Stdlib.String.toUppercase(m)) then
+            [ { choice("New " + Stdlib.String.toUppercase(m) + " handler at " + r, "add") with kind = "http", method = Stdlib.String.toUppercase(m), route = r } ]
+          else
+            []
+        | _ -> []
+
+      if explicit != [] then
+        explicit
+      else
+        let https =
+          methods
+          |> Stdlib.List.map(fun m ->
+            { choice("New " + m + " handler at " + route, "add") with kind = "http", method = m, route = route })
+
+        Stdlib.List.flatten(
+          [ Stdlib.List.take(https, 1)
+            [ { choice("New function " + ident, "add") with kind = "function", name = ident }
+              { choice("New REPL " + ident, "add") with kind = "repl", name = ident }
+              { choice("New worker " + ident, "add") with kind = "worker", name = ident }
+              { choice("New daily cron " + ident, "add") with kind = "cron", name = ident, interval = "Daily" }
+              { choice("New datastore " + typeName, "add") with kind = "db", name = typeName }
+              { choice("New type " + typeName, "add") with kind = "type", name = typeName } ]
+            Stdlib.List.drop(https, 1) ])
+
+  let docs =
+    if Stdlib.String.contains(text, ".") then [ { choice("Docs for " + text, "docs") with name = text } ] else []
+
+  Stdlib.List.take(Stdlib.List.flatten([ gotos, creates, docs ]), 14)

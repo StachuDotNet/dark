@@ -64,6 +64,8 @@ input,select{background:var(--black2);color:var(--grey8);border:1px solid var(--
 #omni{position:fixed;top:80px;left:50%;transform:translateX(-50%);width:540px;background:var(--black2);border:1px solid var(--blue);border-radius:3px;padding:8px;display:none;z-index:10}
 #omni input{width:100%;font-size:15px;padding:6px}
 #docs{position:fixed;right:20px;top:50px;width:640px;max-height:80vh;overflow:auto;background:var(--black2);border:1px solid var(--grey3);border-radius:3px;padding:8px;display:none;z-index:9;font:12px monaco,monospace}
+.omni-item{padding:3px 8px;font:13px monaco,monospace;color:var(--grey8);cursor:pointer}
+.omni-item.on{background:#1c2e4a;color:var(--white2)}
 #omni .hint{color:var(--grey5);font-size:11px;margin-top:5px;white-space:pre}
 .muted{color:var(--grey5)}
 table{border-collapse:collapse;font:11px monaco,monospace}
@@ -279,7 +281,7 @@ let drag = null;
 document.addEventListener("mousedown", e => {
   const hd = e.target.closest(".hd");
   if(hd && !["INPUT","SELECT","BUTTON"].includes(e.target.tagName)){ const el = hd.parentElement; drag = {kind:"tl", id:hd.dataset.id, el, sx:e.clientX, sy:e.clientY, ox:parseInt(el.style.left), oy:parseInt(el.style.top)}; e.preventDefault(); return }
-  if(e.target.id=="canvas"||e.target.id=="world"){ drag = {kind:"pan", sx:e.clientX, sy:e.clientY, ox:pan.x, oy:pan.y} }
+  if(e.target.id=="canvas"||e.target.id=="world"){ drag = {kind:"pan", sx:e.clientX, sy:e.clientY, ox:pan.x, oy:pan.y, moved:false} }
 });
 document.addEventListener("mousemove", e => {
   if(!drag) return;
@@ -288,25 +290,45 @@ document.addEventListener("mousemove", e => {
 });
 document.addEventListener("mouseup", async e => {
   if(drag && drag.kind=="tl"){ const d = drag; drag = null; await api("move",{id:d.id, x:parseInt(d.el.style.left), y:parseInt(d.el.style.top)}); const t = state.toplevels.find(x=>x.id==d.id); if(t){ t.x=parseInt(d.el.style.left); t.y=parseInt(d.el.style.top) } }
+  // a click on the empty canvas opens the omnibox there, and what it makes lands there (Classic)
+  if(drag && drag.kind=="pan" && Math.abs(e.clientX-drag.sx)<4 && Math.abs(e.clientY-drag.sy)<4 && canvasName){
+    const r = $("#canvas").getBoundingClientRect();
+    omniAt = {x: Math.round(e.clientX - r.left - pan.x), y: Math.round(e.clientY - r.top - pan.y)};
+    openOmni(e.clientX, e.clientY);
+  }
   drag = null;
 });
 $("#canvas").addEventListener("wheel", e => { pan = {x: pan.x - e.deltaX, y: pan.y - e.deltaY}; $("#world").style.transform = "translate("+pan.x+"px,"+pan.y+"px)"; e.preventDefault() }, {passive:false});
 // the omnibox
 document.addEventListener("keydown", e => {
-  if((e.ctrlKey||e.metaKey) && e.key=="k"){ e.preventDefault(); $("#omni").style.display="block"; $("#omniIn").value=""; $("#omniIn").focus() }
+  if((e.ctrlKey||e.metaKey) && e.key=="k"){ e.preventDefault(); omniAt = null; openOmni() }
   if(e.key=="Escape") $("#omni").style.display="none";
 });
-$("#omniIn").addEventListener("keydown", async e => {
-  if(e.key!="Enter") return;
-  const v = e.target.value.trim(); $("#omni").style.display="none"; if(!v){ return addSpec({kind:"repl", name:"repl"+Math.floor(Math.random()*1000)}) }
-  if(v.startsWith("?")) return docs(v.slice(1).trim());
-  const [w, ...rest] = v.split(/\s+/); const lw = w.toLowerCase();
-  if(lw=="http") return addSpec({kind:"http", method:rest[0]||"GET", route:rest[1]||"/"});
-  if(lw=="cron") return addSpec({kind:"cron", name:rest[0]||"cron", interval:rest.slice(1).join(" ")||"Daily"});
-  if(["worker","repl","db","type"].includes(lw)) return addSpec({kind:lw, name:rest[0]||lw});
-  if(lw=="fn"||lw=="function") return addSpec({kind:"function", name:rest[0]||"fn"});
-  const t = state.toplevels.find(t=>label(t).toLowerCase().includes(v.toLowerCase())||t.fnName.toLowerCase().includes(v.toLowerCase()));
-  if(t) focusTl(t.id);
+let omniChoices = [], omniSel = 0, omniAt = null;
+function openOmni(x, y){
+  const o = $("#omni"); o.style.display = "block";
+  if(x!==undefined){ o.style.left = x+"px"; o.style.top = y+"px"; o.style.transform = "none" } else { o.style.left = "50%"; o.style.top = "80px"; o.style.transform = "translateX(-50%)" }
+  $("#omniIn").value = ""; $("#omniIn").focus(); omniUpdate();
+}
+async function omniUpdate(){
+  const q = $("#omniIn").value, r = await api("omni",{value: q});
+  if(q != $("#omniIn").value) return; // a newer keystroke's answer wins
+  omniChoices = r; omniSel = 0; omniPaint();
+}
+function omniPaint(){
+  $("#omniList").innerHTML = omniChoices.map((c,i)=>'<div class="omni-item'+(i==omniSel?' on':'')+'" onmousedown="omniRun('+i+')">'+esc(c.label)+'</div>').join("");
+}
+async function omniRun(i){
+  const c = omniChoices[i]; $("#omni").style.display="none"; if(!c) return;
+  if(c.action=="goto") return focusTl(c.id);
+  if(c.action=="docs") return docs(c.name);
+  return addSpec(Object.assign({kind:c.kind, method:c.method, route:c.route, name:c.name, interval:c.interval}, omniAt||{}));
+}
+$("#omniIn").addEventListener("input", omniUpdate);
+$("#omniIn").addEventListener("keydown", e => {
+  if(e.key=="ArrowDown"){ e.preventDefault(); omniSel = Math.min(omniChoices.length-1, omniSel+1); omniPaint() }
+  else if(e.key=="ArrowUp"){ e.preventDefault(); omniSel = Math.max(0, omniSel-1); omniPaint() }
+  else if(e.key=="Enter"){ e.preventDefault(); omniRun(omniSel) }
 });
 load(); setInterval(refresh, 2000);
 
@@ -398,7 +420,5 @@ val page: String =
 <div id="side"></div>
 <div id="canvas"><div id="world"></div></div>
 <div id="docs" onclick="this.style.display='none'"><pre id="docsOut"></pre></div>
-<div id="omni"><input id="omniIn" placeholder="http GET /path | cron name daily | worker name | repl name | db Name | fn name | type Name | goto"><div class="hint">http GET /hello/:name     cron cleanup Every 1min     worker signups
-repl scratch     db Users     fn double     type Signup
-?Stdlib.List.map  docs for a function      anything else: jump to a toplevel by name</div></div>
+<div id="omni"><input id="omniIn" placeholder="a route, a name, a toplevel to jump to, Stdlib.List.map for docs"><div id="omniList"></div></div>
 <script src="/assets/classic.js"></script></body></html>"""

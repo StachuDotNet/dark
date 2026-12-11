@@ -424,6 +424,8 @@ let api(state: AppState, req: Stdlib.Http.Request, segs: List<String>): Stdlib.H
     match Darklang.Cli.Classic.FluidWeb.click(session, body.y, body.x) with
     | Ok(v) -> json<Darklang.Cli.Classic.FluidWeb.View>(v)
     | Error(e) -> message(false, e)
+  | "POST", ["c", canvas, "omni"] ->
+    json<List<Darklang.Cli.Classic.Omni.Choice>>(Darklang.Cli.Classic.Omni.candidates(canvas, body.value))
   | "POST", ["c", canvas, "fluid-open"] ->
     match Darklang.Cli.Classic.FluidWeb.open(canvas, body.id, if body.x > 20 then body.x else 80) with
     | Ok(v) -> json<Darklang.Cli.Classic.FluidWeb.View>(v)
