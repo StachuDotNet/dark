@@ -215,6 +215,8 @@ type CanvasView =
     /// files served at /static/<name>
     statics: List<String>
     traces: List<Darklang.Cli.Classic.Exec.TraceRow>
+    /// the sidebar, rendered here from the rest (`Side.render`)
+    side: String
     canvases: List<String> }
 
 
@@ -305,6 +307,11 @@ let redact(canvas: String, text: String): String =
 
 
 let canvasView(state: AppState, canvas: Darklang.Classic.Canvas): CanvasView =
+  let v = canvasData(state, canvas)
+  { v with side = Stdlib.Html.nodeToString(Darklang.Cli.Classic.Side.render(v)) }
+
+
+let canvasData(state: AppState, canvas: Darklang.Classic.Canvas): CanvasView =
   CanvasView
     { name = canvas.name
       toplevels = Stdlib.List.map(canvas.toplevels, fun t -> tlView(state, canvas, t, true))
@@ -319,7 +326,8 @@ let canvasView(state: AppState, canvas: Darklang.Classic.Canvas): CanvasView =
         Darklang.Cli.Classic.Exec.traces(canvas.name)
         |> Stdlib.List.map(fun r ->
           { r with input = redact(canvas.name, r.input), result = redact(canvas.name, r.result) })
-      canvases = Darklang.Cli.Classic.Model.list() }
+      canvases = Darklang.Cli.Classic.Model.list()
+      side = "" }
 
 
 type Message = { ok: Bool, output: String }
