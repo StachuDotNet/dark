@@ -390,8 +390,28 @@ let applyKey(state: AppState, id: String, s: Session, st: Darklang.Fluid.Editor.
 /// The selected slot inside the lets that enclose it, so names bound earlier in the body are in
 /// scope when it is evaluated: `let n = count(ticks)` above `n + 1` comes along.
 let withEnclosingLets(node: Darklang.Fluid.Node, path: Darklang.Fluid.Path, selected: Darklang.Fluid.Slot): Darklang.Fluid.Slot =
+  let nodeAt(n: Darklang.Fluid.Node, step: Darklang.Fluid.Step): Option<Darklang.Fluid.Node> =
+    Darklang.Fluid.Node.slotAt(n, step) |> Stdlib.Option.andThen(fun sl -> Darklang.Fluid.Slot.node(sl))
+
   match path with
   | [] -> selected
+  // inside a match arm: keep the match with only that arm, so what its pattern binds is there
+  | [ Item("cases", i), Into("rhs"), ...rest ] when node.kind.case == Some("EMatch") ->
+    match nodeAt(node, Darklang.Fluid.Step.Item("cases", i)) with
+    | None -> selected
+    | Some(case) ->
+      let rhs =
+        match nodeAt(case, Darklang.Fluid.Step.Into("rhs")) with
+        | Some(child) -> withEnclosingLets(child, rest, selected)
+        | None -> selected
+
+      let arm = Darklang.Fluid.Node.setSlotAt(case, Darklang.Fluid.Step.Into("rhs"), rhs)
+      let each =
+        Darklang.Fluid.Node.itemExpect(node, "cases")
+        |> Stdlib.Option.withDefault(Darklang.Fluid.Expect.any("case"))
+
+      Darklang.Fluid.Slot.Filled(
+        Darklang.Fluid.Node.setField(node, "cases", Darklang.Fluid.Field.Many([ Darklang.Fluid.Slot.Filled(arm) ], each)))
   | [ step, ...rest ] ->
     let inner =
       match Darklang.Fluid.Node.slotAt(node, step) |> Stdlib.Option.andThen(fun sl -> Darklang.Fluid.Slot.node(sl)) with
@@ -431,7 +451,8 @@ let evaluateHere(s: Session, st: Darklang.Fluid.Editor.State): String =
       | Some(t) ->
         let newest =
           Darklang.Cli.Classic.Exec.traces(s.canvas)
-          |> Stdlib.List.filter(fun r -> r.tlid == t.id && r.stash != "")
+          |> Stdlib.List.filter(fun r ->
+            r.tlid == t.id && r.stash != "" && (s.pinned == "" || r.traceId == s.pinned))
           |> Stdlib.List.last
 
         match t.spec, newest with
