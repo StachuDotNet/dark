@@ -134,6 +134,7 @@ function renderSide(){
     sec("HTTP","http",items("http"))+sec("Cron","cron",items("cron"))+sec("Workers","worker",items("worker"))+
     sec("REPLs","repl",items("repl"))+sec("Datastores","db",items("db"))+sec("Functions","function",items("function"))+
     sec("Types","type",items("type"))+sec("404s",null,f404||'<div class="muted">none</div>')+
+    sec("Static assets",null,(s.statics||[]).map(n=>'<div class="item"><a href="http://'+canvasHost()+'/static/'+encodeURIComponent(n)+'" target="_blank">'+esc(n)+'</a></div>').join("")||'<div class="muted">`dark classic static '+esc(canvasName)+' FILE`</div>')+
     sec("Secret keys",null,secrets,'<button onclick="addSecret()">Add secret key</button>')+
     sec("Deleted",null,deleted||'<div class="muted">none</div>');
   $("#hostinfo").textContent = "serving at http://"+canvasHost()+"/";

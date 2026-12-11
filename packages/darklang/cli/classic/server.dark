@@ -212,6 +212,8 @@ type CanvasView =
     deleted: List<TlView>
     notFounds: List<Darklang.Cli.Classic.Exec.NotFound>
     secrets: List<String>
+    /// files served at /static/<name>
+    statics: List<String>
     traces: List<Darklang.Cli.Classic.Exec.TraceRow>
     canvases: List<String> }
 
@@ -309,6 +311,10 @@ let canvasView(state: AppState, canvas: Darklang.Classic.Canvas): CanvasView =
       deleted = Stdlib.List.map(canvas.deleted, fun t -> tlView(state, canvas, t, false))
       notFounds = Darklang.Cli.Classic.Exec.notFounds(canvas.name)
       secrets = Darklang.Classic.Secrets.all(canvas.name) |> Stdlib.List.map(fun s -> s.name)
+      statics =
+        Stdlib.Cli.Dir.list(Darklang.Classic.canvasDir(canvas.name) + "/static")
+        |> Stdlib.Result.withDefault([])
+        |> Stdlib.List.sort
       traces =
         Darklang.Cli.Classic.Exec.traces(canvas.name)
         |> Stdlib.List.map(fun r ->
