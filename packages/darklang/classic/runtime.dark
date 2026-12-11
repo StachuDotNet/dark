@@ -408,12 +408,38 @@ let toJson(value: 'a): Stdlib.AltJson.Json =
   |> Stdlib.Result.withDefault(Stdlib.AltJson.Json.Null)
 
 
+/// A value already turned into JSON text, answered the way `respond` answers.
+let respondJson(text: String): Stdlib.Http.Response =
+  match Stdlib.Json.parse<Stdlib.Http.Response>(text) with
+  | Ok(r) -> r
+  | Error(_) ->
+    match Stdlib.Json.parse<String>(text) with
+    | Ok(s) -> Stdlib.Http.responseWithText(200, s)
+    | Error(_) -> Stdlib.Http.responseWithJson(200, text)
+
+
 /// What a Classic handler's value became: a string as text, a response as itself, anything
-/// else as JSON
+/// else as JSON. Classic's error rail: a handler declared to return an `Option` or a `Result`
+/// can use `?` on the way, and `None` answers 404, `Error(e)` answers 500 with `e`.
 let respond(value: 'a): Stdlib.Http.Response =
   let text = Stdlib.Json.serialize<'a>(value)
   match LanguageTools.RuntimeTypes.reflect(value) with
   | DString(s) -> Stdlib.Http.responseWithText(200, s)
+  | DEnum(_, _, _, "None", []) -> Stdlib.Http.responseWithText(404, "Not found")
+  // `Some(x)` is written as `x`
+  | DEnum(_, _, _, "Some", [ _ ]) -> respondJson(text)
+  | DEnum(_, _, _, case, [ _ ]) when case == "Ok" || case == "Error" ->
+    let inner =
+      match Stdlib.Json.parse<Stdlib.AltJson.Json>(text) with
+      | Ok(Object([ (_, Array([ j ])) ])) -> Stdlib.AltJson.format(j)
+      | _ -> text
+
+    if case == "Ok" then
+      respondJson(inner)
+    else
+      match Stdlib.Json.parse<String>(inner) with
+      | Ok(s) -> Stdlib.Http.responseWithText(500, s)
+      | Error(_) -> Stdlib.Http.responseWithJson(500, inner)
   | DRecord(_, _, _, _) ->
     match Stdlib.Json.parse<Stdlib.Http.Response>(text) with
     | Ok(r) -> r
