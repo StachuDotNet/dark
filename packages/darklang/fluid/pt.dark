@@ -2621,7 +2621,16 @@ let resolveExprPartial(typed: String): Option<Node> =
   if isQualifiedName(typed) then
     Some(Node.make(exprKind("EVariable"), [ text("name", typed) ]))
   else
-    None
+    // an operator on its own, `(+)`: the two-argument function it names
+    infixOfText(typed)
+    |> Stdlib.Option.map(fun op ->
+      let v(name: String): Expr = Expr.EVariable(gid(), name)
+      toDoc(
+        Expr.ELambda(
+          gid(),
+          [ LanguageTools.ProgramTypes.LetPattern.LPVariable(gid(), "a")
+            LanguageTools.ProgramTypes.LetPattern.LPVariable(gid(), "b") ],
+          Expr.EInfix(gid(), op, v("a"), v("b"), LanguageTools.ProgramTypes.FQFnName.ImplChoice.Unknown))))
 
 
 /// A bare name typed where a dict PAIR is expected: `Dict a` gives `Dict { a: <value> }`.

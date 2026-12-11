@@ -2795,6 +2795,9 @@ let typeOne(st: State, c: String): State =
                       | Some(added) -> added
                       | None -> typeOneRaw(st, c)
                 | None -> typeOneRaw(st, c)
+              else if c == "\"" && quoteIsEscaped(st) then
+                // `\"` inside a string: the quote is part of the text, not its end
+                typeOneRaw(st, c)
               else if
                 Stdlib.List.contains(st.reg.syntax.closingDelimiters, c)
                 && (glyphAfterCaretIn(rows, st) == Option.Some(c)
@@ -5511,6 +5514,25 @@ let sequenceHere(st: State): Option<State> =
           Some({ st1 with caret = landAfterCommit(targetPath, wrapped) })
         | None -> None
       | None -> None
+
+
+/// The caret is in a string's text right after an odd run of backslashes, so a `"` typed here is
+/// escaped and belongs to the text.
+let quoteIsEscaped(st: State): Bool =
+  match st.caret.part with
+  | InText(slot) ->
+    match nodeAtPath(st.root, st.caret.node) with
+    | Some(n) ->
+      let before = Stdlib.String.first(Node.text(n, slot) |> Stdlib.Option.withDefault(""), st.caret.offset)
+      let backslashes =
+        Stdlib.String.toList(before)
+        |> Stdlib.List.reverse
+        |> Stdlib.List.takeWhile(fun ch -> Stdlib.display(ch) == "\\")
+        |> Stdlib.List.length
+
+      Stdlib.Int64.mod(backslashes, 2) == 1
+    | None -> false
+  | _ -> false
 
 
 /// Typing that character at the end of a finished item starts the next one.

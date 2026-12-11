@@ -5306,6 +5306,13 @@ module APipeStageHasACharacterRule =
         [ "<Esc>", "<Esc>" ]))
 
 
+  let typedAsWritten(src: String): String =
+    Fluid.PT.Test.program(
+      APipeStageHasACharacterRule.reg(),
+      Fluid.Slot.Empty(Fluid.PT.exprExpect("expression")),
+      Stdlib.List.concat(APipeStageHasACharacterRule.keys(src), [ "<Esc>", "<Esc>" ]))
+
+
   test aPipeStageHasACharacterRule =
     Stdlib.Test.all(
       // The three that type back. Bare names rather than one-letter ones: `f` is a prefix of `fun`, which is
@@ -5331,6 +5338,20 @@ module APipeStageHasACharacterRule =
         Stdlib.Test.equal(
           APipeStageHasACharacterRule.typedBack("xs |> zork |> quux"),
           "xs\n|> zork\n|> quux")
+
+        // typed as written, key by key: an operator in parentheses is the function it names, and a
+        // `\"` stays inside the string
+        Stdlib.Test.equal(
+          APipeStageHasACharacterRule.typedAsWritten("Stdlib.List.fold(xs, 0, (+))"),
+          "Stdlib.List.fold(xs, 0, fun(a, b) -> a + b)")
+
+        Stdlib.Test.equal(
+          APipeStageHasACharacterRule.typedAsWritten("\"say \\\"hi\\\"\""),
+          "\"say \\\"hi\\\"\"")
+
+        Stdlib.Test.equal(
+          APipeStageHasACharacterRule.typedAsWritten("\"a\\\\b\""),
+          "\"a\\\\b\"")
 
         // The lambda types back now. `(` is a rule on the stage: it groups, and grouping a position that
         // holds exactly one thing is a no-op, so it is swallowed. The lambda then draws its own brackets.
