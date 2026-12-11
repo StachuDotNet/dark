@@ -170,7 +170,9 @@ let refreshValues(s: Session): Session =
     if run.id == s.valuesFrom then
       s
     else
-      let v = LanguageTools.Live.Values.replayRun(None, SCM.Branch.mainBranchId, run)
+      // a canvas handler's run is short but its DB calls are file reads, so allow more than
+      // the default 75 ms
+      let v = LanguageTools.Live.Values.replayWithin(400, 500, None, SCM.Branch.mainBranchId, run)
       let values =
         v.byExpr
         |> Stdlib.Dict.toList
