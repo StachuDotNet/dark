@@ -254,6 +254,8 @@ let call(dbs: List<String>, name: Json, args: List<Json>): String =
   | "Http", "success", [ v ] -> $"Darklang.Classic.json({v})"
   | "", "emit", [ v, n ] -> $"Darklang.Classic.emit(canvas, {n}, {v})"
   | "", "toString", [ v ] -> $"Stdlib.display({v})"
+  | "String", "toBytes", [ v ] -> $"Stdlib.Utf8.encode({v})"
+  | "String", "fromBytes", [ v ] -> $"Stdlib.Utf8.decodeWithReplacement({v})"
   | "", fn, _ -> fn + "(" + joined(rendered) + ")"
   | "Package", fn, _ -> "Stdlib." + fn + "(" + joined(rendered) + ") // a Classic package fn"
   | m, fn, _ -> "Stdlib." + moduleFor(m) + "." + fn + "(" + joined(rendered) + ")"
