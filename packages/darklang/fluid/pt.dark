@@ -874,7 +874,19 @@ let namedArgs(paramNames: List<String>, selfName: String, e: Expr): Expr =
   | _ -> e
 
 
+/// The expression's node, carrying its id hidden as `_id`, so a trace's value for any expression
+/// can be found from the caret.
 let toDoc(e: Expr): Node =
+  let n = toDocBare(e)
+  match Node.text(n, "_id") with
+  | Some(_) -> n
+  | None ->
+    { n with
+        fields =
+          Stdlib.List.append(n.fields, ("_id", Field.Text(Stdlib.display(LanguageTools.ProgramTypes.Expr.toID(e))))) }
+
+
+let toDocBare(e: Expr): Node =
   match e with
   | EUnit(_) -> Node.make(exprKind("EUnit"), [])
   | EBool(_, b) -> Node.make(exprKind("EBool"), [ text("value", if b then "true" else "false") ])

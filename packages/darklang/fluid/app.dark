@@ -1120,7 +1120,7 @@ let afterKey(st: State, editor: Editor.State): State =
 /// Compared against the document as of the last save rather than counted off the undo stack, so undoing
 /// back to where you started reads as clean, which is the truth.
 let hasUnsavedWork(st: State, editor: Editor.State): Bool =
-  editor.root != st.savedRoot
+  Slot.withoutIds(editor.root) != Slot.withoutIds(st.savedRoot)
 
 
 /// Leaving. `q` and Escape both end up here, and both used to end the editor outright, so a stray Escape

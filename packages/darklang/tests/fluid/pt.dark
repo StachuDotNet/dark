@@ -283,7 +283,7 @@ module Parens =
         // place the two drawings still disagree about anything other than indentation.
         Stdlib.Test.equal(
           Parens.show("if (match x with\n| _ -> b) then 1 else 2"),
-          "if (match x with\n| _ -> b) then\n  1\nelse\n  2")
+          "if (match x with\n    | _ -> b) then\n  1\nelse\n  2")
 
         // A plain condition needs no parens.
         Stdlib.Test.equal(
@@ -3537,6 +3537,18 @@ module EveryDrawingIsTheProgram =
 
         Stdlib.Test.equal(
           EveryDrawingIsTheProgram.fixedCase("let x = 1\n$\"a\\nb{x}\""),
+          "")
+
+        // an `if` or `match` that starts mid-line and has to break keeps its branches under its keyword;
+        // drawn under the line's indent, the `else` read back as a stray
+        Stdlib.Test.equal(
+          EveryDrawingIsTheProgram.fixedCase(
+            "Stdlib.List.concat(if Stdlib.List.isEmpty(somethingLongEnough) then [] else [ \"now also \" + Stdlib.String.join(somethingLongEnough, \", \") ], [])"),
+          "")
+
+        Stdlib.Test.equal(
+          EveryDrawingIsTheProgram.fixedCase(
+            "Stdlib.Html.text((if somethingLongEnough == \"HTTP\" then somethingLongEnough else otherThing) + \" \" + aPath + \" \" + more)"),
           "")
 
         // The guard that keeps this from passing vacuously: a sampling pin that samples nothing is green and

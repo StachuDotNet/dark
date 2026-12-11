@@ -151,6 +151,26 @@ type Slot =
 
 
 module Slot =
+  /// The slot without its expressions' ids: two parses of the same source mint different ids, and
+  /// whether there is unsaved work is a question about the program, not about them.
+  let withoutIds(s: Slot): Slot =
+    match s with
+    | Filled(n) ->
+      Slot.Filled(
+        { n with
+            fields =
+              n.fields
+              |> Stdlib.List.filter(fun f -> Stdlib.Tuple2.first(f) != "_id")
+              |> Stdlib.List.map(fun f ->
+                let (name, field) = f
+                match field with
+                | One(c) -> (name, Field.One(withoutIds(c)))
+                | Many(items, each) -> (name, Field.Many(Stdlib.List.map(items, fun c -> withoutIds(c)), each))
+                | Text(_) -> f) })
+    | Partial(t, was) -> Slot.Partial(t, withoutIds(was))
+    | Empty(_) -> s
+
+
   let isEmpty(s: Slot): Bool =
     match s with
     | Empty(_) -> true

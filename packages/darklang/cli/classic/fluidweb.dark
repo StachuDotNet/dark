@@ -281,12 +281,33 @@ let liveAt(s: Session, st: Darklang.Fluid.Editor.State): String =
       |> Stdlib.List.findFirst(fun kv -> Stdlib.Tuple2.first(kv) == "param:" + name)
       |> Stdlib.Option.map(fun kv -> Stdlib.Tuple2.second(kv)))
 
+  // an expression with no call in it (a field, an operator, a name a pattern bound): pure, so it
+  // is worked out again here from the trace's input
+  let computed(): Option<String> =
+    match nodeAt(path) with
+    | Some(n) ->
+      let isExpr = Darklang.Fluid.Kind.sameType(n.kind, Darklang.Fluid.PT.exprKind("EUnit"))
+      let leaf = children(n) == []
+      let worth = isExpr && (Stdlib.Bool.not(leaf) || n.kind.case == Some("EVariable"))
+      if worth && callIds(Darklang.Fluid.Slot.Filled(n)) == [] && s.valuesFrom != "" then
+        let v = evaluateHere(s, st)
+        if Stdlib.String.startsWith(v, "= ") then Some(Stdlib.String.dropFirst(v, 2)) else None
+      else
+        None
+    | None -> None
+
   match boundValue() with
   | Some(v) -> v
   | None ->
     match paramValue() with
     | Some(v) -> v
-    | None -> fromCalls |> Stdlib.Option.withDefault("")
+    | None ->
+      match nodeAt(path) |> Stdlib.Option.andThen(fun n -> valueOf(n)) with
+      | Some(v) -> v
+      | None ->
+        match computed() with
+        | Some(v) -> v
+        | None -> fromCalls |> Stdlib.Option.withDefault("")
 
 
 /// Each child slot of a node with its step.
@@ -306,10 +327,11 @@ let callIds(sl: Darklang.Fluid.Slot): List<String> =
   match Darklang.Fluid.Slot.node(sl) with
   | None -> []
   | Some(n) ->
+    // every expression carries an id; a trace records values for calls
     let own =
       match Darklang.Fluid.Node.text(n, "_id") with
-      | Some(id) -> [ id ]
-      | None -> []
+      | Some(id) when n.kind.case == Some("EApply") -> [ id ]
+      | _ -> []
 
     let below =
       children(n)
@@ -404,7 +426,7 @@ let view(id: String, s: Session, st: Darklang.Fluid.Editor.State, saved: Bool, o
       live = liveAt(s, st)
       liveFrom = Stdlib.String.first(s.valuesFrom, 8)
       message = st.message
-      dirty = st.root != s.saved
+      dirty = Darklang.Fluid.Slot.withoutIds(st.root) != Darklang.Fluid.Slot.withoutIds(s.saved)
       saved = saved
       output = output }
 

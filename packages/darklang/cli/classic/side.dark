@@ -94,12 +94,13 @@ let render(v: Darklang.Cli.Classic.Server.CanvasView): Stdlib.Html.Node =
     v.notFounds
     |> Stdlib.List.map(fun n ->
       let args = [ n.space, n.method, n.path ]
+      let what = if n.space == "HTTP" then n.method else n.space
       // the path gives way, the buttons stay
       Stdlib.Html.div(
         [ ("class", Some("item nf")) ],
         [ Stdlib.Html.span(
             [ ("class", Some("t")), ("title", Some(n.space + " " + n.method + " " + n.path)) ],
-            [ Stdlib.Html.text((if n.space == "HTTP" then n.method else n.space) + " " + n.path + " ")
+            [ Stdlib.Html.text(what + " " + n.path + " ")
               muted("×" + Stdlib.display(n.count)) ])
           button(call("from404", args), "make the handler", "+")
           button(call("del404", args), "drop it", "−") ]))

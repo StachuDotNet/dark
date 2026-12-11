@@ -57,6 +57,10 @@ type Doc =
   /// string, so the drawing was a different program from the one being drawn.
   | Forced(Doc)
 
+  /// Lines broken inside indent from the column this starts at, not the enclosing indent. An `if`
+  /// that starts mid-line (`f(if c then`) has to put its `else` under the `if` to read back as one.
+  | Align(Doc)
+
 
 type Mode =
   | Flat
@@ -194,6 +198,7 @@ let flatWidth(d: Doc): Int64 =
   | Nest(_, inner) -> flatWidth(inner)
   | Group(inner) -> flatWidth(inner)
   | Forced(inner) -> flatWidth(inner)
+  | Align(inner) -> flatWidth(inner)
 
 
 /// Would the rest of this line fit in `room` columns? Same logic as `Stdlib.Pretty.fits`.
@@ -225,6 +230,7 @@ let fits(room: Int64, items: List<(Int64 * Mode * Doc)>): Bool =
       | Nest(j, x) -> fits(room, Stdlib.List.prepend(rest, (i + j, m, x)))
       | Group(x) -> fits(room, Stdlib.List.prepend(rest, (i, m, x)))
       | Forced(x) -> fits(room, Stdlib.List.prepend(rest, (i, Mode.Flat, x)))
+      | Align(x) -> fits(room, Stdlib.List.prepend(rest, (i, m, x)))
 
 
 // --- Rendering ---
@@ -291,6 +297,7 @@ let renderLoop(width: Int64, acc: Acc, items: List<(Int64 * Mode * Doc)>): Acc =
     // No `fits` test: it goes flat whether it fits or not. Overflowing the width is the lesser harm --
     // the row is too long, but it still says what the program says.
     | Forced(x) -> renderLoop(width, acc, Stdlib.List.prepend(rest, (i, Mode.Flat, x)))
+    | Align(x) -> renderLoop(width, acc, Stdlib.List.prepend(rest, (acc.col, m, x)))
 
 
 /// Lay out `doc` for `width` columns. Rows of cells, top to bottom.

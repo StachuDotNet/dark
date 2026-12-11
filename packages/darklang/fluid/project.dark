@@ -884,7 +884,12 @@ let node(reg: Registry, path: Path, n: Node): Layout.Doc =
     | Some(spec) -> spec.pieces
     | None -> fallbackPieces(n)
 
-  pieces(reg, path, n, ps)
+  let drawn = pieces(reg, path, n, ps)
+  // an `if` or `match` that starts mid-line keeps its branches under its keyword, as the printer does
+  match n.kind.case with
+  | Some("EIf") -> Layout.Doc.Align(drawn)
+  | Some("EMatch") -> Layout.Doc.Align(drawn)
+  | _ -> drawn
 
 
 /// Project the whole document. The root slot, when it is a hole or partial, is tagged as
