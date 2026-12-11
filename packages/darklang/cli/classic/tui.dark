@@ -66,4 +66,4 @@ let render(
 
 
 let hints(state: Darklang.Cli.Workbench.State): List<(String * String)> =
-  [ ("↑↓", "move"), ("f", "filter"), ("", "`dark classic` serves them; the editor is at /a/<canvas>") ]
+  [ ("↑↓", "move"), ("e", "edit in Fluid"), ("f", "filter"), ("", "`dark classic` serves them; the editor is at /a/<canvas>") ]

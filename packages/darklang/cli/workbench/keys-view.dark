@@ -191,7 +191,17 @@ let handleViewKey(
           if item.isModule then Step.Continue(state) else openEditExisting(state, item)
         | None -> Step.Continue(state)
       else
-        Step.Continue(state)
+        // Canvases: open the toplevel in Fluid, as the browser editor shows it
+        match Stdlib.List.getAt(state.items, state.selected) with
+        | Some(item) ->
+          if item.kind == "toplevel" then
+            let words = Stdlib.String.split(item.name, " ") |> Stdlib.List.filter(fun w -> w != "")
+            match Stdlib.List.head(words), Stdlib.List.last(words) with
+            | Some(canvas), Some(fnName) -> Step.Launch(state, $"classic edit {canvas} {fnName}")
+            | _ -> Step.Continue(state)
+          else
+            Step.Continue(state)
+        | None -> Step.Continue(state)
     | Some("n") ->
       if state.activeView == vMatter then
         startNew(state, "fn")
