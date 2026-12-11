@@ -48,6 +48,7 @@ textarea.dirty{background:#2c2a2e}
 .fl-item{display:flex;justify-content:space-between;gap:12px;padding:1px 8px;color:var(--grey8)}
 .fl-item.on{background:#1c2e4a;color:var(--white2)}
 .fl-detail{color:var(--grey5)}
+.fl-live{display:none;position:absolute;z-index:4;max-width:560px;max-height:260px;overflow:auto;white-space:pre;background:var(--black3);color:var(--white1);border-left:2px solid var(--yellow);padding:1px 6px;font:12px monaco,monospace;box-shadow:0 1px 4px #0008}
 .fl-status{font:11px monaco,monospace;padding:0 8px 3px;color:var(--grey5)}
 .fl-mode{color:var(--blue)}.fl-dirty{color:var(--orange)}
 .out{font:11px/1.4 monaco,monospace;white-space:pre-wrap;padding:4px 8px;color:var(--grey8);max-height:260px;overflow:auto;border-top:1px solid var(--black3)}
@@ -351,7 +352,13 @@ function paint(id, v){
   } else menu.style.display = "none";
   const st = document.getElementById("status-"+id);
   st.innerHTML = '<span class="fl-mode">'+v.mode+'</span> '+(v.dirty?'<span class="fl-dirty">unsaved · Ctrl-S</span> ':'')+esc(v.message||"");
-  if(v.output) showOut(id, v.saved, v.output.trim());
+  // Classic's live value: a box beside the caret, here for what `v` evaluated
+  let lv = el.querySelector(".fl-live");
+  if(!lv){ lv = document.createElement("div"); lv.className = "fl-live"; el.appendChild(lv) }
+  const isValue = v.output && (v.output.startsWith("= ") || v.output.startsWith("error: ") || v.output.startsWith("can't evaluate"));
+  if(isValue){ lv.textContent = v.output.startsWith("= ") ? v.output.slice(2) : v.output; lv.style.display = "block"; lv.style.top = (v.caretRow*LH - 16)+"px"; lv.style.left = (v.caretCol*CW + 24)+"px" }
+  else lv.style.display = "none";
+  if(v.output && !isValue) showOut(id, v.saved, v.output.trim());
 }
 function send(id, kind, body){
   const f = fluid[id]; if(!f || !f.view) return;
@@ -385,7 +392,7 @@ val page: String =
 <button onclick="$('#importFile').click()">Import Classic canvas</button><input type="file" id="importFile" accept=".json" style="display:none" onchange="importCanvas(this.files[0])">
 <span class="muted" id="hostinfo"></span>
 <span style="flex:1"></span>
-<span class="muted">Ctrl-K: new / goto</span></div>
+<span class="muted">Ctrl-K: new / goto · in code: Esc NAV, v value, Ctrl-S save</span></div>
 <div id="side"></div>
 <div id="canvas"><div id="world"></div></div>
 <div id="docs" onclick="this.style.display='none'"><pre id="docsOut"></pre></div>
