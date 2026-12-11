@@ -154,6 +154,46 @@ let styleName(s: Darklang.Fluid.Layout.Style): String =
   | Error -> "error"
 
 
+/// The first parameter's name, from the store.
+let firstParam(s: Session): Option<String> =
+  LanguageTools.PackageManager.Function.find(SCM.Branch.mainBranchId, location(s.canvas, s.fnName))
+  |> Stdlib.Option.andThen(fun h -> LanguageTools.PackageManager.Function.get(h))
+  |> Stdlib.Option.andThen(fun fn -> Stdlib.List.head(fn.parameters))
+  |> Stdlib.Option.map(fun p -> p.name)
+
+
+/// What the parameters were in a run, from its trace row: a handler's request and route
+/// variables, a worker's event. Kept as `param:<name>` beside the call values.
+let paramValues(s: Session, traceId: String): List<(String * String)> =
+  let row =
+    Darklang.Cli.Classic.Exec.traces(s.canvas)
+    |> Stdlib.List.findFirst(fun r -> r.traceId == traceId)
+
+  match Darklang.Cli.Classic.Model.find(s.canvas, s.tlid), row with
+  | Some(t), Some(r) ->
+    match t.spec with
+    | Http(_, route) ->
+      let vars =
+        if r.stash == "" then
+          []
+        else
+          let req = Darklang.Cli.Classic.Exec.stashed(s.canvas, r.stash)
+          let path = Darklang.Cli.Classic.Server.normalizePath(Stdlib.HttpServer.getPath(req))
+          let values = Darklang.Cli.Classic.Server.bindRoute(route, path) |> Stdlib.Option.withDefault([])
+          Stdlib.List.zipShortest(Darklang.Cli.Classic.Model.routeVars(route), values)
+          |> Stdlib.List.map(fun pair ->
+            let (k, v) = pair
+            ("param:" + k, Darklang.Cli.Classic.Exec.quote(v)))
+
+      Stdlib.List.append(vars, ("param:request", r.input))
+    | Worker(_) ->
+      match firstParam(s) with
+      | Some(name) -> [ ("param:" + name, r.input) ]
+      | None -> []
+    | _ -> []
+  | _, _ -> []
+
+
 /// The picked run, or the newest through this function, replayed (no effect performed), when it
 /// is not the one the session already has values from.
 let refreshValues(s: Session): Session =
@@ -180,7 +220,7 @@ let refreshValues(s: Session): Session =
           let (k, dv) = pair
           (k, PrettyPrinter.RuntimeTypes.dvalOneLine(SCM.Branch.mainBranchId, 80, dv)))
 
-      { s with valuesFrom = run.id, values = values }
+      { s with valuesFrom = run.id, values = Stdlib.List.concat(values, paramValues(s, run.id)) }
 
 
 /// The value of the innermost call around the caret, from the trace.
@@ -232,9 +272,21 @@ let liveAt(s: Session, st: Darklang.Fluid.Editor.State): String =
       |> Stdlib.List.head
 
   let fromCalls = prefixes |> Stdlib.List.filterMap(fun p -> nodeAt(p) |> Stdlib.Option.andThen(fun n -> valueOf(n))) |> Stdlib.List.head
+  let paramValue(): Option<String> =
+    nodeAt(path)
+    |> Stdlib.Option.andThen(fun n ->
+      if n.kind.case == Some("EVariable") then Darklang.Fluid.Node.text(n, "name") else None)
+    |> Stdlib.Option.andThen(fun name ->
+      s.values
+      |> Stdlib.List.findFirst(fun kv -> Stdlib.Tuple2.first(kv) == "param:" + name)
+      |> Stdlib.Option.map(fun kv -> Stdlib.Tuple2.second(kv)))
+
   match boundValue() with
   | Some(v) -> v
-  | None -> fromCalls |> Stdlib.Option.withDefault("")
+  | None ->
+    match paramValue() with
+    | Some(v) -> v
+    | None -> fromCalls |> Stdlib.Option.withDefault("")
 
 
 /// Each child slot of a node with its step.
@@ -612,6 +664,17 @@ let evaluateHere(s: Session, st: Darklang.Fluid.Editor.State): String =
           + Darklang.Cli.Classic.Exec.quote(r.stash)
           + ")\n"
           + vars
+        | Worker(_), _ ->
+          let row =
+            Darklang.Cli.Classic.Exec.traces(s.canvas)
+            |> Stdlib.List.filter(fun r -> r.tlid == t.id && (s.pinned == "" || r.traceId == s.pinned))
+            |> Stdlib.List.last
+
+          match row, firstParam(s) with
+          | Some(r), Some(name) ->
+            let typ = Darklang.Cli.Classic.Exec.eventTypeOn(SCM.Branch.mainBranchId, s.canvas, t)
+            "let " + name + " = Builtin.unwrap(Stdlib.Json.parse<" + typ + ">(" + Darklang.Cli.Classic.Exec.quote(r.input) + "))\n"
+          | _, _ -> ""
         | _, _ -> ""
       | None -> ""
 
