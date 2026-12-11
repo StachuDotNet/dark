@@ -80,7 +80,7 @@ let view(st: State, size: Stdlib.Cli.Tui.Size): Stdlib.Cli.Tui.View =
 
   let hints =
     Stdlib.Cli.UI.Colors.dim
-    + "Esc NAV  v value  Ctrl-T older trace  Ctrl-S save  Ctrl-Q quit"
+    + "Esc NAV  v value  : actions  Ctrl-T older trace  Ctrl-S save  Ctrl-Q quit"
     + Stdlib.Cli.UI.Colors.reset
 
   let rows =

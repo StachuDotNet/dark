@@ -302,12 +302,17 @@ let view(id: String, s: Session, st: Darklang.Fluid.Editor.State, saved: Bool, o
         match st.mode with
         | Insert -> "INSERT"
         | Nav -> "NAV"
+      // `:` in NAV: the node's actions (Classic's command palette); otherwise completions
       menu =
-        if st.menuDismissed then
+        if st.paletteOpen then
+          Darklang.Fluid.Editor.visibleActions(st)
+          |> Stdlib.List.take(12)
+          |> Stdlib.List.map(fun a -> Item { label = a.name, detail = a.doc })
+        else if st.menuDismissed then
           []
         else
           st.menu |> Stdlib.List.take(12) |> Stdlib.List.map(fun c -> Item { label = c.label, detail = c.detail })
-      menuIndex = st.completionIndex
+      menuIndex = if st.paletteOpen then st.paletteIndex else st.completionIndex
       live = liveAt(s, st)
       liveFrom = Stdlib.String.first(s.valuesFrom, 8)
       message = st.message
