@@ -591,7 +591,8 @@ let applyKey(
       match made with
       | Ok((_, source)) ->
         let result = Darklang.Cli.Classic.Model.saveCode(state, s.canvas, source)
-        let s2 = { fromState(s, st2) with saved = root }
+        // a refused save (a row type that breaks rows) is put back, so the document is still unsaved
+        let s2 = if result.ok then { fromState(s, st2) with saved = root } else fromState(s, st2)
         store(id, s2)
         Ok(view(id, s2, st2, result.ok, Darklang.Cli.Classic.Server.stripAnsi(result.output)))
       | Error(e) ->
@@ -858,9 +859,14 @@ let autosave(state: AppState, id: String): Result<View, String> =
     if Darklang.Fluid.Slot.withoutIds(st.root) == Darklang.Fluid.Slot.withoutIds(s.saved) then
       Ok(view(id, s, st, false, ""))
     else
-      match applyKey(state, id, s, st, press(ctrlS)) with
-      | Ok(v) -> if v.saved || v.dirty == false then Ok(v) else Ok({ v with output = "" })
-      | Error(e) -> Error(e)
+      let location = location(s.canvas, s.fnName)
+      let complete =
+        match target(s.canvas, s.fnName, s.isType) with
+        | Ok((_, FnBody(fn, _))) -> Stdlib.Result.isOk(Darklang.Fluid.App.fnSourceFor(fn, location, st.root))
+        | Ok((_, TypeDef(pt, _))) -> Stdlib.Result.isOk(Darklang.Fluid.App.typeSourceFor(pt, location, st.root))
+        | _ -> false
+
+      if complete then applyKey(state, id, s, st, press(ctrlS)) else Ok(view(id, s, st, false, ""))
 
 
 /// A key as the browser sends it.
