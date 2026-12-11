@@ -265,6 +265,13 @@ let tlView(state: AppState, canvas: Darklang.Classic.Canvas, t: Toplevel, withCo
       count = count }
 
 
+/// Classic redacted secrets wherever the editor showed a value; so does this, by value.
+let redact(canvas: String, text: String): String =
+  Darklang.Classic.Secrets.all(canvas)
+  |> Stdlib.List.filter(fun s -> Stdlib.String.length(s.value) >= 4)
+  |> Stdlib.List.fold(text, fun(acc, s) -> Stdlib.String.replaceAll(acc, s.value, "<secret " + s.name + ">"))
+
+
 let canvasView(state: AppState, canvas: Darklang.Classic.Canvas): CanvasView =
   CanvasView
     { name = canvas.name
@@ -272,7 +279,10 @@ let canvasView(state: AppState, canvas: Darklang.Classic.Canvas): CanvasView =
       deleted = Stdlib.List.map(canvas.deleted, fun t -> tlView(state, canvas, t, false))
       notFounds = Darklang.Cli.Classic.Exec.notFounds(canvas.name)
       secrets = Darklang.Classic.Secrets.all(canvas.name) |> Stdlib.List.map(fun s -> s.name)
-      traces = Darklang.Cli.Classic.Exec.traces(canvas.name)
+      traces =
+        Darklang.Cli.Classic.Exec.traces(canvas.name)
+        |> Stdlib.List.map(fun r ->
+          { r with input = redact(canvas.name, r.input), result = redact(canvas.name, r.result) })
       canvases = Darklang.Cli.Classic.Model.list() }
 
 
@@ -310,7 +320,7 @@ let liveValues(state: AppState, canvas: String, t: Toplevel, traceId: String): S
       "traces",
       [ "show", Darklang.Cli.Classic.Model.fullName(canvas, t.fnName), traceId ])
 
-  stripAnsi(saved.output)
+  redact(canvas, stripAnsi(saved.output))
 
 
 let runToplevel(state: AppState, canvas: String, t: Toplevel, args: List<String>): Darklang.Cli.Classic.Exec.Ran =
