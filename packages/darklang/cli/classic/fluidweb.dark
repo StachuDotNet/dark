@@ -330,3 +330,40 @@ let key(state: AppState, id: String, k: Key): Result<View, String> =
       store(id, s2)
       Ok(view(id, s2, st2, false, ""))
     | Ignored -> Ok(view(id, s, st, false, ""))
+
+
+/// A click puts the caret on the cell under it, at the character clicked, as Classic's did.
+let click(id: String, row: Int64, col: Int64): Result<View, String> =
+  match load(id) with
+  | None -> Error("this editor session is gone; open the toplevel again")
+  | Some(s) ->
+    let st = toState(s)
+    let (st1, cells) = Darklang.Fluid.Editor.withCells(st)
+    let hit =
+      cells
+      |> Stdlib.List.filter(fun rc ->
+        let (r, c, cell) = rc
+        r == row && c <= col && col <= c + cell.width)
+      |> Stdlib.List.last
+
+    match hit with
+    | None -> Ok(view(id, s, st1, false, ""))
+    | Some((_, c, cell)) ->
+      match Darklang.Fluid.Editor.caretForCell(cell, false) with
+      | None -> Ok(view(id, s, st1, false, ""))
+      | Some(caret) ->
+        let offset =
+          match cell.style with
+          | Hole -> 0
+          | _ -> Stdlib.min(col - c, Stdlib.String.length(cell.text))
+
+        let st2 =
+          { st1 with
+              caret = { caret with offset = offset }
+              mode = Darklang.Fluid.Editor.Mode.Insert
+              lastTyped = None }
+
+        let st3 = { st2 with menu = Darklang.Fluid.Editor.computeCandidates(st2) }
+        let s2 = fromState(s, st3)
+        store(id, s2)
+        Ok(view(id, s2, st3, false, ""))

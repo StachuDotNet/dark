@@ -1,68 +1,77 @@
-/// The Classic editor in the browser: canvas, sidebar, omnibox, trace dots and live values.
+/// The Classic editor in the browser: canvas, sidebar, omnibox, trace dots, live values, and Fluid
+/// for the code. Its three files are package values, served by `dark classic` from the store at
+/// `/a/<canvas>`, `/assets/classic.css` and `/assets/classic.js`.
 module Darklang.Cli.Classic.Ui
 
-val page: String =
-  """<!doctype html>
-<html><head><meta charset="utf-8"><title>Dark Classic</title>
-<style>
+val css: String =
+  """/* Classic's palette and shapes (client/styles/_variables.scss, _canvas.scss, _fluid.scss) */
+:root{--black1:#181818;--black2:#282828;--black3:#383838;--grey1:#484848;--grey2:#585858;--grey3:#686868;--grey5:#888;--grey8:#b8b8b8;--white1:#d8d8d8;--white2:#e8e8e8;
+--red:#ab4642;--orange:#dc9656;--yellow:#f7ca88;--green:#a1b56c;--cyan:#86c1b9;--blue:#7cafc2;--purple:#b18bba;--pink:#d5839d;
+--get:var(--green);--post:var(--blue);--put:var(--orange);--patch:var(--purple);--delete:#c8635f;--cron:var(--yellow);--queue:var(--cyan);--repl:var(--pink);--fn:#7ecbc0;--db:#a1887f;
+--blank:#353535;--string:#c5a8cc;--code:13.33px}
 *{box-sizing:border-box}
-body{margin:0;font:13px/1.4 -apple-system,system-ui,sans-serif;background:#1c1b22;color:#ddd;overflow:hidden}
-#top{height:36px;background:#2b2a33;display:flex;align-items:center;gap:10px;padding:0 10px;border-bottom:1px solid #444}
-#top b{color:#c9a0ff;font-size:15px}
-#side{position:absolute;top:36px;left:0;bottom:0;width:250px;background:#24232b;overflow:auto;border-right:1px solid #444;padding:6px}
-#canvas{position:absolute;top:36px;left:250px;right:0;bottom:0;overflow:hidden;cursor:grab;background-image:radial-gradient(#333 1px,transparent 1px);background-size:20px 20px}
+body{margin:0;font:13px/1.4 "Source Sans Pro",-apple-system,system-ui,sans-serif;background:var(--grey1);color:var(--grey8);overflow:hidden}
+#top{height:34px;background:var(--black1);display:flex;align-items:center;gap:10px;padding:0 12px;color:var(--grey8)}
+#top b{color:var(--white2);font-weight:600;letter-spacing:.5px}
+#side{position:absolute;top:34px;left:0;bottom:0;width:240px;background:#404040;overflow:auto;padding:8px 6px;border-right:1px solid var(--black3)}
+#canvas{position:absolute;top:34px;left:240px;right:0;bottom:0;overflow:hidden;cursor:grab;background:var(--grey1)}
 #world{position:absolute;left:0;top:0}
-.sec{margin:6px 0 10px}
-.sec h4{margin:0 0 3px;font-size:11px;text-transform:uppercase;color:#999;display:flex;justify-content:space-between}
-.sec h4 button{font-size:11px;padding:0 6px}
-.item{padding:2px 4px;border-radius:3px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.item:hover{background:#34333d}
-.tl{position:absolute;width:470px;background:#2b2a33;border:1px solid #555;border-radius:6px;box-shadow:0 2px 8px #0008}
-.tl.sel{border-color:#c9a0ff}
-.hd{padding:5px 8px;background:#34333d;border-radius:6px 6px 0 0;cursor:move;display:flex;gap:6px;align-items:center}
-.kind{font-size:10px;font-weight:bold;padding:1px 5px;border-radius:3px;background:#555;color:#fff}
-.k-http{background:#2a7}.k-cron{background:#a72}.k-worker{background:#27a}.k-repl{background:#777}.k-function{background:#a2a}.k-type{background:#666}.k-db{background:#a33}
-.spec{flex:1;font-family:monospace}
+.sec{margin:4px 0 12px}
+.sec h4{margin:0 0 4px;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.6px;color:var(--white1);display:flex;justify-content:space-between;align-items:center}
+.sec h4 button{font-size:11px;padding:0 6px;border-radius:50%;width:18px;height:18px;line-height:14px}
+.item{padding:2px 6px;border-radius:2px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--grey8);font-family:monaco,"Fira Mono",monospace;font-size:12px}
+.item:hover{color:var(--yellow)}
+.tl{position:absolute;width:540px;background:var(--black2);border-radius:3px;box-shadow:0 1px 4px #0006}
+.tl.sel{box-shadow:0 0 0 1px var(--blue),0 1px 6px #000a}
+.hd{padding:4px 8px;cursor:move;display:flex;gap:6px;align-items:center;border-bottom:1px solid var(--black3);font-family:monaco,monospace;font-size:12px}
+.kind{font-size:10px;font-weight:bold;padding:1px 5px;border-radius:2px;color:var(--black2)}
+.k-http{background:var(--get)}.k-cron{background:var(--cron)}.k-worker{background:var(--queue)}.k-repl{background:var(--repl)}.k-function{background:var(--fn)}.k-type{background:var(--grey8)}.k-db{background:var(--db)}
+.tl.m-POST .k-http{background:var(--post)}.tl.m-PUT .k-http{background:var(--put)}.tl.m-PATCH .k-http{background:var(--patch)}.tl.m-DELETE .k-http{background:var(--delete)}
+.spec{flex:1}
 .hd button{font-size:11px}
 .bd{display:flex}
 .dots{width:14px;padding:6px 2px;display:flex;flex-direction:column;gap:3px}
-.dot{width:9px;height:9px;border-radius:50%;background:#666;cursor:pointer}
-.dot.ok{background:#4b8}.dot.err{background:#d54}.dot.on{outline:2px solid #fff}
-textarea{width:100%;overflow:auto;min-height:60px;background:#1c1b22;color:#e8e8e8;border:0;border-top:1px solid #444;font:12px/1.45 ui-monospace,Menlo,monospace;padding:6px;resize:vertical;outline:none;white-space:pre;tab-size:2}
-textarea.dirty{background:#22202a}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--grey3);cursor:pointer}
+.dot.ok{background:var(--green)}.dot.err{background:var(--red)}.dot.on{outline:2px solid var(--white2)}
 .main{flex:1;min-width:0}
-.out{font:11px/1.4 ui-monospace,monospace;white-space:pre-wrap;padding:4px 8px;color:#aaa;max-height:260px;overflow:auto;border-top:1px solid #3a3a44}
-.out.err{color:#f88}
-.trace{font:11px ui-monospace,monospace;padding:4px 8px;background:#202027;border-top:1px solid #3a3a44;white-space:pre-wrap}
-.live{color:#9fd;white-space:pre;overflow:auto;max-height:300px}
+textarea{width:100%;overflow:auto;min-height:60px;background:var(--black2);color:var(--grey8);border:0;font:var(--code)/18px monaco,"Fira Mono",monospace;padding:6px 8px;resize:vertical;outline:none;white-space:pre;tab-size:2}
+textarea.dirty{background:#2c2a2e}
+.fluid{position:relative;outline:none;padding:6px 8px;cursor:text}
+.fluid:focus{background:#262626}
+.fl-doc{margin:0;font:var(--code)/18px monaco,"Fira Mono",monospace;white-space:pre;color:var(--grey8)}
+.fl-keyword{color:var(--white2)}.fl-punct{color:var(--grey5)}.fl-literal{color:var(--string)}.fl-name{color:var(--white1)}
+.fl-hole{background:var(--blank);color:var(--grey3);border-radius:2px;font-style:italic}.fl-partial{color:var(--yellow);background:#3a3422}.fl-dim{color:var(--grey3)}.fl-error{color:#ff8a80;text-decoration:underline wavy var(--red)}
+.fl-caret{display:inline-block;width:0;height:16px;margin-right:-1px;border-left:1.5px solid var(--yellow);vertical-align:-3px;animation:blink 1s steps(1) infinite}
+.fluid:not(:focus) .fl-caret{display:none}
+@keyframes blink{50%{opacity:0}}
+.fl-menu{display:none;position:absolute;z-index:5;min-width:260px;max-height:240px;overflow:auto;background:var(--black1);border:1px solid var(--grey2);font:12px monaco,monospace}
+.fl-item{display:flex;justify-content:space-between;gap:12px;padding:1px 8px;color:var(--grey8)}
+.fl-item.on{background:#1c2e4a;color:var(--white2)}
+.fl-detail{color:var(--grey5)}
+.fl-status{font:11px monaco,monospace;padding:0 8px 3px;color:var(--grey5)}
+.fl-mode{color:var(--blue)}.fl-dirty{color:var(--orange)}
+.out{font:11px/1.4 monaco,monospace;white-space:pre-wrap;padding:4px 8px;color:var(--grey8);max-height:260px;overflow:auto;border-top:1px solid var(--black3)}
+.out:empty{display:none}
+.out.err{color:#ff8a80}
+.trace{font:11px monaco,monospace;padding:4px 8px;background:var(--black3);white-space:pre-wrap;color:var(--white1)}
+.live{color:var(--white1);white-space:pre;overflow:auto;max-height:300px}
 .live .unrun{opacity:.35}
-button{background:#3d3c47;color:#ddd;border:1px solid #555;border-radius:3px;cursor:pointer}
-button:hover{background:#4a4955}
-input,select{background:#1c1b22;color:#ddd;border:1px solid #555;border-radius:3px;padding:2px 4px}
-#omni{position:fixed;top:80px;left:50%;transform:translateX(-50%);width:520px;background:#2b2a33;border:1px solid #c9a0ff;border-radius:6px;padding:8px;display:none;z-index:10}
+button{background:var(--black3);color:var(--grey8);border:1px solid var(--grey2);border-radius:2px;cursor:pointer}
+button:hover{color:var(--yellow)}
+input,select{background:var(--black2);color:var(--grey8);border:1px solid var(--grey2);border-radius:2px;padding:1px 4px;font:12px monaco,monospace}
+#omni{position:fixed;top:80px;left:50%;transform:translateX(-50%);width:540px;background:var(--black2);border:1px solid var(--blue);border-radius:3px;padding:8px;display:none;z-index:10}
 #omni input{width:100%;font-size:15px;padding:6px}
-#docs{position:fixed;right:20px;top:50px;width:640px;max-height:80vh;overflow:auto;background:#2b2a33;border:1px solid #888;border-radius:6px;padding:8px;display:none;z-index:9;font:12px ui-monospace,monospace}
-#omni .hint{color:#999;font-size:11px;margin-top:5px;white-space:pre}
-.muted{color:#888}
-table{border-collapse:collapse;font:11px ui-monospace,monospace}
-td,th{border:1px solid #444;padding:2px 5px;text-align:left}
-</style></head><body>
-<div id="top"><b>Dark Classic</b>
-<select id="canvasSel"></select>
-<button onclick="newCanvas()">New canvas</button>
-<button onclick="cloneCanvas()">Clone</button>
-<button onclick="$('#importFile').click()">Import Classic canvas</button><input type="file" id="importFile" accept=".json" style="display:none" onchange="importCanvas(this.files[0])">
-<span class="muted" id="hostinfo"></span>
-<span style="flex:1"></span>
-<span class="muted">Ctrl-K: new / goto</span></div>
-<div id="side"></div>
-<div id="canvas"><div id="world"></div></div>
-<div id="docs" onclick="this.style.display='none'"><pre id="docsOut"></pre></div>
-<div id="omni"><input id="omniIn" placeholder="http GET /path | cron name daily | worker name | repl name | db Name | fn name | type Name | goto"><div class="hint">http GET /hello/:name     cron cleanup Every 1min     worker signups
-repl scratch     db Users     fn double     type Signup
-?Stdlib.List.map  docs for a function      anything else: jump to a toplevel by name</div></div>
-<script>
-const canvasName = (location.pathname.match(/^\/a\/([^/]+)/)||[])[1] || null;
+#docs{position:fixed;right:20px;top:50px;width:640px;max-height:80vh;overflow:auto;background:var(--black2);border:1px solid var(--grey3);border-radius:3px;padding:8px;display:none;z-index:9;font:12px monaco,monospace}
+#omni .hint{color:var(--grey5);font-size:11px;margin-top:5px;white-space:pre}
+.muted{color:var(--grey5)}
+table{border-collapse:collapse;font:11px monaco,monospace}
+td,th{border:1px solid var(--black3);padding:2px 5px;text-align:left}
+"""
+
+
+val js: String =
+  """const canvasName = (location.pathname.match(/^\/a\/([^/]+)/)||[])[1] || null;
+let fluid = {}, textMode = {};
 let state = null, selTrace = {}, pan = {x:0,y:0}, live = {}, outputs = {};
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -92,7 +101,7 @@ async function refresh(){
   const next = await r.json();
   const changedSet = JSON.stringify(next.toplevels.map(t=>[t.id,t.code,t.name,t.route,t.method,t.interval]))!==JSON.stringify(state.toplevels.map(t=>[t.id,t.code,t.name,t.route,t.method,t.interval]));
   state = next;
-  if(changedSet && !document.querySelector("textarea.dirty")) render(); else { renderSide(); renderDots(); }
+  if(changedSet && !document.querySelector("textarea.dirty") && !Object.values(fluid).some(f=>f.view&&f.view.dirty) && !document.activeElement.closest(".fluid")) render(); else { renderSide(); renderDots(); }
 }
 function label(t){
   if(t.kind=="http") return t.method+" "+t.route;
@@ -153,6 +162,7 @@ function headerHtml(t){
   if(t.kind=="function") btns += '<button title="execute" onclick="execFn(\''+t.id+'\')">▶</button>';
   if(t.kind=="worker") btns += '<span class="muted">'+t.pending+' pending</span><button onclick="pause(\''+t.id+'\','+(!t.paused)+')">'+(t.paused?'Run':'Pause')+'</button><button title="emit an event" onclick="emit(\''+esc(t.name)+'\')">emit</button>';
   if(t.kind=="db") btns += '<span class="muted">'+t.count+' entries</span><button onclick="rows(\''+t.id+'\',\''+esc(t.name)+'\')">rows</button>';
+  if(!["db","type"].includes(t.kind)) btns += '<button title="edit as text / structurally" onclick="toggleText(\''+t.id+'\')">'+(textMode[t.id]?'fluid':'text')+'</button>';
   btns += '<button title="undo: step this code back a version" onclick="undo(\''+t.id+'\')">↶</button><button title="delete" onclick="del(\''+t.id+'\')">✕</button>';
   return '<div class="hd" data-id="'+t.id+'"><span class="kind k-'+t.kind+'">'+t.kind.toUpperCase()+'</span><span class="spec">'+spec+'</span>'+btns+'</div>';
 }
@@ -162,10 +172,15 @@ function render(){
   w.style.transform = "translate("+pan.x+"px,"+pan.y+"px)";
   state.toplevels.forEach(t=>{
     const d = document.createElement("div");
-    d.className = "tl"; d.id = "tl-"+t.id; d.style.left = t.x+"px"; d.style.top = t.y+"px";
+    d.className = "tl"+(t.kind=="http"?" m-"+t.method:""); d.id = "tl-"+t.id; d.style.left = t.x+"px"; d.style.top = t.y+"px";
     const lines = Math.max(3, t.code.split("\n").length+1);
-    d.innerHTML = headerHtml(t)+'<div class="bd"><div class="dots" id="dots-'+t.id+'"></div><div class="main"><textarea spellcheck="false" id="code-'+t.id+'" rows="'+lines+'" cols="70"></textarea><div class="out" id="out-'+t.id+'"></div><div id="trace-'+t.id+'"></div></div></div>';
+    const fluidOk = !["db","type"].includes(t.kind) && !textMode[t.id];
+    d.innerHTML = headerHtml(t)+'<div class="bd"><div class="dots" id="dots-'+t.id+'"></div><div class="main">'+
+      (fluidOk ? '<div class="fluid" tabindex="0" id="fluid-'+t.id+'"><pre class="fl-doc">'+esc(t.code)+'</pre><div class="fl-menu"></div></div>' : '')+
+      '<textarea spellcheck="false" id="code-'+t.id+'" rows="'+lines+'" cols="70"'+(fluidOk?' style="display:none"':'')+'></textarea>'+
+      '<div class="fl-status" id="status-'+t.id+'"></div><div class="out" id="out-'+t.id+'"></div><div id="trace-'+t.id+'"></div></div></div>';
     w.appendChild(d);
+    if(fluidOk) attachFluid(t);
     const ta = d.querySelector("textarea"); ta.value = t.code;
     ta.oninput = () => ta.classList.add("dirty");
     ta.onkeydown = e => {
@@ -292,4 +307,89 @@ $("#omniIn").addEventListener("keydown", async e => {
   if(t) focusTl(t.id);
 });
 load(); setInterval(refresh, 2000);
-</script></body></html>"""
+
+// --- Fluid: Dark draws the code and decides what every key does; this only paints and forwards ---
+const COLS = 62, CW = 8.0, LH = 18;
+function toggleText(id){ textMode[id] = !textMode[id]; delete fluid[id]; render() }
+async function attachFluid(t){
+  const el = document.getElementById("fluid-"+t.id);
+  fluid[t.id] = {queue: Promise.resolve(), view: null};
+  const v = await post("/api/c/"+canvasName+"/fluid-open", {id:t.id, x:COLS});
+  if(v.runs) paint(t.id, v); else { textMode[t.id] = true; render() }
+  el.addEventListener("keydown", e => onFluidKey(t.id, e));
+  el.addEventListener("mousedown", e => {
+    const doc = el.querySelector(".fl-doc"), r = doc.getBoundingClientRect();
+    const col = Math.max(0, Math.round((e.clientX - r.left) / CW)), row = Math.floor((e.clientY - r.top) / LH);
+    send(t.id, "click", {x: col, y: row});
+  });
+}
+function paint(id, v){
+  const f = fluid[id]; if(!f) return; f.view = v;
+  const el = document.getElementById("fluid-"+id); if(!el) return;
+  const rows = [];
+  v.runs.forEach(r => { (rows[r.row] = rows[r.row] || []).push(r) });
+  let html = "";
+  for(let i=0;i<rows.length;i++){
+    let line = "", col = 0;
+    (rows[i]||[]).forEach(r => {
+      if(r.col > col){ line += " ".repeat(r.col-col); col = r.col }
+      let text = r.text, cls = "fl-"+r.style;
+      if(i==v.caretRow && v.caretCol>=col && v.caretCol<=col+text.length && !line.includes('fl-caret')){
+        const k = v.caretCol-col;
+        line += '<span class="'+cls+'">'+esc(text.slice(0,k))+'</span><span class="fl-caret"></span><span class="'+cls+'">'+esc(text.slice(k))+'</span>';
+      } else line += '<span class="'+cls+'">'+esc(text)+'</span>';
+      col += text.length;
+    });
+    if(i==v.caretRow && !line.includes('fl-caret')) line += " ".repeat(Math.max(0,v.caretCol-col))+'<span class="fl-caret"></span>';
+    html += line+"\n";
+  }
+  el.querySelector(".fl-doc").innerHTML = html;
+  const menu = el.querySelector(".fl-menu");
+  if(v.menu.length && document.activeElement===el){
+    menu.innerHTML = v.menu.map((m,i)=>'<div class="fl-item'+(i==v.menuIndex?' on':'')+'"><span>'+esc(m.label)+'</span><span class="fl-detail">'+esc(m.detail)+'</span></div>').join("");
+    menu.style.display = "block"; menu.style.top = ((v.caretRow+1)*LH+4)+"px"; menu.style.left = (v.caretCol*CW+4)+"px";
+  } else menu.style.display = "none";
+  const st = document.getElementById("status-"+id);
+  st.innerHTML = '<span class="fl-mode">'+v.mode+'</span> '+(v.dirty?'<span class="fl-dirty">unsaved · Ctrl-S</span> ':'')+esc(v.message||"");
+  if(v.output) showOut(id, v.saved, v.output.trim());
+}
+function send(id, kind, body){
+  const f = fluid[id]; if(!f || !f.view) return;
+  f.queue = f.queue.then(async () => {
+    const r = await fetch("/api/fluid/"+f.view.session+"/"+kind, {method:"POST", body: JSON.stringify(kind=="key" ? body : Object.assign({}, defaults, body))});
+    const v = await r.json();
+    if(v.runs) { paint(id, v); if(v.saved) refresh() } else showOut(id, false, v.output||"");
+  });
+}
+const PASS = ["Shift","Control","Alt","Meta","CapsLock"];
+function onFluidKey(id, e){
+  if(PASS.includes(e.key)) return;
+  if((e.ctrlKey||e.metaKey) && e.key=="k") return; // the omnibox
+  e.preventDefault(); e.stopPropagation();
+  const printable = e.key.length==1 && !e.ctrlKey && !e.metaKey && !e.altKey;
+  send(id, "key", {key: e.key, char: printable ? e.key : "", ctrl: e.ctrlKey||e.metaKey, alt: e.altKey, shift: e.shiftKey});
+}
+document.addEventListener("focusin", e => { const f = e.target.closest && e.target.closest(".fluid"); if(f){ const id = f.id.slice(6); if(fluid[id] && fluid[id].view) paint(id, fluid[id].view) } });
+document.addEventListener("focusout", e => { const f = e.target.closest && e.target.closest(".fluid"); if(f){ const m = f.querySelector(".fl-menu"); if(m) m.style.display="none" } });
+"""
+
+
+val page: String =
+  """<!doctype html>
+<html><head><meta charset="utf-8"><title>Dark Classic</title>
+<link rel="stylesheet" href="/assets/classic.css"></head><body>
+<div id="top"><b>Dark</b>
+<select id="canvasSel"></select>
+<button onclick="newCanvas()">New canvas</button>
+<button onclick="cloneCanvas()">Clone</button>
+<button onclick="$('#importFile').click()">Import Classic canvas</button><input type="file" id="importFile" accept=".json" style="display:none" onchange="importCanvas(this.files[0])">
+<span class="muted" id="hostinfo"></span>
+<span style="flex:1"></span>
+<span class="muted">Ctrl-K: new / goto</span></div>
+<div id="side"></div>
+<div id="canvas"><div id="world"></div></div>
+<div id="docs" onclick="this.style.display='none'"><pre id="docsOut"></pre></div>
+<div id="omni"><input id="omniIn" placeholder="http GET /path | cron name daily | worker name | repl name | db Name | fn name | type Name | goto"><div class="hint">http GET /hello/:name     cron cleanup Every 1min     worker signups
+repl scratch     db Users     fn double     type Signup
+?Stdlib.List.map  docs for a function      anything else: jump to a toplevel by name</div></div>
+<script src="/assets/classic.js"></script></body></html>"""
