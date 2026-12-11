@@ -154,7 +154,9 @@ let edit(state: AppState, canvas: String, t: Darklang.Classic.Toplevel): AppStat
   | Error(e) ->
     Stdlib.printLine(Stdlib.Cli.UI.Colors.error(e))
     state
-  | Ok(v) ->
+  | Ok(opened) ->
+    // no mouse to place the caret: start at the end of the code, typing
+    let v = Darklang.Cli.Classic.FluidWeb.clickEnd(opened.session) |> Stdlib.Result.withDefault(opened)
     let title = canvas + ": " + Stdlib.String.trim(Darklang.Cli.Classic.Command.describe(t))
     let init =
       State
