@@ -325,7 +325,8 @@ document.addEventListener("keydown", e => {
 let omniChoices = [], omniSel = 0, omniAt = null;
 function openOmni(x, y){
   const o = $(".omnibox"); o.style.display = "block";
-  if(x!==undefined){ o.style.left = x+"px"; o.style.top = y+"px" } else { o.style.left = "calc(50% - 150px)"; o.style.top = "80px" }
+  // where clicked, kept on screen with room for the choices
+  if(x!==undefined){ o.style.left = Math.min(x, innerWidth-460)+"px"; o.style.top = Math.min(y, innerHeight-320)+"px" } else { o.style.left = "calc(50% - 150px)"; o.style.top = "80px" }
   $("#overlay-omni").classList.add("show");
   $("#entry-box").value = ""; $("#fluidWidthSpan").textContent = ""; $("#entry-box").focus(); omniUpdate();
 }
