@@ -734,8 +734,25 @@ let keyPress(state: AppState, id: String, k: Stdlib.Cli.UI.Widget.KeyPress): Res
       let s2 = fromState(s, st2)
       store(id, s2)
       Ok(view(id, s2, st2, false, ""))
+    else if k.char == Some("E") && nav then
+      match extractFunction(state, s, st) with
+      | Ok(st2) ->
+        let ctrlS = Key { key = "s", char = "", ctrl = true, alt = false, shift = false }
+        applyKey(state, id, s, st2, press(ctrlS))
+      | Error(msg) ->
+        let st2 = { st with message = msg }
+        Ok(view(id, s, st2, false, ""))
     else
       applyKey(state, id, s, st, k)
+
+
+/// The expression a refactor at the caret works on: on a function's name, the call it names.
+let refactorPath(st: Darklang.Fluid.Editor.State): Darklang.Fluid.Path =
+  let path = st.caret.node
+  match Darklang.Fluid.nodeAtPath(st.root, path) with
+  | Some(n) when n.kind == Darklang.Fluid.PT.exprKind("EFnName") && path != [] ->
+    Stdlib.List.take(path, Stdlib.List.length(path) - 1)
+  | _ -> path
 
 
 /// Classic's "extract variable": the expression at the caret becomes `let <name> = <expr>` at the
@@ -773,7 +790,7 @@ let extractVariable(st: Darklang.Fluid.Editor.State): Darklang.Fluid.Editor.Stat
       || Stdlib.Bool.not(isExpr(parent))
     | Item(_, _) -> false
 
-  let path = st.caret.node
+  let path = refactorPath(st)
   match Darklang.Fluid.nodeAtPath(st.root, path) with
   | Some(target) when isExpr(target) ->
     let used = match st.root with
@@ -844,6 +861,163 @@ let extractVariable(st: Darklang.Fluid.Editor.State): Darklang.Fluid.Editor.Stat
       | None -> st
     | None -> { st with message = "no place above this for a let" }
   | _ -> { st with message = "put the caret on an expression to extract it" }
+
+
+/// Every node in <param slot>, parents before children.
+let nodesIn(slot: Darklang.Fluid.Slot): List<Darklang.Fluid.Node> =
+  match slot with
+  | Filled(n) ->
+    let below =
+      n.fields
+      |> Stdlib.List.map(fun f ->
+        match Stdlib.Tuple2.second(f) with
+        | One(c) -> nodesIn(c)
+        | Many(slots, _) -> slots |> Stdlib.List.map(fun c -> nodesIn(c)) |> Stdlib.List.flatten
+        | _ -> [])
+      |> Stdlib.List.flatten
+
+    Stdlib.List.prepend(below, n)
+  | Partial(_, was) -> nodesIn(was)
+  | _ -> []
+
+
+/// Classic's "extract function": the expression at the caret becomes a new function on the
+/// canvas, taking the variables it uses, and the expression becomes a call to it. Types come
+/// from the checker run over the saved code, so the document must be saved first.
+let extractFunction(
+  state: AppState,
+  s: Session,
+  st: Darklang.Fluid.Editor.State)
+  : Result<Darklang.Fluid.Editor.State, String> =
+  let isExpr(n: Darklang.Fluid.Node): Bool = n.kind.typ == (Darklang.Fluid.PT.exprKind("EUnit")).typ
+  let ofCase(n: Darklang.Fluid.Node, c: String): Bool = n.kind == Darklang.Fluid.PT.exprKind(c)
+  let bare(n: Darklang.Fluid.Node): Darklang.Fluid.Slot = Darklang.Fluid.Slot.withoutIds(Darklang.Fluid.Slot.Filled(n))
+  let textIn(n: Darklang.Fluid.Node, field: String): String =
+    Darklang.Fluid.Node.text(n, field) |> Stdlib.Option.withDefault("")
+
+  let branchId = SCM.Branch.mainBranchId
+  let path = refactorPath(st)
+  match Darklang.Fluid.nodeAtPath(st.root, path), target(s.canvas, s.fnName, s.isType) with
+  | _, Ok((_, TypeDef(_, _))) -> Error("extract function works in a function's code")
+  | Some(here), Ok((Filled(storedRoot), FnBody(fn, location))) when isExpr(here) ->
+    if bare(storedRoot) != Darklang.Fluid.Slot.withoutIds(st.root) then
+      Error("save first (Ctrl-S), then E")
+    else
+      match nodesIn(Darklang.Fluid.Slot.Filled(storedRoot)) |> Stdlib.List.findFirst(fun n -> bare(n) == bare(here)) with
+      | None -> Error("could not find this expression in the saved code")
+      | Some(stored) ->
+        let inside = nodesIn(Darklang.Fluid.Slot.Filled(stored))
+        let bound =
+          inside
+          |> Stdlib.List.filter(fun n -> Stdlib.Bool.not(isExpr(n)))
+          |> Stdlib.List.map(fun n -> textIn(n, "name"))
+
+        let uses =
+          inside
+          |> Stdlib.List.filter(fun n -> ofCase(n, "EVariable"))
+          |> Stdlib.List.filter(fun n -> Stdlib.Bool.not(Stdlib.List.contains(bound, textIn(n, "name"))))
+
+        let free = uses |> Stdlib.List.map(fun n -> textIn(n, "name")) |> Stdlib.List.unique
+        let idOf(n: Darklang.Fluid.Node): Int64 =
+          Stdlib.Int64.parse(textIn(n, "_id")) |> Stdlib.Result.withDefault(0)
+
+        let firstUse(name: String): Int64 =
+          uses |> Stdlib.List.findFirst(fun n -> textIn(n, "name") == name) |> Stdlib.Option.map(idOf) |> Stdlib.Option.withDefault(0)
+
+        let ids = Stdlib.List.prepend(Stdlib.List.map(free, firstUse), idOf(stored))
+        let found = LanguageTools.AtRestTypeChecker.Run.typesAt(branchId, fn, ids)
+        let typeOf(id: Int64): Option<String> =
+          found
+          |> Stdlib.List.findFirst(fun pair -> Stdlib.Tuple2.first(pair) == id)
+          |> Stdlib.Option.map(fun pair ->
+            LanguageTools.AtRestTypeChecker.staticTypeToStringWith(
+              (fun h -> Darklang.Cli.Packages.AtRestCheck.customTypeName(branchId, h)),
+              Stdlib.Tuple2.second(pair)))
+          |> Stdlib.Option.andThen(fun t -> if Stdlib.String.contains(t, "_") then None else Some(t))
+
+        let params = free |> Stdlib.List.map(fun name -> (name, typeOf(firstUse(name))))
+        match Stdlib.List.findFirst(params, fun p -> Stdlib.Option.isNone(Stdlib.Tuple2.second(p))), typeOf(idOf(stored)) with
+        | Some((name, _)), _ -> Error("could not tell the type of " + name)
+        | None, None -> Error("could not tell the type of this expression")
+        | None, Some(ret) ->
+          match Darklang.Fluid.PT.fromDoc(stored), Darklang.Cli.Classic.Model.load(s.canvas) with
+          | Error(e), _ -> Error(e)
+          | _, None -> Error("no canvas " + s.canvas)
+          | Ok(expr), Some(c) ->
+            let stem =
+              if ofCase(stored, "ERecordFieldAccess") then
+                textIn(stored, "field")
+              else if ofCase(stored, "EApply") then
+                match Darklang.Fluid.Node.slot(stored, "fn") with
+                | Some(Filled(f)) -> Stdlib.String.split(textIn(f, "name"), ".") |> Stdlib.List.last |> Stdlib.Option.withDefault("")
+                | _ -> ""
+              else
+                ""
+
+            let base = Darklang.Cli.Classic.Model.baseName(Darklang.Classic.Spec.Function(if stem == "" then "extracted" else stem))
+            let taken = fun nm ->
+              Stdlib.List.any(c.toplevels, fun t -> t.fnName == nm)
+              || Stdlib.Option.isSome(LanguageTools.Live.locationOfName(Darklang.Cli.Classic.Model.fullName(s.canvas, nm)))
+
+            let name =
+              Stdlib.List.range(1, 50)
+              |> Stdlib.List.map(fun i -> if i == 1 then base else base + Stdlib.display(i))
+              |> Stdlib.List.findFirst(fun nm -> Stdlib.Bool.not(taken(nm)))
+              |> Stdlib.Option.withDefault(base)
+
+            let header =
+              params
+              |> Stdlib.List.map(fun p ->
+                let (pn, pt) = p
+                pn + ": " + Stdlib.Option.withDefault(pt, ""))
+              |> Stdlib.String.join(", ")
+
+            let body = PrettyPrinter.ProgramTypes.expr(Darklang.Fluid.App.saveContext(location), expr)
+            let source =
+              "let " + name + "(" + header + "): " + ret + " =\n  "
+              + Stdlib.String.replaceAll(body, "\n", "\n  ")
+
+            let me = Darklang.Cli.Classic.Model.find(s.canvas, s.tlid)
+            let (x, y) =
+              match me with
+              | Some(t) -> (t.x + 620, t.y)
+              | None -> (-1, -1)
+
+            match Darklang.Cli.Classic.Model.add(state, s.canvas, Darklang.Classic.Spec.Function(name), x, y, Some(source)) with
+            | Error(e) -> Error(e)
+            | Ok(added) when Stdlib.Bool.not(added.saved.ok) -> Error("the new function did not save: " + added.saved.output)
+            | Ok(_) ->
+              match LanguageTools.Live.locationOfName(Darklang.Cli.Classic.Model.fullName(s.canvas, name)) with
+              | None -> Error("the new function is not in the store")
+              | Some(loc) ->
+                let full = Darklang.Cli.Classic.Model.fullName(s.canvas, name)
+                let modulePath = Stdlib.List.prepend(loc.modules, loc.owner)
+                match (Darklang.Cli.Packages.Query.searchExactMatch(branchId, modulePath, loc.name)).fns with
+                | [] -> Error("the new function is not in the store")
+                | [ item, ... ] ->
+                  match Darklang.Fluid.PT.fnNameResolution(full, LanguageTools.ProgramTypes.hashToString(item.entity.hash)) with
+                  | Error(e) -> Error(e)
+                  | Ok(nr) ->
+                    let args =
+                      match free with
+                      | [] -> [ LanguageTools.ProgramTypes.Expr.EUnit(Darklang.Fluid.PT.gid()) ]
+                      | _ -> Stdlib.List.map(free, fun v -> LanguageTools.ProgramTypes.Expr.EVariable(Darklang.Fluid.PT.gid(), v))
+
+                    let call =
+                      LanguageTools.ProgramTypes.Expr.EApply(
+                        Darklang.Fluid.PT.gid(),
+                        LanguageTools.ProgramTypes.Expr.EFnName(Darklang.Fluid.PT.gid(), nr, [], []),
+                        [],
+                        args)
+
+                    let st1 =
+                      Darklang.Fluid.Editor.commit(
+                        st,
+                        [ Darklang.Fluid.Edit.Replace(path, Darklang.Fluid.Slot.Filled(Darklang.Fluid.PT.toDoc(call))) ],
+                        Darklang.Fluid.Caret.afterNode(path))
+
+                    Ok({ st1 with message = "extracted as " + name })
+  | _ -> Error("put the caret on an expression to extract it")
 
 
 /// Classic saved as you typed. Called after a pause in typing: saves when the code is complete,

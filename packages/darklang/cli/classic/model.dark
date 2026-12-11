@@ -166,7 +166,12 @@ let baseName(spec: Spec): String =
   | Cron(name, _) -> "cron" + camelWords(name)
   | Worker(name) -> "worker" + camelWords(name)
   | Repl(name) -> "repl" + camelWords(name)
-  | Function(name) -> lowerFirst(camelWords(name))
+  | Function(name) ->
+    // a name that is already an identifier keeps its humps: `getAll`, not `getall`
+    let identifier =
+      Stdlib.String.toList(name) |> Stdlib.List.all(fun c -> Stdlib.Char.isAlphanumeric(c))
+
+    if identifier && name != "" then lowerFirst(name) else lowerFirst(camelWords(name))
   | UserType(name) -> camelWords(name)
   | Datastore(name) -> lowerFirst(camelWords(name))
 
