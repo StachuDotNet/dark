@@ -238,6 +238,28 @@ let sourceOn(branchId: Uuid, canvas: String, t: Toplevel): String =
   |> Stdlib.String.join("\n\n")
 
 
+
+/// <fn sourceOn>, laid out for <param width> columns: the workbench's preview pane.
+let sourceAt(branchId: Uuid, canvas: String, t: Toplevel, width: Int64): String =
+  declNames(t)
+  |> Stdlib.List.filterMap(fun pair ->
+    let (_, name) = pair
+    match LanguageTools.Live.locationOfName(fullName(canvas, name)) with
+    | Some(loc) ->
+      let modulePath = Stdlib.List.prepend(loc.modules, loc.owner)
+      let ctx =
+        { PrettyPrinter.ProgramTypes.Context.forModule(branchId, modulePath) with
+            width = width
+            preferredLocation = Some(loc) }
+
+      let found = Darklang.Cli.Packages.Query.searchExactMatch(branchId, modulePath, loc.name)
+      match found.fns, found.types with
+      | [ item, ... ], _ -> Some(PrettyPrinter.ProgramTypes.packageFn(ctx, item.entity))
+      | _, [ item, ... ] -> Some(PrettyPrinter.ProgramTypes.packageType(ctx, item.entity))
+      | _ -> None
+    | None -> None)
+  |> Stdlib.String.join("\n\n")
+
 // --- saving code: through the same path as `dark import` ---
 
 let captured(f: Unit -> 'a): ('a * String) =

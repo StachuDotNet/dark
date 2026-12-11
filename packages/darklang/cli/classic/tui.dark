@@ -62,7 +62,10 @@ let detail(state: Darklang.Cli.Workbench.State): List<String> =
       else
         [ "gone" ]
     | Some((canvas, t)) ->
-      let code = Darklang.Cli.Classic.Model.sourceOn(state.branchId, canvas, t)
+      // the preview pane gets what the list's 55% leaves, less its border and inset
+      let (w, _) = Darklang.Cli.Terminal.getSize()
+      let w = if w < 24 then 80 else w
+      let code = Darklang.Cli.Classic.Model.sourceAt(state.branchId, canvas, t, w - w * 55 / 100 - 4)
       let traces =
         Darklang.Cli.Classic.Exec.traces(canvas)
         |> Stdlib.List.filter(fun r -> r.tlid == t.id)
