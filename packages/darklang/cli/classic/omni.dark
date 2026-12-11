@@ -45,7 +45,7 @@ let candidates(canvas: String, q: String): List<Choice> =
         let label = Stdlib.String.toLowercase(Darklang.Cli.Classic.Command.describe(t))
         lower == "" || Stdlib.String.contains(label, lower))
       |> Stdlib.List.map(fun t ->
-        { choice("Jump to " + Stdlib.String.trim(Darklang.Cli.Classic.Command.describe(t)), "goto") with id = t.id })
+        { choice("Jump to: " + Stdlib.String.trim(Darklang.Cli.Classic.Command.describe(t)), "goto") with id = t.id })
 
   let creates =
     if text == "" then
@@ -55,7 +55,7 @@ let candidates(canvas: String, q: String): List<Choice> =
         match words with
         | [ m, r ] ->
           if Stdlib.List.contains(methods, Stdlib.String.toUppercase(m)) then
-            [ { choice("New " + Stdlib.String.toUppercase(m) + " handler at " + r, "add") with kind = "http", method = Stdlib.String.toUppercase(m), route = r } ]
+            [ { choice("New " + Stdlib.String.toUppercase(m) + " handler named " + r, "add") with kind = "http", method = Stdlib.String.toUppercase(m), route = r } ]
           else
             []
         | _ -> []
@@ -66,19 +66,19 @@ let candidates(canvas: String, q: String): List<Choice> =
         let https =
           methods
           |> Stdlib.List.map(fun m ->
-            { choice("New " + m + " handler at " + route, "add") with kind = "http", method = m, route = route })
+            { choice("New " + (if m == "GET" then "HTTP" else m) + " handler named " + route, "add") with kind = "http", method = m, route = route })
 
         Stdlib.List.flatten(
           [ Stdlib.List.take(https, 1)
-            [ { choice("New function " + ident, "add") with kind = "function", name = ident }
-              { choice("New REPL " + ident, "add") with kind = "repl", name = ident }
-              { choice("New worker " + ident, "add") with kind = "worker", name = ident }
-              { choice("New daily cron " + ident, "add") with kind = "cron", name = ident, interval = "Daily" }
-              { choice("New datastore " + typeName, "add") with kind = "db", name = typeName }
-              { choice("New type " + typeName, "add") with kind = "type", name = typeName } ]
+            [ { choice("New DB named " + typeName, "add") with kind = "db", name = typeName }
+              { choice("New Function named " + ident, "add") with kind = "function", name = ident }
+              { choice("New Worker named " + ident, "add") with kind = "worker", name = ident }
+              { choice("New Cron named " + ident, "add") with kind = "cron", name = ident, interval = "Daily" }
+              { choice("New REPL named " + ident, "add") with kind = "repl", name = ident }
+              { choice("New Type named " + typeName, "add") with kind = "type", name = typeName } ]
             Stdlib.List.drop(https, 1) ])
 
   let docs =
     if Stdlib.String.contains(text, ".") then [ { choice("Docs for " + text, "docs") with name = text } ] else []
 
-  Stdlib.List.take(Stdlib.List.flatten([ gotos, creates, docs ]), 14)
+  Stdlib.List.take(Stdlib.List.flatten([ creates, gotos, docs ]), 14)

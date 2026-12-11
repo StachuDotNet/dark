@@ -1,5 +1,6 @@
-/// The editor's sidebar as a Dark template: the page asks for it with the canvas and puts it in
-/// place. Buttons call the page's functions by name.
+/// The editor's sidebar and box headers as Dark templates, in Classic's markup (ViewSidebar.res,
+/// ViewHandler.res, TLMenu.res) so Classic's stylesheet applies as is. Buttons call the page's
+/// functions by name.
 module Darklang.Cli.Classic.Side
 
 let label(t: Darklang.Cli.Classic.Server.TlView): String =
@@ -22,49 +23,111 @@ let call(fn: String, args: List<String>): String =
   fn + "(" + (args |> Stdlib.List.map(fun a -> quote(a)) |> Stdlib.String.join(",")) + ")"
 
 
-let button(onclick: String, title: String, label: String): Stdlib.Html.Node =
-  let attrs = if title == "" then [ ("onclick", Some(onclick)) ] else [ ("onclick", Some(onclick)), ("title", Some(title)) ]
-  Stdlib.Html.htmlTagNode("button", attrs, [ Stdlib.Html.text(label) ])
+let el(tag: String, cls: String, attrs: List<(String * String)>, children: List<Stdlib.Html.Node>): Stdlib.Html.Node =
+  let all = if cls == "" then attrs else Stdlib.List.prepend(attrs, ("class", cls))
+  Stdlib.Html.htmlTagNode(tag, all |> Stdlib.List.map(fun a -> (Stdlib.Tuple2.first(a), Some(Stdlib.Tuple2.second(a)))), children)
 
 
-let muted(text: String): Stdlib.Html.Node =
-  Stdlib.Html.span([ ("class", Some("muted")) ], [ Stdlib.Html.text(text) ])
+let text(s: String): Stdlib.Html.Node = Stdlib.Html.text(s)
+
+/// Font Awesome, as Classic's `Icons.fontAwesome`
+let fa(name: String): Stdlib.Html.Node = el("i", "fa fa-" + name + " ", [], [])
+
+/// Classic's own icon font, `Icons.darkIcon`
+let di(name: String): Stdlib.Html.Node = el("i", "di di-" + name, [], [])
 
 
-let item(onclick: String, children: List<Stdlib.Html.Node>): Stdlib.Html.Node =
-  let attrs = if onclick == "" then [ ("class", Some("item")) ] else [ ("class", Some("item")), ("onclick", Some(onclick)) ]
-  Stdlib.Html.div(attrs, children)
+// --- the sidebar ---
+
+val entryCls: String = "flex justify-between cursor-pointer no-underline outline-none "
+
+let bullet(): Stdlib.Html.Node =
+  el(
+    "i",
+    "fa fa-circle text-xxs pl-0.25 pr-0.5 align-middle mb-[2px] inline-block text-transparent group-hover:text-sidebar-hover font-medium",
+    [],
+    [])
 
 
-let section(
-  title: String,
-  kind: String,
-  items: List<Stdlib.Html.Node>,
-  empty: String,
-  extra: List<Stdlib.Html.Node>)
-  : Stdlib.Html.Node =
-  let add = if kind == "" then [] else [ Stdlib.Html.text(" "), button(call("addKind", [ kind ]), "", "+") ]
-  let body = if items == [] && empty != "" then [ Stdlib.Html.div([ ("class", Some("muted")) ], [ Stdlib.Html.text(empty) ]) ] else items
-  Stdlib.Html.div(
-    [ ("class", Some("sec")) ],
-    Stdlib.List.flatten([ [ Stdlib.Html.h4([], Stdlib.List.prepend(add, Stdlib.Html.text(title))) ], body, extra ]))
+/// One row of a category: a link that jumps to the toplevel, with the HTTP verb on the right.
+let entry(onclick: String, name: String, verb: String, secondary: Bool, extra: List<Stdlib.Html.Node>): Stdlib.Html.Node =
+  let verbNode =
+    if verb == "" then
+      []
+    else
+      [ el("span", "text-http-" + Stdlib.String.toLowercase(verb) + " ml-4", [], [ text(verb) ]) ]
+
+  el(
+    "div",
+    "mt-1.25 flex",
+    [],
+    [ el(
+        "span",
+        "group inline-block group/sidebar-addbutton w-full",
+        [],
+        [ el(
+            "a",
+            entryCls + (if secondary then "text-sidebar-secondary" else "text-sidebar-primary"),
+            [ ("href", "#"), ("onclick", onclick + ";return false") ],
+            Stdlib.List.flatten([ [ el("span", "", [], [ bullet(), text(name) ]) ], verbNode, extra ])) ]) ])
+
+
+let empty(what: String): Stdlib.Html.Node =
+  el("div", "ml-3 text-sidebar-secondary", [], [ text(what) ])
+
+
+/// A category: the icon in the rail, a "+" when it can make one, and the list that opens on hover.
+let category(title: String, icon: Stdlib.Html.Node, add: String, entries: List<Stdlib.Html.Node>, emptyText: String): Stdlib.Html.Node =
+  let plus =
+    if add == "" then
+      []
+    else
+      [ el(
+          "div",
+          "text-xs text-grey8 absolute right-0.5 top-4 hover:text-sidebar-hover cursor-pointer",
+          [ ("onclick", add) ],
+          [ fa("plus-circle") ]) ]
+
+  let body = if entries == [] then [ empty(emptyText) ] else entries
+
+  el(
+    "div",
+    "pb-5 text-center relative group/sidebar-category",
+    [],
+    [ el(
+        "div",
+        "m-0 relative",
+        [],
+        Stdlib.List.prepend(
+          plus,
+          el(
+            "div",
+            "text-grey5 duration-200 text-2xl group-hover/sidebar-category:text-3xl pr-1 w-full h-9 text-center box-border",
+            [ ("title", title), ("role", "img") ],
+            [ icon ])))
+      el(
+        "div",
+        "absolute -top-5 left-14 pt-1.5 pb-3 px-2.5 box-border min-w-[20rem] max-w-[40rem] max-h-96 bg-sidebar-bg shadow-[2px_2px_2px_0_var(--black1)] z-[1] overflow-y-scroll w-max text-left hidden group-hover/sidebar-category:block",
+        [],
+        Stdlib.List.prepend(
+          body,
+          el("span", "block text-grey8 tracking-wide font-heading pb-1.5 text-lg text-center", [], [ text(title) ]))) ])
 
 
 let toplevels(v: Darklang.Cli.Classic.Server.CanvasView, kind: String): List<Stdlib.Html.Node> =
   v.toplevels
   |> Stdlib.List.filter(fun t -> t.kind == kind)
   |> Stdlib.List.map(fun t ->
-    let note =
+    let (name, verb) =
       match t.kind with
-      | "worker" -> [ Stdlib.Html.text(" "), muted("(" + Stdlib.display(t.pending) + (if t.paused then ", paused" else "") + ")") ]
-      | "db" -> [ Stdlib.Html.text(" "), muted("(" + Stdlib.display(t.count) + ")") ]
-      // Classic's usage count: how many toplevels call it
-      | "function" ->
-        let n = Stdlib.List.length(t.usedBy)
-        [ Stdlib.Html.text(" "), muted("(" + Stdlib.display(n) + (if n == 1 then " use)" else " uses)")) ]
-      | _ -> []
+      | "http" -> (t.route, t.method)
+      | "worker" -> (t.name + (if t.paused then " (paused)" else ""), "")
+      | "db" -> (t.name + " (" + Stdlib.display(t.count) + ")", "")
+      | _ -> (t.name, "")
 
-    item(call("focusTl", [ t.id ]), Stdlib.List.prepend(note, Stdlib.Html.text(label(t)))))
+    // Classic greyed functions nothing calls
+    let unused = (t.kind == "function" || t.kind == "type") && t.usedBy == []
+    entry(call("focusTl", [ t.id ]), name, verb, unused, []))
 
 
 /// Classic's Packages section: here, what canvas code calls (`Darklang.Classic` and its `DB`), read
@@ -86,7 +149,7 @@ let packages(): List<Stdlib.Html.Node> =
 
   Stdlib.List.concat(fnsIn([ "Darklang", "Classic" ]), fnsIn([ "Darklang", "Classic", "DB" ]))
   |> Stdlib.List.map(fun name ->
-    item(call("docs", [ name ]), [ Stdlib.Html.text(Stdlib.String.replaceAll(name, "Darklang.", "")) ]))
+    entry(call("docs", [ name ]), Stdlib.String.replaceAll(name, "Darklang.", ""), "", false, []))
 
 
 let render(v: Darklang.Cli.Classic.Server.CanvasView): Stdlib.Html.Node =
@@ -94,140 +157,193 @@ let render(v: Darklang.Cli.Classic.Server.CanvasView): Stdlib.Html.Node =
     v.notFounds
     |> Stdlib.List.map(fun n ->
       let args = [ n.space, n.method, n.path ]
-      let what = if n.space == "HTTP" then n.method else n.space
-      // the path gives way, the buttons stay
-      Stdlib.Html.div(
-        [ ("class", Some("item nf")) ],
-        [ Stdlib.Html.span(
-            [ ("class", Some("t")), ("title", Some(n.space + " " + n.method + " " + n.path)) ],
-            [ Stdlib.Html.text(what + " " + n.path + " ")
-              muted("×" + Stdlib.display(n.count)) ])
-          button(call("from404", args), "make the handler", "+")
-          button(call("del404", args), "drop it", "−") ]))
+      let name = if n.space == "HTTP" then n.path else n.space + " " + n.path
+      let verb = if n.space == "HTTP" then [ el("span", "text-http-" + Stdlib.String.toLowercase(n.method) + " ml-4", [], [ text(n.method) ]) ] else []
+      let plus =
+        el(
+          "div",
+          "ml-1.5 group-hover/sidebar-addbutton:text-sidebar-hover inline-block text-grey8 hover:text-sidebar-hover cursor-pointer",
+          [ ("title", "make the handler"), ("onclick", call("from404", args)) ],
+          [ fa("plus-circle") ])
+
+      el(
+        "div",
+        "mt-1.25 flex",
+        [],
+        [ el(
+            "div",
+            "mr-3 text-sidebar-secondary hover:text-sidebar-hover cursor-pointer",
+            [ ("title", "drop it"), ("onclick", call("del404", args)) ],
+            [ fa("minus-circle") ])
+          el(
+            "span",
+            "group inline-block group/sidebar-addbutton w-full",
+            [],
+            [ el(
+                "span",
+                "cursor-pointer flex justify-between",
+                [ ("title", "×" + Stdlib.display(n.count)) ],
+                [ text(name), el("span", "", [], Stdlib.List.concat(verb, [ plus ])) ]) ]) ]))
 
   let statics =
     v.statics
     |> Stdlib.List.map(fun name ->
-      item(
-        "",
-        [ Stdlib.Html.a(
-            [ ("href", Some("/x/" + v.name + "/static/" + name)), ("target", Some("_blank")) ],
-            [ Stdlib.Html.text(name) ]) ]))
+      entry("window.open('/x/" + v.name + "/static/" + name + "')", name, "", false, []))
 
   let secrets =
     v.secrets
     |> Stdlib.List.map(fun name ->
-      item("", [ Stdlib.Html.text(name + " "), button(call("delSecret", [ name ]), "", "−") ]))
+      el(
+        "div",
+        "flex relative justify-between items-center flex-row flex-nowrap w-80 ml-1 mr-1 mb-2.5",
+        [],
+        [ el(
+            "div",
+            "group border border-solid border-sidebar-secondary pt-1 rounded-sm text-sidebar-primary w-72 hover:cursor-pointer hover:text-sidebar-hover hover:border-sidebar-hover",
+            [],
+            [ el("span", "text-xs no-underline box-border px-1.5 py-0 overflow-hidden inline-block", [], [ text(name) ]) ])
+          el("div", "text-base hover:text-sidebar-hover", [ ("title", "delete"), ("onclick", call("delSecret", [ name ])) ], [ fa("times") ]) ]))
 
   let deleted =
     v.deleted
     |> Stdlib.List.map(fun t ->
-      item(
-        "",
-        [ Stdlib.Html.text(t.kind + " " + label(t) + " ")
-          button(call("restore", [ t.id ]), "", "restore")
-          Stdlib.Html.text(" ")
-          button(call("forget", [ t.id ]), "delete forever", "✕") ]))
+      let restore =
+        el("div", "ml-1.5 inline-block text-grey8 hover:text-sidebar-hover cursor-pointer", [ ("title", "restore"), ("onclick", call("restore", [ t.id ])) ], [ fa("redo") ])
 
-  Stdlib.Html.div(
+      let forget =
+        el("div", "ml-1.5 inline-block text-grey8 hover:text-sidebar-hover cursor-pointer", [ ("title", "delete forever"), ("onclick", call("forget", [ t.id ])) ], [ fa("times") ])
+
+      el(
+        "div",
+        "mt-1.25 flex",
+        [],
+        [ el("span", "group inline-block w-full", [], [ el("span", "flex justify-between text-sidebar-primary", [], [ text(t.kind + " " + label(t)), el("span", "", [], [ restore, forget ]) ]) ]) ]))
+
+  el(
+    "div",
+    "",
     [],
-    [ section("HTTP", "http", toplevels(v, "http"), "", [])
-      section("Cron", "cron", toplevels(v, "cron"), "", [])
-      section("Workers", "worker", toplevels(v, "worker"), "", [])
-      section("REPLs", "repl", toplevels(v, "repl"), "", [])
-      section("Datastores", "db", toplevels(v, "db"), "", [])
-      section("Functions", "function", toplevels(v, "function"), "", [])
-      section("Types", "type", toplevels(v, "type"), "", [])
-      section("404s", "", notFounds, "none", [])
-      section("Static assets", "", statics, "dark classic static " + v.name + " FILE", [])
-      section("Secret keys", "", secrets, "", [ button("addSecret()", "", "Add secret key") ])
-      section("Deleted", "", deleted, "none", [])
-      Stdlib.Html.htmlTagNode(
-        "details",
-        [ ("class", Some("sec")) ],
-        Stdlib.List.prepend(packages(), Stdlib.Html.htmlTagNode("summary", [], [ Stdlib.Html.h4([], [ Stdlib.Html.text("Packages") ]) ]))) ])
+    [ category("HTTP", di("http"), call("addKind", [ "http" ]), toplevels(v, "http"), "No HTTP handlers")
+      category("Worker", fa("wrench"), call("addKind", [ "worker" ]), toplevels(v, "worker"), "No workers")
+      category("Cron", di("cron"), call("addKind", [ "cron" ]), toplevels(v, "cron"), "No crons")
+      category("REPL", fa("terminal"), call("addKind", [ "repl" ]), toplevels(v, "repl"), "No REPLs")
+      category("Datastores", di("db"), call("addKind", [ "db" ]), toplevels(v, "db"), "No datastores")
+      category("Functions", di("fn"), call("addKind", [ "function" ]), toplevels(v, "function"), "No functions")
+      category("Types", di("types"), call("addKind", [ "type" ]), toplevels(v, "type"), "No types")
+      category("404s", di("fof"), "", notFounds, "No 404s")
+      category("Deleted", di("deleted"), "", deleted, "No deleted toplevels")
+      category("Package Manager", fa("box-open"), "", packages(), "No Packages")
+      category("Secret Keys", fa("user-secret"), "addSecret()", secrets, "No secret keys")
+      category("Static Assets", fa("file"), "", statics, "dark classic static " + v.name + " FILE") ])
 
 
-let option(value: String, selected: Bool): Stdlib.Html.Node =
-  let attrs = if selected then [ ("selected", None) ] else []
-  Stdlib.Html.htmlTagNode("option", attrs, [ Stdlib.Html.text(value) ])
+// --- a box's header ---
+
+/// Classic's ☰ menu (TLMenu.res): each item an icon and a title.
+let menu(items: List<(String * String * String)>): Stdlib.Html.Node =
+  el(
+    "div",
+    "more-actions",
+    [ ("onmouseleave", "this.classList.remove('show')") ],
+    [ el("div", "toggle-btn", [ ("onclick", "this.parentElement.classList.toggle('show')") ], [ fa("bars") ])
+      el(
+        "div",
+        "actions",
+        [],
+        items
+        |> Stdlib.List.map(fun i ->
+          let (icon, title, onclick) = i
+          el("div", "item", [ ("onclick", "this.closest('.more-actions').classList.remove('show');" + onclick) ], [ fa(icon), text(title) ]))) ])
 
 
-let select(onchange: String, options: List<String>, current: String): Stdlib.Html.Node =
-  Stdlib.Html.htmlTagNode(
-    "select",
-    [ ("onchange", Some(onchange)) ],
-    options |> Stdlib.List.map(fun o -> option(o, o == current)))
+/// A part of a spec, editable in place: a click puts an input there (`editSpec` in the page).
+let blankOr(cls: String, id: String, field: String, value: String): Stdlib.Html.Node =
+  el("div", cls + " blankOr", [ ("onclick", call("editSpec", [ id, field ]) + ";event.stopPropagation()") ], [ text(if value == "" then " " else value) ])
 
 
-let input(size: Int64, value: String, onchange: String): Stdlib.Html.Node =
-  Stdlib.Html.htmlTagNode(
-    "input",
-    [ ("size", Some(Stdlib.display(size))), ("value", Some(value)), ("onchange", Some(onchange)) ],
-    [])
-
-
-/// `setSpec('<id>',{<field>:this.value})`
-let setSpec(id: String, field: String): String =
-  "setSpec('" + id + "',{" + field + ":this.value})"
-
-
-/// A toplevel's header: its kind, its spec as fields to edit, and its buttons.
+/// A toplevel's header: Classic's spec header, kind colour, editable spec, ↻ and ☰.
 let header(canvas: String, t: Darklang.Cli.Classic.Server.TlView): Stdlib.Html.Node =
-  let spec =
-    match t.kind with
-    | "http" ->
-      [ select(setSpec(t.id, "method"), [ "GET", "POST", "PUT", "PATCH", "DELETE" ], t.method)
-        Stdlib.Html.text(" ")
-        input(22, t.route, setSpec(t.id, "route")) ]
-    | "cron" ->
-      [ input(12, t.name, setSpec(t.id, "name"))
-        Stdlib.Html.text(" ")
-        select(
-          setSpec(t.id, "interval"),
-          [ "Every 1min", "Every 1hr", "Every 12hrs", "Daily", "Weekly", "Fortnightly" ],
-          t.interval) ]
-    | "worker" -> [ input(16, t.name, setSpec(t.id, "name")) ]
-    | "repl" -> [ input(16, t.name, setSpec(t.id, "name")) ]
-    | "function" -> [ input(16, t.name, setSpec(t.id, "name")) ]
-    | "type" -> [ input(16, t.name, setSpec(t.id, "name")) ]
-    | _ -> [ Stdlib.Html.text(t.name) ]
+  let common =
+    [ ("code", "Edit as text", call("toggleText", [ t.id ]))
+      ("undo", "Undo: step back a version", call("undo", [ t.id ]))
+      ("redo", "Redo", call("redo", [ t.id ]))
+      ("times", "Delete", call("del", [ t.id ])) ]
 
-  let byKind =
-    match t.kind with
-    | "http" ->
-      let openTab =
-        if t.method == "GET" && Stdlib.Bool.not(Stdlib.String.contains(t.route, ":")) then
-          [ button(call("window.open", [ "/x/" + canvas + t.route ]), "open in a new tab", "↗") ]
-        else
-          []
+  let trigger(title: String, onclick: String): Stdlib.Html.Node =
+    el("div", "handler-trigger", [ ("title", title), ("onclick", onclick) ], [ fa("redo") ])
 
-      Stdlib.List.flatten(
-        [ [ button(call("replay", [ t.id ]), "replay the selected trace", "▶") ]
-          openTab
-          [ button(call("curl", [ t.id ]), "copy request as curl", "curl") ] ])
-    | "cron" -> [ button(call("run", [ t.id ]), "run", "▶") ]
-    | "repl" -> [ button(call("run", [ t.id ]), "run", "▶") ]
-    | "function" -> [ button(call("execFn", [ t.id ]), "execute", "▶") ]
-    | "worker" ->
-      [ muted(Stdlib.display(t.pending) + " pending")
-        button("pause('" + t.id + "'," + (if t.paused then "false" else "true") + ")", "", if t.paused then "Run" else "Pause")
-        button(call("emit", [ t.name ]), "emit an event", "emit") ]
-    | "db" ->
-      [ muted(Stdlib.display(t.count) + " entries")
-        button(call("rows", [ t.id, t.name ]), "", "rows") ]
-    | _ -> []
+  let handler(cls: String, space: String, modifier: Option<Stdlib.Html.Node>, name: Stdlib.Html.Node, actions: List<Stdlib.Html.Node>): Stdlib.Html.Node =
+    let typ =
+      match modifier with
+      | Some(m) -> [ el("div", "space blankOr", [], [ text(space) ]), el("div", "modifier", [], [ m ]) ]
+      | None -> [ el("div", "space blankOr", [], [ text(space) ]) ]
 
-  let always =
-    [ button(call("toggleText", [ t.id ]), "edit as text / structurally", "text")
-      button(call("undo", [ t.id ]), "undo: step this code back a version", "↶")
-      button(call("redo", [ t.id ]), "redo: put back what the last undo took", "↷")
-      button(call("del", [ t.id ]), "delete", "✕") ]
+    el(
+      "div",
+      "spec-header " + cls,
+      [ ("data-id", t.id) ],
+      [ el("div", "toplevel-type", [], typ), name, el("div", "handler-actions", [], actions) ])
 
-  Stdlib.Html.div(
-    [ ("class", Some("hd")), ("data-id", Some(t.id)) ],
-    Stdlib.List.flatten(
-      [ [ Stdlib.Html.span([ ("class", Some("kind k-" + t.kind)) ], [ Stdlib.Html.text(Stdlib.String.toUppercase(t.kind)) ])
-          Stdlib.Html.span([ ("class", Some("spec")) ], spec) ]
-        byKind
-        always ]))
+  match t.kind with
+  | "http" ->
+    let openTab =
+      if t.method == "GET" && Stdlib.Bool.not(Stdlib.String.contains(t.route, ":")) then
+        [ ("external-link-alt", "Open in new tab", call("window.open", [ "/x/" + canvas + t.route ])) ]
+      else
+        []
+
+    let items =
+      Stdlib.List.flatten([ openTab, [ ("copy", "Copy request as cURL", call("curl", [ t.id ])) ], common ])
+
+    handler(
+      "http-" + Stdlib.String.toLowercase(t.method),
+      "HTTP",
+      Some(blankOr("modifier", t.id, "method", t.method)),
+      blankOr("toplevel-name", t.id, "route", t.route),
+      [ trigger("Replay this execution", call("replay", [ t.id ])), menu(items) ])
+  | "cron" ->
+    handler(
+      "cron",
+      "CRON",
+      Some(blankOr("modifier", t.id, "interval", t.interval)),
+      blankOr("toplevel-name", t.id, "name", t.name),
+      [ trigger("Run", call("run", [ t.id ])), menu(common) ])
+  | "worker" ->
+    let items = Stdlib.List.prepend(common, ("play", "Emit an event", call("emit", [ t.name ])))
+    handler(
+      "worker",
+      "WORKER",
+      None,
+      blankOr("toplevel-name", t.id, "name", t.name),
+      [ trigger("Replay this execution", call("replay", [ t.id ])), menu(items) ])
+  | "repl" ->
+    handler("repl", "REPL", None, blankOr("toplevel-name", t.id, "name", t.name), [ trigger("Run", call("run", [ t.id ])), menu(common) ])
+  | "db" ->
+    let items = Stdlib.List.prepend(common, ("database", "Show entries", call("rows", [ t.id, t.name ])))
+    el(
+      "div",
+      "spec-header lock",
+      [ ("data-id", t.id) ],
+      [ el("span", "toplevel-type", [], [ fa("database"), text("DB") ])
+        el("span", "toplevel-name", [], [ text(t.name), el("span", "version", [], [ text(" (" + Stdlib.display(t.count) + ")") ]) ])
+        el("div", "menu", [], [ menu(items) ]) ])
+  | _ ->
+    // functions and types: Classic's fn header, the code below carries the parameters
+    let icon = if t.kind == "type" then di("type") else di("fn")
+    let exec =
+      if t.kind == "function" then
+        [ el("div", "execution-button is-ready", [ ("title", "Click to execute function"), ("onclick", call("execFn", [ t.id ])) ], [ fa("redo") ]) ]
+      else
+        []
+
+    el(
+      "div",
+      "fn-header",
+      [],
+      [ el(
+          "div",
+          "spec-header",
+          [ ("data-id", t.id) ],
+          [ icon
+            blankOr("fn-name-content", t.id, "name", t.name)
+            el("div", "fn-actions", [], Stdlib.List.concat(exec, [ el("div", "menu", [], [ menu(common) ]) ])) ]) ])

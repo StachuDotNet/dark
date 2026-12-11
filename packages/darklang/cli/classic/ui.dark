@@ -1,103 +1,67 @@
 /// The Classic editor in the browser: canvas, sidebar, omnibox, trace dots, live values, and Fluid
-/// for the code. Its three files are package values, served by `dark classic` from the store at
-/// `/a/<canvas>`, `/assets/classic.css` and `/assets/classic.js`.
+/// for the code. It is Classic's page: its markup and class names, styled by Classic's own
+/// stylesheet (`Assets.appCss`). Its files are package values, served by `dark classic` from the
+/// store at `/a/<canvas>`, `/assets/app.css`, `/assets/fonts.css`, `/assets/classic.css` and
+/// `/assets/classic.js`.
 module Darklang.Cli.Classic.Ui
 
+/// The few things Classic's stylesheet has no rule for: the caret Fluid draws, the text fallback,
+/// the canvas menu and the docs panel.
 val css: String =
-  """/* Classic's palette and shapes (client/styles/_variables.scss, _canvas.scss, _fluid.scss) */
-:root{--black1:#181818;--black2:#282828;--black3:#383838;--grey1:#484848;--grey2:#585858;--grey3:#686868;--grey5:#888;--grey8:#b8b8b8;--white1:#d8d8d8;--white2:#e8e8e8;
---red:#ab4642;--orange:#dc9656;--yellow:#f7ca88;--green:#a1b56c;--cyan:#86c1b9;--blue:#7cafc2;--purple:#b18bba;--pink:#d5839d;
---get:var(--green);--post:var(--blue);--put:var(--orange);--patch:var(--purple);--delete:#c8635f;--cron:var(--yellow);--queue:var(--cyan);--repl:var(--pink);--fn:#7ecbc0;--db:#a1887f;
---blank:#353535;--string:#c5a8cc;--code:13.33px}
-*{box-sizing:border-box}
-body{margin:0;font:13px/1.4 "Source Sans Pro",-apple-system,system-ui,sans-serif;background:var(--grey1);color:var(--grey8);overflow:hidden}
-#top{height:34px;background:var(--black1);display:flex;align-items:center;gap:10px;padding:0 12px;color:var(--grey8)}
-#top b{color:var(--white2);font-weight:600;letter-spacing:.5px}
-#side{position:absolute;top:34px;left:0;bottom:0;width:240px;background:#404040;overflow:auto;padding:8px 6px;border-right:1px solid var(--black3)}
-#canvas{position:absolute;top:34px;left:240px;right:0;bottom:0;overflow:hidden;cursor:grab;background:var(--grey1)}
-#world{position:absolute;left:0;top:0}
-.sec{margin:4px 0 12px}
-.sec h4{margin:0 0 4px;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.6px;color:var(--white1);display:flex;justify-content:space-between;align-items:center}
-.sec h4 button{font-size:11px;padding:0 6px;border-radius:50%;width:18px;height:18px;line-height:14px}
-.item{padding:2px 6px;border-radius:2px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--grey8);font-family:monaco,"Fira Mono",monospace;font-size:12px}
-.item:hover{color:var(--yellow)}
-details.sec summary{list-style:none;cursor:pointer}details.sec summary h4{display:inline}details.sec summary::-webkit-details-marker{display:none}
-.item.nf{display:flex;align-items:center;gap:4px}.item.nf .t{flex:1;overflow:hidden;text-overflow:ellipsis}
-.tl{position:absolute;width:540px;background:var(--black2);border-radius:3px;box-shadow:0 1px 4px #0006}
-.tl.sel{box-shadow:0 0 0 1px var(--blue),0 1px 6px #000a}
-.hd{padding:4px 8px;cursor:move;display:flex;gap:6px;align-items:center;border-bottom:1px solid var(--black3);font-family:monaco,monospace;font-size:12px}
-.kind{font-size:10px;font-weight:bold;padding:1px 5px;border-radius:2px;color:var(--black2)}
-.k-http{background:var(--get)}.k-cron{background:var(--cron)}.k-worker{background:var(--queue)}.k-repl{background:var(--repl)}.k-function{background:var(--fn)}.k-type{background:var(--grey8)}.k-db{background:var(--db)}
-.tl.m-POST .k-http{background:var(--post)}.tl.m-PUT .k-http{background:var(--put)}.tl.m-PATCH .k-http{background:var(--patch)}.tl.m-DELETE .k-http{background:var(--delete)}
-.spec{flex:1}
-.hd button{font-size:11px}
-.bd{display:flex}
-.dots{width:14px;padding:6px 2px;display:flex;flex-direction:column;gap:3px}
-.dot{width:8px;height:8px;border-radius:50%;background:var(--grey3);cursor:pointer}
-.dot.ok{background:var(--green)}.dot.err{background:var(--red)}.dot.on{outline:2px solid var(--white2)}
-.main{flex:1;min-width:0}
-textarea{width:100%;overflow:auto;min-height:60px;background:var(--black2);color:var(--grey8);border:0;font:var(--code)/18px monaco,"Fira Mono",monospace;padding:6px 8px;resize:vertical;outline:none;white-space:pre;tab-size:2}
-textarea.dirty{background:#2c2a2e}
-.fluid{position:relative;outline:none;padding:6px 8px;cursor:text}
-.fluid:focus{background:#262626}
-.fl-doc{margin:0;font:var(--code)/18px monaco,"Fira Mono",monospace;white-space:pre;color:var(--grey8)}
-.fl-keyword{color:var(--white2)}.fl-punct{color:var(--grey5)}.fl-literal{color:var(--string)}.fl-name{color:var(--white1)}
-.fl-hole{background:var(--blank);color:var(--grey3);border-radius:2px;font-style:italic}.fl-partial{color:var(--yellow);background:#3a3422}.fl-dim{color:var(--grey3)}.fl-error{color:#ff8a80;text-decoration:underline wavy var(--red)}
-.fl-caret{display:inline-block;width:0;height:16px;margin-right:-1px;border-left:1.5px solid var(--yellow);vertical-align:-3px;animation:blink 1s steps(1) infinite}
-.fluid:not(:focus) .fl-caret{display:none}
+  """#canvas{position:absolute;left:0;top:0}
+.omnibox{z-index:20001}
+#app .fluid-editor{outline:none;cursor:text}
+#app .fluid-editor .fluid-tokens{white-space:pre}
+.fl-caret{display:inline-block;width:0;height:15px;margin-right:-1px;border-left:1px solid #e8e8e8;vertical-align:-3px;animation:blink 1s steps(1) infinite}
+.fl-nav .fl-caret{border-left:2px solid #7cafc2;animation:none}
+.fluid-editor:not(:focus) .fl-caret{display:none}
 @keyframes blink{50%{opacity:0}}
-.fl-menu{display:none;position:absolute;z-index:5;min-width:260px;max-height:240px;overflow:auto;background:var(--black1);border:1px solid var(--grey2);font:12px monaco,monospace}
-.fl-item{display:flex;justify-content:space-between;gap:12px;padding:1px 8px;color:var(--grey8)}
-.fl-item.on{background:#1c2e4a;color:var(--white2)}
-.fl-detail{color:var(--grey5)}
-.fl-faded{opacity:.4}
-#side a{color:inherit}
-.used{font:11px monaco,monospace;color:var(--grey8);padding:2px 0}.used a{color:var(--blue,#6ab0f3);cursor:pointer;margin-right:2px}
-.fl-live{display:none;position:absolute;z-index:4;max-width:560px;max-height:260px;overflow:auto;white-space:pre;background:var(--black3);color:var(--white1);border-left:2px solid var(--yellow);padding:1px 6px;font:12px monaco,monospace;box-shadow:0 1px 4px #0008}
-.fl-live.now{border-left-color:var(--blue)}
-.fl-status{font:11px monaco,monospace;padding:0 8px 3px;color:var(--grey5)}
-.fl-mode{color:var(--blue)}.fl-dirty{color:var(--orange)}
-.out{font:11px/1.4 monaco,monospace;white-space:pre-wrap;padding:4px 8px;color:var(--grey8);max-height:260px;overflow:auto;border-top:1px solid var(--black3)}
-.out:empty{display:none}
-.out.err{color:#ff8a80}
-.trace{font:11px monaco,monospace;padding:4px 8px;background:var(--black3);white-space:pre-wrap;color:var(--white1)}
-.live{color:var(--white1);white-space:pre;overflow:auto;max-height:300px}
-.live .unrun{opacity:.35}
-button{background:var(--black3);color:var(--grey8);border:1px solid var(--grey2);border-radius:2px;cursor:pointer}
-button:hover{color:var(--yellow)}
-input,select{background:var(--black2);color:var(--grey8);border:1px solid var(--grey2);border-radius:2px;padding:1px 4px;font:12px monaco,monospace}
-#omni{position:fixed;top:80px;left:50%;transform:translateX(-50%);width:540px;background:var(--black2);border:1px solid var(--blue);border-radius:3px;padding:8px;display:none;z-index:10}
-#omni input{width:100%;font-size:15px;padding:6px}
-#docs{position:fixed;right:20px;top:50px;width:640px;max-height:80vh;overflow:auto;background:var(--black2);border:1px solid var(--grey3);border-radius:3px;padding:8px;display:none;z-index:9;font:12px monaco,monospace}
-.omni-item{padding:3px 8px;font:13px monaco,monospace;color:var(--grey8);cursor:pointer}
-.omni-item.on{background:#1c2e4a;color:var(--white2)}
-#omni .hint{color:var(--grey5);font-size:11px;margin-top:5px;white-space:pre}
-.muted{color:var(--grey5)}
-table{border-collapse:collapse;font:11px monaco,monospace}
-td,th{border:1px solid var(--black3);padding:2px 5px;text-align:left}
+.fluid-editor:not(:focus) #fluid-dropdown,.fluid-editor:not(:focus) .command-palette{display:none}
+#app .fluid-editor #fluid-dropdown{position:absolute;top:100%;left:0;z-index:1000}
+#app .toplevel textarea{width:100%;min-height:60px;background:#282828;color:#e8e8e8;border:0;font:13.33px/1.4 "Fira Mono",monospace;padding:4px;resize:vertical;outline:none;white-space:pre;tab-size:2}
+#app .toplevel textarea.dirty{background:#2c2a2e}
+.return-value .out{white-space:pre-wrap}
+.return-value .out.err{color:#ab4642}
+.return-value details summary{cursor:pointer;color:#888}
+.return-value .unrun{opacity:.35}
+.return-value table{border-collapse:collapse}
+.return-value td,.return-value th{border:1px solid #484848;padding:1px 4px;text-align:left}
+#canvas .node:not(.selected) .use-wrapper{display:none}
+.spec-header input.spec-edit{background:#181818;color:#e8e8e8;border:1px solid #585858;font:inherit;font-size:8pt;padding:0 2px;width:16ch}
+#canvas-menu{display:none;padding:6px 8px;background:#383838;flex-direction:column;align-items:flex-end;gap:6px;font-size:12px}
+.group:hover #canvas-menu{display:flex}
+#canvas-menu a,#canvas-menu span{color:#d8d8d8;cursor:pointer}
+#canvas-menu a:hover{color:#b18bba}
+#canvas-menu select{background:#282828;color:#d8d8d8;border:1px solid #585858}
+#canvas-menu .keys{color:#888;white-space:pre;text-align:left;font-size:11px}
+.avatar{width:3rem;height:3rem;border:3px solid #b18bba;border-radius:50%;background:#585858;color:#e8e8e8;display:flex;align-items:center;justify-content:center;font-size:18px;margin-left:auto}
+#docs{position:fixed;right:20px;top:60px;width:640px;max-height:80vh;overflow:auto;background:#282828;border:1px solid #585858;padding:8px;display:none;z-index:20001;font-size:12px;color:#d8d8d8;white-space:pre}
 """
 
 
 val js: String =
   """const canvasName = (location.pathname.match(/^\/a\/([^/]+)/)||[])[1] || null;
 let fluid = {}, textMode = {};
-let state = null, selTrace = {}, pan = {x:0,y:0}, live = {}, outputs = {};
+let state = null, selTrace = {}, pan = {x:80,y:20}, live = {}, outputs = {}, selected = null;
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const defaults = {id:"",kind:"",method:"",route:"",name:"",interval:"",x:0,y:0,code:"",args:[],traceId:"",paused:false,value:"",space:"",path:"",from:""};
+const HANDLERS = ["http","cron","worker","repl"];
 async function post(path, body){
   const r = await fetch(path,{method:"POST",body:JSON.stringify(Object.assign({},defaults,body||{}))});
   const t = await r.text(); try { return JSON.parse(t) } catch(e) { return {ok:false,output:t} }
 }
 async function api(path, body){ return post("/api/c/"+canvasName+"/"+path, body) }
 function canvasHost(){ return canvasName+".localhost:"+location.port }
+// Classic's toast: a short message near the top
+function toast(text){ const t = $(".toast"); t.textContent = text; t.classList.remove("show"); void t.offsetWidth; t.classList.add("show") }
 async function load(){
   if(!canvasName){
     const list = await (await fetch("/api/canvases")).json();
-    $("#world").innerHTML = '<div style="position:absolute;left:40px;top:40px;width:400px"><h2>Canvases</h2>'+
-      list.map(c=>'<div class="item"><a style="color:#c9a0ff" href="/a/'+c+'">'+c+'</a></div>').join("")+
-      '<p class="muted">Open /a/&lt;name&gt; to make a canvas, as in Classic.</p></div>';
-    $("#side").innerHTML=""; return;
+    $("#world").innerHTML = '<div class="node" style="left:100px;top:60px"><div class="toplevel"><div class="spec-header repl"><div class="toplevel-type"><div class="space">CANVASES</div></div></div>'+
+      list.map(c=>'<div><a href="/a/'+c+'">'+c+'</a></div>').join("")+
+      '<div style="color:#888;margin-top:6px">Open /a/&lt;name&gt; to make a canvas.</div></div></div>';
+    $("#sidebar-left").innerHTML=""; return;
   }
   const r = await fetch("/api/c/"+canvasName);
   if(!r.ok){ document.body.innerHTML = "<pre>"+esc(await r.text())+"</pre>"; return }
@@ -108,15 +72,24 @@ async function refresh(){
   if(!canvasName) return;
   const r = await fetch("/api/c/"+canvasName); if(!r.ok) return;
   const next = await r.json();
-  const changedSet = JSON.stringify(next.toplevels.map(t=>[t.id,t.code,t.name,t.route,t.method,t.interval]))!==JSON.stringify(state.toplevels.map(t=>[t.id,t.code,t.name,t.route,t.method,t.interval]));
+  const shape = s => JSON.stringify(s.toplevels.map(t=>[t.id,t.code,t.name,t.route,t.method,t.interval,t.header]));
+  const changedSet = shape(next) !== shape(state);
   state = next;
-  if(changedSet && !document.querySelector("textarea.dirty") && !Object.values(fluid).some(f=>f.view&&f.view.dirty) && !document.activeElement.closest(".fluid")) render(); else { renderSide(); renderDots(); }
+  if(changedSet && !document.querySelector("textarea.dirty") && !Object.values(fluid).some(f=>f.view&&f.view.dirty) && !document.activeElement.closest(".fluid-editor")) render(); else { renderSide(); renderDots(); }
 }
-// Classic's "used in": click one to jump to it
+// Classic's "used in" blocks beside the selected box: click one to jump to it
 function usedByHtml(t){
   const users = (t.usedBy||[]).map(id => state.toplevels.find(x => x.id==id)).filter(x => x);
-  if(!users.length) return "";
-  return '<div class="used">used in '+users.map(u => '<a onclick="focusTl(\''+u.id+'\')">'+esc(label(u))+'</a>').join(", ")+'</div>';
+  return users.map(u => {
+    const go = ' onclick="focusTl(\''+u.id+'\')"';
+    if(HANDLERS.includes(u.kind)){
+      const space = {http:"HTTP", cron:"CRON", worker:"WORKER", repl:"REPL"}[u.kind];
+      const name = u.kind=="http" ? u.route : u.name, mod = u.kind=="http" ? u.method : u.kind=="cron" ? u.interval : "";
+      return '<div class="ref-block handler used-in"'+go+'><div class="spec space">'+space+'</div><div class="spec">'+esc(name)+'</div>'+(mod?'<div class="spec">'+esc(mod)+'</div>':'')+'</div>';
+    }
+    if(u.kind=="db") return '<div class="ref-block db used-in"'+go+'><div class="dbheader"><i class="fa fa-database "></i><span class="dbname">'+esc(u.name)+'</span></div></div>';
+    return '<div class="ref-block fn used-in"'+go+'><div class="fnheader fnheader-user"><i class="di di-'+(u.kind=="type"?"type":"fn")+'"></i><span class="fnname">'+esc(u.name)+'</span></div></div>';
+  }).join("");
 }
 function label(t){
   if(t.kind=="http") return t.method+" "+t.route;
@@ -124,51 +97,68 @@ function label(t){
   return t.name;
 }
 function renderSide(){
-  // the sidebar comes rendered from Dark (Classic.Side); only the canvas picker is drawn here
-  const s = state;
-  // a redraw keeps what was opened
-  const opened = [...document.querySelectorAll("#side details")].map(d => d.open);
-  $("#side").innerHTML = s.side;
-  document.querySelectorAll("#side details").forEach((d, i) => { if(opened[i]) d.open = true });
+  // the sidebar comes rendered from Dark (Classic.Side); only the canvas menu is drawn here
+  $("#sidebar-left").innerHTML = state.side;
   $("#hostinfo").textContent = "serving at http://"+canvasHost()+"/";
   const sel = $("#canvasSel");
-  sel.innerHTML = s.canvases.map(c=>'<option'+(c==canvasName?' selected':'')+'>'+c+'</option>').join("");
+  sel.innerHTML = state.canvases.map(c=>'<option'+(c==canvasName?' selected':'')+'>'+c+'</option>').join("");
   sel.onchange = () => location.href = "/a/"+sel.value;
 }
 function tracesFor(id){ return state.traces.filter(r=>r.tlid==id).sort((a,b)=>b.at-a.at) }
+function ago(at){
+  const s = Math.max(0, Math.round((Date.now()-at)/1000));
+  const [n,u] = s<60?[s,"second"]:s<3600?[Math.round(s/60),"minute"]:s<86400?[Math.round(s/3600),"hour"]:[Math.round(s/86400),"day"];
+  return "Made "+n+" "+u+(n==1?"":"s")+" ago";
+}
 let newestSeen = {};
+// trace dots: Classic's .view-data, outside the box's top left, a hover shows the input
 function renderDots(){
   state.toplevels.forEach(t=>{
     const newest = tracesFor(t.id)[0];
     if(newest && newestSeen[t.id] !== newest.traceId){ if(newestSeen[t.id]!==undefined || !selTrace[t.id]) selTrace[t.id] = newest.traceId; newestSeen[t.id] = newest.traceId }
     const el = document.getElementById("dots-"+t.id); if(!el) return;
-    el.innerHTML = tracesFor(t.id).map(r=>'<div class="dot '+(r.ok?'ok':'err')+(selTrace[t.id]==r.traceId?' on':'')+'" title="'+esc(new Date(r.at).toLocaleString()+"\n"+r.input)+'" onclick="pickTrace(\''+t.id+'\',\''+r.traceId+'\')"></div>').join("");
-    const tr = document.getElementById("trace-"+t.id);
+    el.innerHTML = tracesFor(t.id).map(r=>'<li class="'+(selTrace[t.id]==r.traceId?'active ':'')+'traceid-'+r.traceId+'" onmouseenter="this.classList.add(\'mouseovered\')" onmouseleave="this.classList.remove(\'mouseovered\')" onclick="pickTrace(\''+t.id+'\',\''+r.traceId+'\')"><div class="dot">•</div><div class="data"><div title="'+esc(new Date(r.at).toISOString())+'">'+ago(r.at)+'</div><div>'+esc(r.input || "No input parameters")+'</div></div></li>').join("");
     const cur = tracesFor(t.id).find(r=>r.traceId==selTrace[t.id]);
-    if(tr) tr.innerHTML = cur ? traceHtml(t, cur) : "";
+    const trig = document.querySelector("#tl-"+t.id+" .handler-trigger");
+    if(trig && t.kind=="http") { trig.classList.toggle("inactive", !cur); trig.title = cur ? "Replay this execution" : "Run with a sample request" }
     if(cur && live[cur.traceId]===undefined && ["http","worker","cron","repl","function"].includes(t.kind)){ live[cur.traceId] = null; showLive(t.id, cur.traceId) }
+    renderReturn(t.id);
   });
 }
-function traceHtml(t, r){
-  return '<div class="trace"><span class="muted">'+esc(new Date(r.at).toLocaleTimeString())+' · '+r.ms+' ms · trace '+r.traceId.slice(0,8)+'</span>\n'+
-    '<b>input</b> '+esc(r.input)+'\n<b>'+(r.ok?'result':'error')+'</b> '+esc(r.result)+
-    (live[r.traceId]?'\n<details'+(t.kind=="db"||t.kind=="type"?' open':'')+'><summary class="muted">the whole run, values beside each line</summary><div class="live">'+liveHtml(live[r.traceId])+'</div></details>':'')+'</div>';
+// Classic's return value under the selected box: the result of the picked trace, and what we add
+// (the run's output, the whole run with values beside each line)
+function renderReturn(id){
+  const t = state.toplevels.find(x=>x.id==id), el = document.getElementById("ret-"+id); if(!el || !t) return;
+  const cur = tracesFor(id).find(r=>r.traceId==selTrace[id]);
+  let html = "";
+  if(outputs[id]) html += '<div class="out'+(outputs[id].ok?'':' err')+'">'+outputs[id].html+'</div>';
+  if(cur){
+    html += '<div class="value">'+esc(cur.result)+'</div>';
+    if(live[cur.traceId]) html += '<details'+(t.kind=="db"||t.kind=="type"?' open':'')+'><summary>the whole run, values beside each line</summary><div>'+liveHtml(live[cur.traceId])+'</div></details>';
+  }
+  el.innerHTML = html;
+  el.style.display = html && (selected==id || outputs[id]) ? "block" : "none";
 }
 // the header comes rendered from Dark (Classic.Side.header); only the text/fluid label is ours
-function headerHtml(t){ return textMode[t.id] ? t.header.replace('>text</button>', '>fluid</button>') : t.header }
+function headerHtml(t){ return textMode[t.id] ? t.header.replace('Edit as text', 'Edit structurally') : t.header }
 function render(){
   renderSide();
   const w = $("#world"); w.innerHTML = "";
-  w.style.transform = "translate("+pan.x+"px,"+pan.y+"px)";
+  setPan();
   state.toplevels.forEach(t=>{
     const d = document.createElement("div");
-    d.className = "tl"+(t.kind=="http"?" m-"+t.method:""); d.id = "tl-"+t.id; d.style.left = t.x+"px"; d.style.top = t.y+"px";
+    d.className = "node"+(selected==t.id?" selected":""); d.id = "tl-"+t.id; d.dataset.id = t.id; d.style.left = t.x+"px"; d.style.top = t.y+"px";
     const lines = Math.max(3, t.code.split("\n").length+1);
     const fluidOk = !textMode[t.id];
-    d.innerHTML = headerHtml(t)+'<div class="bd"><div class="dots" id="dots-'+t.id+'"></div><div class="main">'+
-      (fluidOk ? '<div class="fluid" tabindex="0" id="fluid-'+t.id+'"><pre class="fl-doc">'+esc(t.code)+'</pre><div class="fl-menu"></div></div>' : '')+
-      '<textarea spellcheck="false" id="code-'+t.id+'" rows="'+lines+'" cols="70"'+(fluidOk?' style="display:none"':'')+'></textarea>'+
-      '<div class="fl-status" id="status-'+t.id+'"></div>'+usedByHtml(t)+'<div class="out" id="out-'+t.id+'"></div><div id="trace-'+t.id+'"></div></div></div>';
+    const handler = HANDLERS.includes(t.kind);
+    const body = '<div class="fluid-ast">'+(fluidOk ? '<div class="fluid-editor" tabindex="0" id="fluid-'+t.id+'"><div class="fluid-tokens">'+esc(t.code)+'</div></div>' : '')+'</div>'+
+      '<textarea spellcheck="false" id="code-'+t.id+'" rows="'+lines+'" cols="70"'+(fluidOk?' style="display:none"':'')+'></textarea><div class="live-value" style="display:none"></div>';
+    const bodyCls = t.kind=="function"||t.kind=="type" ? "function-body expand" : "handler-body expand";
+    const inner = headerHtml(t)+(t.kind=="db"?'<div class="col key">All entries are identified by a unique string `key`.</div>':'')+'<div class="'+bodyCls+'">'+body+'</div>'+
+      (handler||t.kind=="function" ? '<div class="view-data"'+(t.kind=="worker"?' ':'')+'>'+workerBtn(t)+'<ul class="request-cursor" id="dots-'+t.id+'"></ul></div>' : '')+
+      '<div class="return-value" id="ret-'+t.id+'" style="display:none"></div>';
+    const box = t.kind=="db" ? '<div class="db">'+inner+'</div>' : t.kind=="function"||t.kind=="type" ? '<div class="user-fn-toplevel">'+inner+'</div>' : inner;
+    d.innerHTML = '<div class="toplevel tl-'+t.id+(selected==t.id?' selected':'')+'">'+box+'</div><div class="use-wrapper">'+usedByHtml(t)+'</div>';
     w.appendChild(d);
     if(fluidOk) attachFluid(t);
     const ta = d.querySelector("textarea"); ta.value = t.code;
@@ -177,12 +167,24 @@ function render(){
       if((e.ctrlKey||e.metaKey) && (e.key=="s"||e.key=="Enter")){ e.preventDefault(); save(t.id) }
       if(e.key=="Tab"){ e.preventDefault(); const p=ta.selectionStart; ta.value=ta.value.slice(0,p)+"  "+ta.value.slice(ta.selectionEnd); ta.selectionStart=ta.selectionEnd=p+2; ta.classList.add("dirty") }
     };
-    if(outputs[t.id]) showOut(t.id, outputs[t.id].ok, outputs[t.id].text);
     if(!selTrace[t.id]){ const ts = tracesFor(t.id); if(ts.length) selTrace[t.id] = ts[0].traceId }
   });
   renderDots();
 }
-function showOut(id, ok, text){ outputs[id] = {ok, text}; const o = document.getElementById("out-"+id); if(o){ o.textContent = text; o.className = "out"+(ok?"":" err") } }
+// Classic's worker controls sit with the dots
+function workerBtn(t){
+  if(t.kind!="worker") return "";
+  const b = t.paused ? '<div class="restart-worker" title="Run worker" onclick="pause(\''+t.id+'\',false)"><i class="fa fa-play-circle "></i></div>' : '<div class="pause-worker" title="Pause worker" onclick="pause(\''+t.id+'\',true)"><i class="fa fa-pause-circle "></i></div>';
+  return b;
+}
+function select(id){
+  if(selected==id) return;
+  selected = id;
+  document.querySelectorAll("#canvas .node").forEach(n=>{ const on = n.dataset.id==id; n.classList.toggle("selected", on); n.querySelector(".toplevel").classList.toggle("selected", on) });
+  state && state.toplevels.forEach(t=>renderReturn(t.id));
+}
+function deselect(){ select(null); $(".overlay").classList.remove("show"); $("#canvas").className = "canvas arch" }
+function showOut(id, ok, text){ outputs[id] = {ok, html: esc(text)}; renderReturn(id); if(!ok) select(id) }
 async function save(id){
   const ta = document.getElementById("code-"+id);
   const r = await api("code",{code:ta.value});
@@ -193,7 +195,19 @@ async function save(id){
 async function setSpec(id, change){
   const t = state.toplevels.find(x=>x.id==id);
   const r = await api("spec", Object.assign({id, kind:t.kind, method:t.method, route:t.route, name:t.name, interval:t.interval}, change));
-  if(!r.ok) alert(r.output); await load();
+  if(!r.ok) toast(r.output); await load();
+}
+// a part of a box's spec, edited in place as in Classic: Enter keeps it, Esc puts it back
+function editSpec(id, field){
+  const t = state.toplevels.find(x=>x.id==id); if(!t) return;
+  const el = document.querySelector('#tl-'+id+' .spec-header .blankOr[onclick*="\''+field+'\'"]'); if(!el) return;
+  const input = document.createElement("input"); input.className = "spec-edit"; input.value = t[field]; input.spellcheck = false;
+  el.replaceWith(input); input.focus(); input.select();
+  let done = false;
+  const finish = keep => { if(done) return; done = true; if(keep && input.value.trim() && input.value != t[field]) setSpec(id, {[field]: input.value.trim()}); else render() };
+  input.onkeydown = e => { e.stopPropagation(); if(e.key=="Enter") finish(true); if(e.key=="Escape") finish(false) };
+  input.onblur = () => finish(true);
+  input.onmousedown = e => e.stopPropagation();
 }
 async function addKind(kind, extra){
   let b = {kind};
@@ -207,17 +221,22 @@ async function addSpec(b){
   if(b.x===undefined){ b.x = -1; b.y = -1 }
   const before = new Set(state.toplevels.map(t=>t.id));
   const r = await api("add", b);
-  if(!r.ok) alert(r.output);
+  if(!r.ok) toast(r.output);
   await load();
   // as in Classic, a new toplevel takes the keyboard: caret at the end of its code, ready to type
   const added = state.toplevels.find(t=>!before.has(t.id));
-  if(added) pendingFocus = added.id;
+  if(added){ pendingFocus = added.id; select(added.id) }
 }
 let pendingFocus = null;
+function setPan(){
+  $("#canvas").style.transform = "translate("+pan.x+"px,"+pan.y+"px)";
+  $(".overlay").style.transform = "translate("+(-pan.x)+"px,"+(-pan.y)+"px)";
+}
+// a sidebar link: Classic centred the toplevel and dimmed the rest
 function focusTl(id){
   const t = state.toplevels.find(x=>x.id==id); if(!t) return;
-  pan = {x: -t.x + 60, y: -t.y + 60}; $("#world").style.transform = "translate("+pan.x+"px,"+pan.y+"px)";
-  document.querySelectorAll(".tl").forEach(e=>e.classList.remove("sel")); document.getElementById("tl-"+id).classList.add("sel");
+  pan = {x: -t.x + 120, y: -t.y + 80}; setPan();
+  select(id); $(".overlay").classList.add("show"); $("#canvas").className = "canvas focused-handler";
 }
 function pickTrace(id, tr){ selTrace[id] = tr; renderDots(); send(id, "trace", {traceId: tr}) }
 // Classic faded code a trace did not run: an `if`/`match` arm with no value in it did not run
@@ -234,7 +253,7 @@ function liveHtml(text){
 }
 async function showLive(id, tr){
   const r = await api("live",{id, traceId:tr});
-  live[tr] = r.output.trim() || "(no live values: is trace recording on? dark traces record on)"; renderDots();
+  live[tr] = r.output.trim() || "(no live values: is trace recording on? dark traces record on)"; renderReturn(id);
 }
 async function run(id){ const r = await api("run",{id}); showOut(id, r.ok, r.text); selTrace[id]=r.traceId; await refresh() }
 async function execFn(id){
@@ -245,79 +264,89 @@ async function replay(id){ const r = await api("replay",{id, traceId: selTrace[i
 async function pause(id, p){ await api("worker",{id, paused:p}); await refresh(); render() }
 async function emit(name){ const v = prompt("Event, as JSON",'"hello"'); if(v===null) return; await api("emit",{name, value:v}); await refresh() }
 async function rows(id, name){
-  const r = await api("db",{name}); const o = document.getElementById("out-"+id);
-  o.innerHTML = '<table><tr><th>key</th><th>value</th></tr>'+r.rows.map(x=>'<tr><td>'+esc(x.key)+'</td><td>'+esc(x.value)+'</td></tr>').join("")+'</table>';
+  const r = await api("db",{name});
+  outputs[id] = {ok:true, html: '<table><tr><th>key</th><th>value</th></tr>'+r.rows.map(x=>'<tr><td>'+esc(x.key)+'</td><td>'+esc(x.value)+'</td></tr>').join("")+'</table>'};
+  select(id); renderReturn(id);
 }
 async function undo(id){ const r = await api("undo",{id}); showOut(id, r.ok, r.output.trim()); await refresh(); render() }
 async function redo(id){ const r = await api("redo",{id}); showOut(id, r.ok, r.output.trim()); await refresh(); render() }
-async function docs(name){ const r = await api("docs",{name}); $("#docsOut").textContent = r.output.trim(); $("#docs").style.display="block" }
+async function docs(name){ const r = await api("docs",{name}); $("#docs").textContent = r.output.trim(); $("#docs").style.display="block" }
 async function del(id){ if(!confirm("Delete this toplevel?")) return; await api("delete",{id}); await load() }
 async function forget(id){ if(!confirm("Delete forever?")) return; await api("forget",{id}); await load() }
-async function restore(id){ const r = await api("restore",{id}); if(!r.ok) alert(r.output); await load() }
+async function restore(id){ const r = await api("restore",{id}); if(!r.ok) toast(r.output); await load() }
 async function from404(space, method, path){ await addSpec(space=="WORKER" ? {kind:"worker", name:path} : {kind:"http", method, route:path}); }
 async function del404(space, method, path){ await api("404-delete",{space, method, path}); await refresh() }
-async function addSecret(){ const n = prompt("Secret name (UPPERCASE_AND_DIGITS)"); if(!n) return; if(!/^[A-Z0-9_]+$/.test(n)){ alert("uppercase letters, digits and _ only"); return } const v = prompt("Value"); if(v===null) return; await api("secret",{name:n, value:v}); await refresh() }
+async function addSecret(){ const n = prompt("Secret name (UPPERCASE_AND_DIGITS)"); if(!n) return; if(!/^[A-Z0-9_]+$/.test(n)){ toast("uppercase letters, digits and _ only"); return } const v = prompt("Value"); if(v===null) return; await api("secret",{name:n, value:v}); await refresh() }
 async function delSecret(n){ await api("secret-delete",{name:n}); await refresh() }
 function curl(id){
   const t = state.toplevels.find(x=>x.id==id);
   const c = "curl -X "+t.method+" 'http://"+canvasHost()+t.route+"'";
-  navigator.clipboard && navigator.clipboard.writeText(c); showOut(id, true, c);
+  navigator.clipboard && navigator.clipboard.writeText(c); toast("Copied!"); showOut(id, true, c);
 }
 async function importCanvas(file){
   if(!file) return; const n = prompt("Import into canvas named", file.name.replace(/\.json$/,"").toLowerCase().replace(/[^a-z0-9_-]/g,"-")); if(!n) return;
   const r = await post("/api/import",{name:n, value: await file.text()}); alert(r.output); location.href = "/a/"+n }
 async function newCanvas(){ const n = prompt("New canvas name (lowercase, digits, - and _)"); if(n) location.href = "/a/"+n }
-async function cloneCanvas(){ const n = prompt("Clone "+canvasName+" as"); if(!n) return; const r = await post("/api/canvases",{name:n, from:canvasName}); if(!r.ok) alert(r.output); else location.href = "/a/"+n }
-// dragging toplevels and panning
+async function cloneCanvas(){ const n = prompt("Clone "+canvasName+" as"); if(!n) return; const r = await post("/api/canvases",{name:n, from:canvasName}); if(!r.ok) toast(r.output); else location.href = "/a/"+n }
+// dragging toplevels and panning; a click in a box selects it, a click on the empty canvas
+// deselects and opens the omnibox there
 let drag = null;
 document.addEventListener("mousedown", e => {
-  const hd = e.target.closest(".hd");
-  if(hd && !["INPUT","SELECT","BUTTON"].includes(e.target.tagName)){ const el = hd.parentElement; drag = {kind:"tl", id:hd.dataset.id, el, sx:e.clientX, sy:e.clientY, ox:parseInt(el.style.left), oy:parseInt(el.style.top)}; e.preventDefault(); return }
-  if(e.target.id=="canvas"||e.target.id=="world"){ drag = {kind:"pan", sx:e.clientX, sy:e.clientY, ox:pan.x, oy:pan.y, moved:false} }
-});
+  if(e.target.closest("#sidebar-left, .omnibox, #docs, .group")) return;
+  const node = e.target.closest("#canvas .node");
+  if(node){
+    select(node.dataset.id);
+    const hd = e.target.closest(".spec-header");
+    if(hd && !e.target.closest(".blankOr, .handler-actions, .fn-actions, .menu, input")){ drag = {kind:"tl", id:node.dataset.id, el:node, sx:e.clientX, sy:e.clientY, ox:parseInt(node.style.left), oy:parseInt(node.style.top)}; e.preventDefault() }
+    return;
+  }
+  drag = {kind:"pan", sx:e.clientX, sy:e.clientY, ox:pan.x, oy:pan.y};
+}, true);
 document.addEventListener("mousemove", e => {
   if(!drag) return;
   if(drag.kind=="tl"){ drag.el.style.left = (drag.ox+e.clientX-drag.sx)+"px"; drag.el.style.top = (drag.oy+e.clientY-drag.sy)+"px" }
-  else { pan = {x: drag.ox+e.clientX-drag.sx, y: drag.oy+e.clientY-drag.sy}; $("#world").style.transform = "translate("+pan.x+"px,"+pan.y+"px)" }
+  else { pan = {x: drag.ox+e.clientX-drag.sx, y: drag.oy+e.clientY-drag.sy}; setPan() }
 });
 document.addEventListener("mouseup", async e => {
-  if(drag && drag.kind=="tl"){ const d = drag; drag = null; await api("move",{id:d.id, x:parseInt(d.el.style.left), y:parseInt(d.el.style.top)}); const t = state.toplevels.find(x=>x.id==d.id); if(t){ t.x=parseInt(d.el.style.left); t.y=parseInt(d.el.style.top) } }
-  // a click on the empty canvas opens the omnibox there, and what it makes lands there (Classic)
-  if(drag && drag.kind=="pan" && Math.abs(e.clientX-drag.sx)<4 && Math.abs(e.clientY-drag.sy)<4 && canvasName){
-    const r = $("#canvas").getBoundingClientRect();
-    omniAt = {x: Math.round(e.clientX - r.left - pan.x), y: Math.round(e.clientY - r.top - pan.y)};
+  const d = drag; drag = null;
+  if(d && d.kind=="tl"){ const x = parseInt(d.el.style.left), y = parseInt(d.el.style.top); if(x!=d.ox || y!=d.oy){ await api("move",{id:d.id, x, y}); const t = state.toplevels.find(t=>t.id==d.id); if(t){ t.x=x; t.y=y } } }
+  if(d && d.kind=="pan" && Math.abs(e.clientX-d.sx)<4 && Math.abs(e.clientY-d.sy)<4 && canvasName){
+    if($(".omnibox").style.display=="block" || selected){ closeOmni(); deselect(); return }
+    omniAt = {x: Math.round(e.clientX - pan.x), y: Math.round(e.clientY - pan.y)};
     openOmni(e.clientX, e.clientY);
   }
-  drag = null;
 });
-$("#canvas").addEventListener("wheel", e => { pan = {x: pan.x - e.deltaX, y: pan.y - e.deltaY}; $("#world").style.transform = "translate("+pan.x+"px,"+pan.y+"px)"; e.preventDefault() }, {passive:false});
-// the omnibox
+document.addEventListener("wheel", e => { if(e.target.closest("#sidebar-left, #docs, .return-value")) return; pan = {x: pan.x - e.deltaX, y: pan.y - e.deltaY}; setPan(); e.preventDefault() }, {passive:false});
+// the omnibox: Classic's entry box with its autocomplete list
 document.addEventListener("keydown", e => {
   if((e.ctrlKey||e.metaKey) && e.key=="k"){ e.preventDefault(); omniAt = null; openOmni() }
-  if(e.key=="Escape") $("#omni").style.display="none";
+  if(e.key=="Escape"){ closeOmni(); $("#docs").style.display="none" }
 });
 let omniChoices = [], omniSel = 0, omniAt = null;
 function openOmni(x, y){
-  const o = $("#omni"); o.style.display = "block";
-  if(x!==undefined){ o.style.left = x+"px"; o.style.top = y+"px"; o.style.transform = "none" } else { o.style.left = "50%"; o.style.top = "80px"; o.style.transform = "translateX(-50%)" }
-  $("#omniIn").value = ""; $("#omniIn").focus(); omniUpdate();
+  const o = $(".omnibox"); o.style.display = "block";
+  if(x!==undefined){ o.style.left = x+"px"; o.style.top = y+"px" } else { o.style.left = "calc(50% - 150px)"; o.style.top = "80px" }
+  $("#overlay-omni").classList.add("show");
+  $("#entry-box").value = ""; $("#fluidWidthSpan").textContent = ""; $("#entry-box").focus(); omniUpdate();
 }
+function closeOmni(){ $(".omnibox").style.display="none"; $("#overlay-omni").classList.remove("show") }
 async function omniUpdate(){
-  const q = $("#omniIn").value, r = await api("omni",{value: q});
-  if(q != $("#omniIn").value) return; // a newer keystroke's answer wins
+  const q = $("#entry-box").value, r = await api("omni",{value: q});
+  if(q != $("#entry-box").value) return; // a newer keystroke's answer wins
   omniChoices = r; omniSel = 0; omniPaint();
+  $("#fluidWidthSpan").textContent = q;
 }
 function omniPaint(){
-  $("#omniList").innerHTML = omniChoices.map((c,i)=>'<div class="omni-item'+(i==omniSel?' on':'')+'" onmousedown="omniRun('+i+')">'+esc(c.label)+'</div>').join("");
+  $("#autocomplete-holder").innerHTML = omniChoices.map((c,i)=>'<li class="autocomplete-item'+(i==omniSel?' highlighted':'')+' valid '+(c.action=="goto"?'jump-to':'found-in')+'" onmousedown="omniRun('+i+')"><span class="name">'+esc(c.label)+'</span><span class="types"></span></li>').join("");
 }
 async function omniRun(i){
-  const c = omniChoices[i]; $("#omni").style.display="none"; if(!c) return;
+  const c = omniChoices[i]; closeOmni(); if(!c) return;
   if(c.action=="goto") return focusTl(c.id);
   if(c.action=="docs") return docs(c.name);
   return addSpec(Object.assign({kind:c.kind, method:c.method, route:c.route, name:c.name, interval:c.interval}, omniAt||{}));
 }
-$("#omniIn").addEventListener("input", omniUpdate);
-$("#omniIn").addEventListener("keydown", e => {
+$("#entry-box").addEventListener("input", omniUpdate);
+$("#entry-box").addEventListener("keydown", e => {
   if(e.key=="ArrowDown"){ e.preventDefault(); omniSel = Math.min(omniChoices.length-1, omniSel+1); omniPaint() }
   else if(e.key=="ArrowUp"){ e.preventDefault(); omniSel = Math.max(0, omniSel-1); omniPaint() }
   else if(e.key=="Enter"){ e.preventDefault(); omniRun(omniSel) }
@@ -334,14 +363,17 @@ async function watch(){
     } catch(e){ await new Promise(res => setTimeout(res, 2000)) }
   }
 }
-load(); watch(); setInterval(refresh, 10000);
+load(); watch(); setInterval(refresh, 10000); setTimeout(() => $("#glyphs").textContent = glyphLabel());
 
 // --- Fluid: Dark draws the code and decides what every key does; this only paints and forwards ---
-const COLS = 62, CW = 8.0, LH = 18;
+const COLS = 62;
+let glyphs = localStorage.getItem("classicGlyphs")=="1";
+function toggleGlyphs(){ glyphs = !glyphs; localStorage.setItem("classicGlyphs", glyphs?"1":"0"); Object.keys(fluid).forEach(id => fluid[id].view && paint(id, fluid[id].view)); $("#glyphs").textContent = glyphLabel() }
+function glyphLabel(){ return "Lambdas drawn as "+(glyphs ? "\\x ->" : "fun x ->") }
 function toggleText(id){ textMode[id] = !textMode[id]; delete fluid[id]; render() }
 async function attachFluid(t){
   const el = document.getElementById("fluid-"+t.id);
-  fluid[t.id] = {queue: Promise.resolve(), view: null};
+  fluid[t.id] = {queue: Promise.resolve(), view: null, kind: t.kind};
   const v = await post("/api/c/"+canvasName+"/fluid-open", {id:t.id, x:COLS});
   if(v.runs) paint(t.id, v); else { textMode[t.id] = true; render() }
   // kept until the first key or click: a redraw opens a fresh session and has to place the caret again
@@ -351,49 +383,90 @@ async function attachFluid(t){
   el.addEventListener("keydown", e => { pendingFocus = null; onFluidKey(t.id, e) });
   // a paste is typed as one run of characters, as Fluid does in a terminal
   el.addEventListener("paste", e => { e.preventDefault(); const text = (e.clipboardData||window.clipboardData).getData("text"); if(text) send(t.id, "key", {key: "", char: text, ctrl: false, alt: false, shift: false}) });
+  el.addEventListener("copy", e => { const s = window.getSelection().toString(); if(s){ e.preventDefault(); e.clipboardData.setData("text/plain", s) } });
   el.addEventListener("mousedown", e => {
     pendingFocus = null;
-    const doc = el.querySelector(".fl-doc"), r = doc.getBoundingClientRect();
-    const col = Math.max(0, Math.round((e.clientX - r.left) / CW)), row = Math.floor((e.clientY - r.top) / LH);
-    send(t.id, "click", {x: col, y: row});
+    if(e.target.closest("#fluid-dropdown, .command-palette")) return;
+    const hit = hitTest(el, e);
+    if(hit){ e.preventDefault(); el.focus(); send(t.id, "click", {x: hit.col, y: hit.row}) }
   });
+}
+// which cell a click is on: the token under the mouse knows its row and column; the offset in it
+// comes from the browser's own text hit test, since Classic's tokens are not all one width
+function hitTest(el, e){
+  let span = e.target.closest("[data-r]");
+  if(!span || !el.contains(span)){
+    // past the end of a line: the line's last token
+    const spans = [...el.querySelectorAll("[data-r]")].filter(s => { const b = s.getBoundingClientRect(); return e.clientY >= b.top && e.clientY < b.bottom });
+    span = spans.filter(s => s.getBoundingClientRect().left <= e.clientX).pop() || spans[0];
+    if(!span) return null;
+  }
+  const r = +span.dataset.r, c = +span.dataset.c, len = (span.dataset.t||"").length;
+  let k = len;
+  const range = document.caretRangeFromPoint && document.caretRangeFromPoint(e.clientX, e.clientY);
+  if(range && span.contains(range.startContainer)) k = range.startOffset;
+  else { const b = span.getBoundingClientRect(); if(e.clientX < b.right) k = Math.round((e.clientX-b.left)/Math.max(1,b.width)*len) }
+  return {row: r, col: c + Math.min(len, k)};
+}
+// a handler's body is drawn alone, as in Classic: its generated header (`let httpGet...(request) =`)
+// stays hidden unless the caret goes there
+function bodyView(id, v){
+  const f = fluid[id];
+  const el = document.getElementById("fluid-"+id);
+  const inHeader = el && document.activeElement===el && v.caretRow < v.bodyRow;
+  const hide = (HANDLERS.includes(f.kind) || f.kind=="db") && v.bodyRow > 0 && !inHeader;
+  return hide ? {fromRow: v.bodyRow, shift: v.bodyCol} : {fromRow: 0, shift: 0};
 }
 function paint(id, v){
   const f = fluid[id]; if(!f) return; f.view = v;
   const el = document.getElementById("fluid-"+id); if(!el) return;
+  const {fromRow, shift} = bodyView(id, v);
   const rows = [];
   v.runs.forEach(r => { (rows[r.row] = rows[r.row] || []).push(r) });
-  let html = "";
-  for(let i=0;i<rows.length;i++){
-    let line = "", col = 0;
-    (rows[i]||[]).forEach(r => {
-      if(r.col > col){ line += " ".repeat(r.col-col); col = r.col }
-      let text = r.text, cls = "fl-"+r.style+(r.faded?" fl-faded":"");
-      if(i==v.caretRow && v.caretCol>=col && v.caretCol<=col+text.length && !line.includes('fl-caret')){
+  const focused = document.activeElement===el;
+  let html = "", caretSpan = "";
+  const menuHtml = v.menu.length ? dropdownHtml(v) : "";
+  for(let i=fromRow;i<rows.length;i++){
+    const runs = rows[i]||[], lead = runs.length && runs[0].col >= shift ? shift : 0;
+    let col = lead, line = "";
+    runs.forEach(r => {
+      if(r.col > col){ line += '<span class="fluid-entry fluid-sep" data-r="'+i+'" data-c="'+col+'" data-t="'+" ".repeat(r.col-col)+'">'+" ".repeat(r.col-col)+'</span>'; col = r.col }
+      const cls = "fluid-entry "+(r.cls||"");
+      // Classic drew a lambda as `\x -> ...`; with the toggle on, `fun` is drawn that way (display only)
+      const shown = glyphs && r.text=="fun" && cls.includes("fluid-lambda-symbol") ? "\\" : r.text;
+      const here = i==v.caretRow && v.caretCol>=col && v.caretCol<=col+r.text.length && !line.includes('fl-caret') && !(v.caretCol==col+r.text.length && runs.some(o=>o.col==v.caretCol && o.text.length));
+      if(here){
         const k = v.caretCol-col;
-        line += '<span class="'+cls+'">'+esc(text.slice(0,k))+'</span><span class="fl-caret"></span><span class="'+cls+'">'+esc(text.slice(k))+'</span>';
-      } else line += '<span class="'+cls+'">'+esc(text)+'</span>';
-      col += text.length;
+        const ks = shown==r.text ? k : (k>0 ? shown.length : 0);
+        line += '<span class="'+cls+' cursor-on" data-r="'+i+'" data-c="'+col+'" data-t="'+esc(r.text)+'">'+esc(shown.slice(0,ks))+'<span class="fl-caret"></span>'+esc(shown.slice(ks))+(focused?menuHtml:"")+'</span>';
+      } else line += '<span class="'+cls+'" data-r="'+i+'" data-c="'+col+'" data-t="'+esc(r.text)+'">'+esc(shown)+'</span>';
+      col += r.text.length;
     });
-    if(i==v.caretRow && !line.includes('fl-caret')) line += " ".repeat(Math.max(0,v.caretCol-col))+'<span class="fl-caret"></span>';
-    html += line+"\n";
+    if(i==v.caretRow && !line.includes('fl-caret')) line += '<span class="fluid-entry" data-r="'+i+'" data-c="'+col+'" data-t="">'+" ".repeat(Math.max(0,v.caretCol-col))+'<span class="fl-caret"></span>'+(focused?menuHtml:"")+'</span>';
+    html += line + (i<rows.length-1 ? '<span class="fluid-entry fluid-newline" data-r="'+i+'" data-c="'+col+'" data-t="">\n</span>' : '');
   }
-  el.querySelector(".fl-doc").innerHTML = html;
-  const menu = el.querySelector(".fl-menu");
-  if(v.menu.length && document.activeElement===el){
-    menu.innerHTML = v.menu.map((m,i)=>'<div class="fl-item'+(i==v.menuIndex?' on':'')+'"><span>'+esc(m.label)+'</span><span class="fl-detail">'+esc(m.detail)+'</span></div>').join("");
-    menu.style.display = "block"; menu.style.top = ((v.caretRow+1)*LH+4)+"px"; menu.style.left = (v.caretCol*CW+4)+"px";
-  } else menu.style.display = "none";
-  const st = document.getElementById("status-"+id);
-  st.innerHTML = '<span class="fl-mode">'+v.mode+'</span> '+(v.dirty?'<span class="fl-dirty">unsaved</span> ':'')+esc(v.message||"");
-  // Classic's live value: a box beside the caret, here for what `v` evaluated
-  let lv = el.querySelector(".fl-live");
-  if(!lv){ lv = document.createElement("div"); lv.className = "fl-live"; el.appendChild(lv) }
+  el.querySelector(".fluid-tokens").innerHTML = html;
+  el.classList.toggle("fl-nav", v.mode=="NAV");
+  el.title = v.mode=="NAV" ? "NAV: arrows pick a node, Enter or a letter edits, : for actions" : "";
+  // Classic's live value: a box to the left of the code, level with the caret
+  const lv = el.closest(".handler-body, .function-body").querySelector(".live-value");
   const isValue = v.output && (v.output.startsWith("= ") || v.output.startsWith("error: ") || v.output.startsWith("can't evaluate"));
   const liveText = isValue ? (v.output.startsWith("= ") ? v.output.slice(2) : v.output) : v.live;
-  if(liveText && document.activeElement===el){ lv.textContent = liveText; lv.title = isValue ? "evaluated now (v)" : "from trace "+v.liveFrom; lv.classList.toggle("now", !!isValue); lv.style.display = "block"; lv.style.top = (v.caretRow*LH - 16)+"px"; lv.style.left = (v.caretCol*CW + 24)+"px"; const over = lv.offsetLeft + lv.offsetWidth - el.clientWidth; if(over > 0) lv.style.left = Math.max(0, lv.offsetLeft - over)+"px" }
-  else lv.style.display = "none";
+  const caret = el.querySelector(".fl-caret");
+  if(liveText && focused && caret){
+    lv.innerHTML = esc(liveText)+'<div class="copy-value" title="Copy this expression\'s value to the clipboard" onmousedown="event.stopPropagation();navigator.clipboard&&navigator.clipboard.writeText(this.parentElement.dataset.v)"><i class="fa fa-copy "></i></div>';
+    lv.dataset.v = liveText; lv.title = isValue ? "evaluated now (v)" : "from trace "+v.liveFrom;
+    lv.style.display = "block";
+    lv.style.top = (caret.getBoundingClientRect().top - el.closest(".handler-body, .function-body").getBoundingClientRect().top - 2)+"px";
+  } else lv.style.display = "none";
+  if(v.message) toast(v.message);
   if(v.output && !isValue) showOut(id, v.saved, v.output.trim());
+}
+// Classic's autocomplete list, or with `:`/Ctrl-\ its command palette, under the caret
+function dropdownHtml(v){
+  const items = '<ul>'+v.menu.map((m,i)=>'<li class="autocomplete-item'+(i==v.menuIndex?' fluid-selected':'')+' valid">'+esc(m.label)+(v.palette?'':'<span class="types">'+esc(m.detail)+'</span>')+'</li>').join("")+'</ul>';
+  if(v.palette) return '<div class="command-palette"><input id="cmd-filter" spellcheck="false" autocomplete="off" readonly value="'+esc(v.paletteFilter||"")+'"><div id="fluid-dropdown">'+items+'</div></div>';
+  return '<div id="fluid-dropdown">'+items+'</div>';
 }
 function send(id, kind, body){
   const f = fluid[id]; if(!f || !f.view) return;
@@ -410,31 +483,46 @@ const PASS = ["Shift","Control","Alt","Meta","CapsLock"];
 function onFluidKey(id, e){
   if(PASS.includes(e.key)) return;
   if((e.ctrlKey||e.metaKey) && e.key=="k") return; // the omnibox
+  if((e.ctrlKey||e.metaKey) && e.key=="c") return; // copy what the mouse selected
   e.preventDefault(); e.stopPropagation();
   // Classic's Ctrl-\ opened the command palette, from either mode
   if((e.ctrlKey||e.metaKey) && e.code=="Backslash"){ send(id, "key", {key: "palette", char: "palette", ctrl: true, alt: false, shift: false}); return }
   const printable = e.key.length==1 && !e.ctrlKey && !e.metaKey && !e.altKey;
   send(id, "key", {key: e.key, char: printable ? e.key : "", ctrl: e.ctrlKey||e.metaKey, alt: e.altKey, shift: e.shiftKey});
 }
-document.addEventListener("focusin", e => { const f = e.target.closest && e.target.closest(".fluid"); if(f){ const id = f.id.slice(6); if(fluid[id] && fluid[id].view) paint(id, fluid[id].view) } });
-document.addEventListener("focusout", e => { const f = e.target.closest && e.target.closest(".fluid"); if(f){ const m = f.querySelector(".fl-menu"); if(m) m.style.display="none" } });
+document.addEventListener("focusin", e => { const f = e.target.closest && e.target.closest(".fluid-editor"); if(f){ const id = f.id.slice(6); select(id); if(fluid[id] && fluid[id].view) paint(id, fluid[id].view) } });
+document.addEventListener("focusout", e => { const f = e.target.closest && e.target.closest(".fluid-editor"); if(f){ const id = f.id.slice(6); setTimeout(() => { if(fluid[id] && fluid[id].view && document.activeElement!==f) paint(id, fluid[id].view) }, 0) } });
 """
 
 
 val page: String =
   """<!doctype html>
 <html><head><meta charset="utf-8"><title>Dark Classic</title>
-<link rel="stylesheet" href="/assets/classic.css"></head><body>
-<div id="top"><b>Dark</b>
+<link rel="stylesheet" href="/assets/fonts.css">
+<link rel="stylesheet" href="/assets/app.css">
+<link rel="stylesheet" href="/assets/classic.css"></head>
+<body><div id="app">
+<div id="sidebar-left" class="h-full top-0 left-0 p-0 fixed box-border transition-[width] duration-200 bg-sidebar-bg pt-8 w-14 z-[10]"></div>
+<div id="canvas" class="canvas arch"><div class="overlay"></div><div id="world"></div></div>
+<div class="overlay" id="overlay-omni"></div>
+<div class="group fixed top-1.5 right-2.5 z-[20000] text-right">
+<div class="avatar">me</div>
+<div id="canvas-menu">
 <select id="canvasSel"></select>
-<button onclick="newCanvas()">New canvas</button>
-<button onclick="cloneCanvas()">Clone</button>
-<button onclick="$('#importFile').click()">Import Classic canvas</button><input type="file" id="importFile" accept=".json" style="display:none" onchange="importCanvas(this.files[0])">
-<span class="muted" id="hostinfo"></span>
-<span style="flex:1"></span>
-<span class="muted">Ctrl-K: new / goto · in code: Esc NAV, v value, e/E extract to a let/function, : or Ctrl-\ actions; saves as you type</span></div>
-<div id="side"></div>
-<div id="canvas"><div id="world"></div></div>
-<div id="docs" onclick="this.style.display='none'"><pre id="docsOut"></pre></div>
-<div id="omni"><input id="omniIn" placeholder="a route, a name, a toplevel to jump to, Stdlib.List.map for docs"><div id="omniList"></div></div>
+<a onclick="newCanvas()">New canvas</a>
+<a onclick="cloneCanvas()">Clone canvas</a>
+<a onclick="document.getElementById('importFile').click()">Import Classic canvas</a><input type="file" id="importFile" accept=".json" style="display:none" onchange="importCanvas(this.files[0])">
+<a id="glyphs" onclick="toggleGlyphs()"></a>
+<span id="hostinfo"></span>
+<div class="keys">Ctrl-K       new / jump to
+click canvas  omnibox there
+in code       Esc NAV, v value, e/E extract,
+              : or Ctrl-\ actions
+saves as you type</div>
+</div></div>
+<div class="toast"></div>
+<div class="omnibox" style="display:none"><div class="entry"><form onsubmit="return false"><fieldset id="search-container" style="width: 3ch;"><input id="entry-box" placeholder="" spellcheck="false" autocomplete="off"><span id="suggestionBox"></span><span id="fluidWidthSpan"></span></fieldset><ul id="autocomplete-holder"></ul></form></div></div>
+<div id="docs" onclick="this.style.display='none'"></div>
+<a class="font-text cursor-pointer flex flex-col items-center justify-center absolute bottom-0 right-0 no-underline text-inherit pt-0 pr-2.5 pb-2.5 pl-0 hover:text-yellow1 active:outline-none focus:outline-none" href="https://docs.darklang.com" target="_blank"><i class="fa fa-book text-2xl"></i>Docs</a>
+</div>
 <script src="/assets/classic.js"></script></body></html>"""

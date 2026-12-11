@@ -126,6 +126,15 @@ let contentType(path: String): String =
   | _ -> "application/octet-stream"
 
 
+let fontType(name: String): String =
+  match Stdlib.Cli.Path.extension(name) with
+  | Some("woff2") -> "font/woff2"
+  | Some("woff") -> "font/woff"
+  | Some("ttf") -> "font/ttf"
+  | Some("svg") -> "image/svg+xml"
+  | _ -> "application/octet-stream"
+
+
 let serveCanvas(state: AppState, canvasName: String, req: Stdlib.Http.Request): Stdlib.Http.Response =
   match Darklang.Cli.Classic.Model.load(canvasName) with
   | None -> Stdlib.Http.responseWithText(404, "canvas not found")
@@ -646,6 +655,25 @@ let router(state: AppState, req: Stdlib.Http.Request): Stdlib.Http.Response =
     // the editor's own files are package values, served from the store like any other code
     | ["assets", "classic.css"] ->
       Stdlib.Http.responseWithHeaders(200, [ ("Content-Type", "text/css") ], Stdlib.Utf8.encode(Darklang.Cli.Classic.Ui.css))
+    | ["assets", "app.css"] ->
+      Stdlib.Http.responseWithHeaders(200, [ ("Content-Type", "text/css") ], Stdlib.Utf8.encode(Darklang.Cli.Classic.Assets.appCss))
+    | ["assets", "fonts.css"] ->
+      let css = Darklang.Cli.Classic.Assets.fontFaces + Darklang.Cli.Classic.Assets.fontAwesomeCss
+      Stdlib.Http.responseWithHeaders(200, [ ("Content-Type", "text/css") ], Stdlib.Utf8.encode(css))
+    | ["assets", "fonts", name] ->
+      let font =
+        Darklang.Cli.Classic.Assets.fonts
+        |> Stdlib.List.findFirst(fun f -> Stdlib.Tuple2.first(f) == name)
+        |> Stdlib.Option.andThen(fun f -> Stdlib.Base64.decode(Stdlib.Tuple2.second(f)) |> Stdlib.Result.toOption)
+
+      match font with
+      | Some(bytes) ->
+        Stdlib.Http.responseWithHeaders(
+          200,
+          [ ("Content-Type", fontType(name))
+            ("Cache-Control", "max-age=86400") ],
+          bytes)
+      | None -> Stdlib.Http.responseWithText(404, "Not found")
     | ["assets", "classic.js"] ->
       Stdlib.Http.responseWithHeaders(200, [ ("Content-Type", "text/javascript") ], Stdlib.Utf8.encode(Darklang.Cli.Classic.Ui.js))
     | [] -> Stdlib.Http.responseWithHtml(200, Darklang.Cli.Classic.Ui.page)

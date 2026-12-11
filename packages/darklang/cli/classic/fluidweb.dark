@@ -47,6 +47,8 @@ type Run =
     col: Int64
     text: String
     style: String
+    /// Classic's token classes for this run (client/src/fluid/FluidToken.res), for its stylesheet
+    cls: String
     hole: Bool }
 
 
@@ -64,6 +66,12 @@ type View =
     mode: String
     menu: List<Item>
     menuIndex: Int64
+    /// whether `menu` is the command palette, and what has been typed to filter it
+    palette: Bool
+    paletteFilter: String
+    /// where a function's body starts, so the page can draw a handler's body alone, as Classic did
+    bodyRow: Int64
+    bodyCol: Int64
     live: String
     liveFrom: String
     message: String
@@ -375,6 +383,140 @@ let notRun(path: Darklang.Fluid.Path, sl: Darklang.Fluid.Slot, ran: List<String>
     |> Stdlib.List.flatten
 
 
+/// What a tagged cell shows, as `case/slot` (`EVariable/name`), for `tokenClass`.
+let cellRole(root: Darklang.Fluid.Slot, c: Darklang.Fluid.Layout.Cell): (String * String * String) =
+  let caseAt(path: Darklang.Fluid.Path): String =
+    match Darklang.Fluid.nodeAtPath(root, path) with
+    | Some(n) ->
+      match n.kind.case with
+      | Some(k) -> k
+      | None -> Darklang.Fluid.Kind.typeName(n.kind)
+    | None -> ""
+
+  match c.tag with
+  | None -> ("", "", "")
+  | Some(t) ->
+    let case = caseAt(t.node)
+    let parent =
+      match Darklang.Fluid.Path.parent(t.node) with
+      | Some(p) -> caseAt(p)
+      | None -> ""
+
+    let part =
+      match t.part with
+      | InText(slot) -> slot
+      | InSlot(slot) -> slot
+      | InItem(slot, _) -> slot
+      | Decoration -> "deco"
+      | _ -> ""
+
+    (case, part, parent)
+
+
+/// Classic's classes for a token: `fluid-<token type>` and `fluid-category-<category>`, worked out
+/// from the node a cell draws, or for keywords and punctuation, from the text and the node before.
+let tokenClass(case: String, part: String, parent: String, before: String, inArm: Bool, c: Darklang.Fluid.Layout.Cell): String =
+  let tok(name: String, category: String): String =
+    "fluid-" + name + (if category == "" then "" else " fluid-category-" + category)
+
+  let kw(name: String, category: String): String = "fluid-keyword " + tok(name, category)
+  let inLambda = parent == "ELambda" || parent == "EPipeLambda"
+
+  match c.style with
+  | Hole -> "fluid-empty fluid-placeholder"
+  | Partial -> tok("partial", "partial")
+  | Error -> "fluid-error"
+  | _ ->
+    match c.text with
+    | "let" -> kw("let-keyword", "let")
+    | "=" when before == "ELet" || Stdlib.String.startsWith(before, "LP") -> tok("let-assignment", "let")
+    | "if" -> kw("if-keyword", "if")
+    | "then" -> kw("if-then-keyword", "if")
+    | "else" -> kw("if-else-keyword", "if")
+    | "match" -> kw("match-keyword", "match")
+    | "with" -> kw("match-keyword", "match")
+    | "fun" -> tok("lambda-symbol", "lambda")
+    | "->" when inArm -> tok("match-branch-arrow", "match")
+    | "->" -> tok("lambda-arrow", "lambda")
+    | "|>" -> tok("pipe-symbol", "pipe")
+    | "(" -> tok("paren-open", "paren")
+    | ")" -> tok("paren-close", "paren")
+    | "[" -> tok("list-open", "list")
+    | "]" -> tok("list-close", "list")
+    | "{" -> tok("record-open", "record")
+    | "}" -> tok("record-close", "record")
+    | "\"" -> tok("string", "string")
+    | _ ->
+      match (case, part) with
+      | ("EString", _) -> tok("string", "string")
+      | ("StringText", _) -> tok("string", "string")
+      | ("EStringI", _) -> tok("string", "string")
+      | ("EChar", _) -> tok("string", "string")
+      | ("EInt", _) -> tok("integer", "integer")
+      | ("EBigInt", _) -> tok("integer", "integer")
+      | ("EDecimal", "whole") -> tok("float-whole", "float")
+      | ("EDecimal", "fraction") -> tok("float-fractional", "float")
+      | ("EDecimal", _) -> tok("float-point", "float")
+      | ("EBool", _) -> if c.text == "true" then tok("true", "boolean") else tok("false", "boolean")
+      | ("EVariable", "name") -> tok("variable", "")
+      | ("EPipeVariable", "name") -> tok("variable", "")
+      | ("EFnName", "name") -> tok("fn-name", "function")
+      | ("EPipeFnCall", "name") -> tok("fn-name", "function")
+      | ("EInfix", "op") -> tok("infix", "function")
+      | ("EPipeInfix", "op") -> tok("infix", "function")
+      | ("LPVariable", "name") ->
+        if inLambda then tok("lambda-var", "lambda") else tok("let-var-name", "let")
+      | ("ERecordFieldAccess", "field") -> tok("field-name", "field")
+      | ("ERecordFieldAccess", "deco") -> tok("field-op", "field")
+      | ("EEnum", "case") -> tok("constructor-name", "constructor")
+      | ("EPipeEnum", "case") -> tok("constructor-name", "constructor")
+      | ("MPEnum", "case") -> tok("match-pattern-constructor-name", "constructor")
+      | ("MPVariable", _) -> tok("match-pattern-variable", "")
+      | ("MPString", _) -> tok("match-pattern-string", "string")
+      | ("MPInt", _) -> tok("match-pattern-integer", "integer")
+      | ("MPBool", _) -> tok("match-pattern-" + c.text, "boolean")
+      | (k, "name") when Stdlib.String.endsWith(k, "Field") -> tok("record-fieldname", "record")
+      | (_, "deco") when c.text == ":" -> tok("record-sep", "record")
+      | (_, "deco") when c.text == "," -> tok("list-comma", "list")
+      | _ ->
+        match c.style with
+        | Keyword -> "fluid-keyword"
+        | Punct -> "fluid-sep"
+        | _ -> ""
+
+
+
+/// The row where a declaration's body starts (a function's `body`, a type's `def`), and its indent.
+let bodyStart(rows: List<Darklang.Fluid.Layout.Row>, field: String): (Int64 * Int64) =
+  let inBody(c: Darklang.Fluid.Layout.Cell): Bool =
+    match c.tag with
+    | Some(t) ->
+      match t.node with
+      | [ Into(f), ..._ ] -> f == field
+      | _ -> false
+    | None -> false
+
+  rows
+  |> Stdlib.List.indexedMap(fun(r, row) ->
+    let (_, hit) =
+      Stdlib.List.fold(row, (0, Stdlib.Option.Option.None), fun(acc, c) ->
+        let (col, found) = acc
+        match found with
+        | Some(_) -> acc
+        | None -> if inBody(c) then (col, Stdlib.Option.Option.Some(col)) else (col + c.width, Stdlib.Option.Option.None))
+
+    // the body's indent: the blank cells it starts with
+    let indent =
+      row
+      |> Stdlib.List.takeWhile(fun c -> Stdlib.String.trim(c.text) == "")
+      |> Stdlib.List.fold(0, fun(acc, c) -> acc + c.width)
+
+    hit |> Stdlib.Option.map(fun _ -> (r, indent)))
+  |> Stdlib.List.filterMap(fun x -> x)
+  |> Stdlib.List.head
+  |> Stdlib.Option.withDefault((0, 0))
+
+
 let view(id: String, s: Session, st: Darklang.Fluid.Editor.State, saved: Bool, output: String): View =
   let ran =
     s.values
@@ -387,9 +529,24 @@ let view(id: String, s: Session, st: Darklang.Fluid.Editor.State, saved: Bool, o
   let runs =
     rows
     |> Stdlib.List.indexedMap(fun(r, row) ->
-      let (_, cells) =
-        Stdlib.List.fold(row, (0, []), fun(acc, c) ->
-          let (col, out) = acc
+      // a row that starts with `|` is a match arm: its `->` is the arm's
+      let inArm =
+        row
+        |> Stdlib.List.filter(fun c -> Stdlib.String.trim(c.text) != "")
+        |> Stdlib.List.head
+        |> Stdlib.Option.map(fun c -> c.text == "|")
+        |> Stdlib.Option.withDefault(false)
+
+      let (_, _, cells) =
+        Stdlib.List.fold(row, (0, "", []), fun(acc, c) ->
+          let (col, prior, out) = acc
+          let (case, part, parent) = cellRole(st.root, c)
+          let before = if case == "" then prior else case
+          let isFaded =
+            match c.tag with
+            | Some(t) -> Stdlib.List.any(faded, fun p -> Darklang.Fluid.Path.isPrefixOf(p, t.node))
+            | None -> false
+
           let run =
             Run
               { row = r
@@ -400,17 +557,16 @@ let view(id: String, s: Session, st: Darklang.Fluid.Editor.State, saved: Bool, o
                   match c.style with
                   | Hole -> true
                   | _ -> false
-                faded =
-                  match c.tag with
-                  | Some(t) -> Stdlib.List.any(faded, fun p -> Darklang.Fluid.Path.isPrefixOf(p, t.node))
-                  | None -> false }
+                cls = tokenClass(case, part, parent, before, inArm, c) + (if isFaded then " fluid-not-executed" else "")
+                faded = isFaded }
 
-          (col + c.width, Stdlib.List.prepend(out, run)))
+          (col + c.width, before, Stdlib.List.prepend(out, run)))
 
       Stdlib.List.reverse(cells))
     |> Stdlib.List.flatten
 
   let (cr, cc) = Darklang.Fluid.Widget.caretPosIn(rows, st) |> Stdlib.Option.withDefault((0, 0))
+  let (bodyRow, bodyCol) = bodyStart(rows, if s.isType then "def" else "body")
   View
     { session = id
       runs = runs
@@ -431,6 +587,10 @@ let view(id: String, s: Session, st: Darklang.Fluid.Editor.State, saved: Bool, o
         else
           st.menu |> Stdlib.List.take(12) |> Stdlib.List.map(fun c -> Item { label = c.label, detail = c.detail })
       menuIndex = if st.paletteOpen then st.paletteIndex else st.completionIndex
+      palette = st.paletteOpen
+      paletteFilter = st.paletteFilter
+      bodyRow = bodyRow
+      bodyCol = bodyCol
       live = liveAt(s, st)
       liveFrom = Stdlib.String.first(s.valuesFrom, 8)
       message = st.message
