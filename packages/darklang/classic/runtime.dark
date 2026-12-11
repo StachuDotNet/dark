@@ -307,3 +307,41 @@ let query(request: Stdlib.Http.Request, name: String): Option<String> =
 /// `request.headers`, by name in any case
 let header(request: Stdlib.Http.Request, name: String): Option<String> =
   Stdlib.Http.Request.header(request, name)
+
+
+/// Classic's `request` value, from a new Dark request
+type Request =
+  { url: String
+    headers: Dict<String, String>
+    queryParams: Dict<String, String>
+    fullBody: String
+    formBody: Dict<String, String>
+    cookies: Dict<String, String> }
+
+
+let request(r: Stdlib.Http.Request): Request =
+  let fullBody = Stdlib.Utf8.decodeWithReplacement(r.body)
+  let headers =
+    r.headers
+    |> Stdlib.List.map(fun h ->
+      let (n, v) = h
+      (Stdlib.String.toLowercase(n), v))
+    |> Stdlib.Dict.fromList
+
+  let cookies =
+    Stdlib.Dict.get(headers, "cookie")
+    |> Stdlib.Option.withDefault("")
+    |> Stdlib.String.split(";")
+    |> Stdlib.List.filterMap(fun part ->
+      match Stdlib.String.splitFirst(Stdlib.String.trim(part), "=") with
+      | Some((k, v)) -> Some((k, v))
+      | None -> None)
+    |> Stdlib.Dict.fromList
+
+  Request
+    { url = r.url
+      headers = headers
+      queryParams = Stdlib.Http.parseQueryString(r.url)
+      fullBody = fullBody
+      formBody = Stdlib.Http.parseQueryString("?" + fullBody)
+      cookies = cookies }

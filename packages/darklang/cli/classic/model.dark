@@ -158,7 +158,16 @@ let saveCode(state: AppState, canvas: String, code: String): Saved =
         code,
         Darklang.Cli.Packages.ModuleCommand.SaveMode.Import("classic")))
 
-  Saved { ok = after.exitCode == 0, output = output }
+  // what an import says about the rest of the module is about the canvas, not this toplevel
+  let lines =
+    output
+    |> Stdlib.String.split("\n")
+    |> Stdlib.List.filter(fun l ->
+      Stdlib.Bool.not(
+        Stdlib.String.contains(l, "from an earlier save")
+        || Stdlib.String.contains(l, "takes one out")))
+
+  Saved { ok = after.exitCode == 0, output = Stdlib.String.join(lines, "\n") }
 
 
 let runCommand(state: AppState, name: String, args: List<String>): Saved =

@@ -40,6 +40,7 @@ button:hover{background:#4a4955}
 input,select{background:#1c1b22;color:#ddd;border:1px solid #555;border-radius:3px;padding:2px 4px}
 #omni{position:fixed;top:80px;left:50%;transform:translateX(-50%);width:520px;background:#2b2a33;border:1px solid #c9a0ff;border-radius:6px;padding:8px;display:none;z-index:10}
 #omni input{width:100%;font-size:15px;padding:6px}
+#docs{position:fixed;right:20px;top:50px;width:640px;max-height:80vh;overflow:auto;background:#2b2a33;border:1px solid #888;border-radius:6px;padding:8px;display:none;z-index:9;font:12px ui-monospace,monospace}
 #omni .hint{color:#999;font-size:11px;margin-top:5px;white-space:pre}
 .muted{color:#888}
 table{border-collapse:collapse;font:11px ui-monospace,monospace}
@@ -54,9 +55,10 @@ td,th{border:1px solid #444;padding:2px 5px;text-align:left}
 <span class="muted">Ctrl-K: new / goto</span></div>
 <div id="side"></div>
 <div id="canvas"><div id="world"></div></div>
+<div id="docs" onclick="this.style.display='none'"><pre id="docsOut"></pre></div>
 <div id="omni"><input id="omniIn" placeholder="http GET /path | cron name daily | worker name | repl name | db Name | fn name | type Name | goto"><div class="hint">http GET /hello/:name     cron cleanup Every 1min     worker signups
 repl scratch     db Users     fn double     type Signup
-anything else: jump to a toplevel by name</div></div>
+?Stdlib.List.map  docs for a function      anything else: jump to a toplevel by name</div></div>
 <script>
 const canvasName = (location.pathname.match(/^\/a\/([^/]+)/)||[])[1] || null;
 let state = null, selTrace = {}, pan = {x:0,y:0}, live = {}, outputs = {};
@@ -145,7 +147,7 @@ function headerHtml(t){
   if(t.kind=="function") btns += '<button title="execute" onclick="execFn(\''+t.id+'\')">▶</button>';
   if(t.kind=="worker") btns += '<span class="muted">'+t.pending+' pending</span><button onclick="pause(\''+t.id+'\','+(!t.paused)+')">'+(t.paused?'Run':'Pause')+'</button><button title="emit an event" onclick="emit(\''+esc(t.name)+'\')">emit</button>';
   if(t.kind=="db") btns += '<span class="muted">'+t.count+' entries</span><button onclick="rows(\''+t.id+'\',\''+esc(t.name)+'\')">rows</button>';
-  btns += '<button title="delete" onclick="del(\''+t.id+'\')">✕</button>';
+  btns += '<button title="undo: step this code back a version" onclick="undo(\''+t.id+'\')">↶</button><button title="delete" onclick="del(\''+t.id+'\')">✕</button>';
   return '<div class="hd" data-id="'+t.id+'"><span class="kind k-'+t.kind+'">'+t.kind.toUpperCase()+'</span><span class="spec">'+spec+'</span>'+btns+'</div>';
 }
 function render(){
@@ -191,8 +193,7 @@ async function addKind(kind, extra){
   return addSpec(b);
 }
 async function addSpec(b){
-  const vis = $("#canvas").getBoundingClientRect();
-  b.x = b.x || Math.round(-pan.x + 40 + Math.random()*200); b.y = b.y || Math.round(-pan.y + 40 + Math.random()*200);
+  if(b.x===undefined){ b.x = -1; b.y = -1 }
   const r = await api("add", b);
   if(!r.ok) alert(r.output);
   await load();
@@ -219,6 +220,8 @@ async function rows(id, name){
   const r = await api("db",{name}); const o = document.getElementById("out-"+id);
   o.innerHTML = '<table><tr><th>key</th><th>value</th></tr>'+r.rows.map(x=>'<tr><td>'+esc(x.key)+'</td><td>'+esc(x.value)+'</td></tr>').join("")+'</table>';
 }
+async function undo(id){ const r = await api("undo",{id}); showOut(id, r.ok, r.output.trim()); await refresh(); render() }
+async function docs(name){ const r = await api("docs",{name}); $("#docsOut").textContent = r.output.trim(); $("#docs").style.display="block" }
 async function del(id){ if(!confirm("Delete this toplevel?")) return; await api("delete",{id}); await load() }
 async function restore(id){ const r = await api("restore",{id}); if(!r.ok) alert(r.output); await load() }
 async function from404(space, method, path){ await addSpec({kind:"http", method, route:path}); }
@@ -257,6 +260,7 @@ document.addEventListener("keydown", e => {
 $("#omniIn").addEventListener("keydown", async e => {
   if(e.key!="Enter") return;
   const v = e.target.value.trim(); $("#omni").style.display="none"; if(!v){ return addSpec({kind:"repl", name:"repl"+Math.floor(Math.random()*1000)}) }
+  if(v.startsWith("?")) return docs(v.slice(1).trim());
   const [w, ...rest] = v.split(/\s+/); const lw = w.toLowerCase();
   if(lw=="http") return addSpec({kind:"http", method:rest[0]||"GET", route:rest[1]||"/"});
   if(lw=="cron") return addSpec({kind:"cron", name:rest[0]||"cron", interval:rest.slice(1).join(" ")||"Daily"});
