@@ -93,6 +93,10 @@ let best(matches: List<(Toplevel * List<String>)>): List<(Toplevel * List<String
         if c > 0 then [ m ] else if c == 0 then Stdlib.List.append(acc, m) else acc)
 
 
+/// Custom domains: which canvas answers a host name, as `classic domain` set them.
+let domainsPath(): String = Darklang.Classic.root() + "/domains.json"
+
+
 let canvasOfHost(req: Stdlib.Http.Request): Option<String> =
   let host =
     Stdlib.Http.Request.header(req, "host")
@@ -104,7 +108,10 @@ let canvasOfHost(req: Stdlib.Http.Request): Option<String> =
 
   match Stdlib.String.splitFirst(host, ".") with
   | Some((name, rest)) when rest == "localhost" || rest == "builtwithdark.localhost" -> Some(name)
-  | _ -> None
+  | _ ->
+    Darklang.Classic.readJson<List<(String * String)>>(domainsPath(), [])
+    |> Stdlib.List.findFirst(fun pair -> Stdlib.Tuple2.first(pair) == host)
+    |> Stdlib.Option.map(fun pair -> Stdlib.Tuple2.second(pair))
 
 
 let contentType(path: String): String =
