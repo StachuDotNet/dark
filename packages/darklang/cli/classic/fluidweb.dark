@@ -327,13 +327,42 @@ let applyKey(state: AppState, id: String, s: Session, st: Darklang.Fluid.Editor.
   | Ignored -> Ok(view(id, s, st, false, ""))
 
 
+/// The selected slot inside the lets that enclose it, so names bound earlier in the body are in
+/// scope when it is evaluated: `let n = count(ticks)` above `n + 1` comes along.
+let withEnclosingLets(node: Darklang.Fluid.Node, path: Darklang.Fluid.Path, selected: Darklang.Fluid.Slot): Darklang.Fluid.Slot =
+  match path with
+  | [] -> selected
+  | [ step, ...rest ] ->
+    let inner =
+      match Darklang.Fluid.Node.slotAt(node, step) |> Stdlib.Option.andThen(fun sl -> Darklang.Fluid.Slot.node(sl)) with
+      | Some(child) -> withEnclosingLets(child, rest, selected)
+      | None -> selected
+
+    // a `let _ = …` is there for its effect (a DB write, an emit): evaluating it again would do it
+    // again, so it is left out; a named let is brought along for its value
+    let wildcard =
+      match Darklang.Fluid.Node.slot(node, "pat") |> Stdlib.Option.andThen(fun sl -> Darklang.Fluid.Slot.node(sl)) with
+      | Some(p) -> p.kind.case == Some("LPWildcard") || p.kind.case == Some("LPUnit")
+      | None -> false
+
+    if node.kind.case == Some("ELet") && step == Darklang.Fluid.Step.Into("body") && Stdlib.Bool.not(wildcard) then
+      Darklang.Fluid.Slot.Filled(Darklang.Fluid.Node.setSlotAt(node, step, inner))
+    else
+      inner
+
+
 /// `v` in NAV: the value of the expression under the caret, run with the handler's newest request
 /// (and its route variables) bound, which is how far Classic's caret live value goes without
 /// expression IDs.
 let evaluateHere(s: Session, st: Darklang.Fluid.Editor.State): String =
   let settled = Darklang.Fluid.Editor.resolvePartial(st) |> Stdlib.Option.withDefault(st)
   let scope = Darklang.Fluid.Editor.navPath(settled)
-  let scoped = Darklang.Fluid.slotAtPath(settled.root, scope) |> Stdlib.Option.withDefault(settled.root)
+  let selected = Darklang.Fluid.slotAtPath(settled.root, scope) |> Stdlib.Option.withDefault(settled.root)
+  let scoped =
+    match Darklang.Fluid.Slot.node(settled.root) with
+    | Some(rootNode) -> withEnclosingLets(rootNode, scope, selected)
+    | None -> selected
+
   match Darklang.Fluid.App.docToSourceResult(scoped) with
   | Error(e) -> "can't evaluate that: " + e
   | Ok(src) ->
