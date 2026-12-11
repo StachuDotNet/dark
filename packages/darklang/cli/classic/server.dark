@@ -478,7 +478,7 @@ let api(state: AppState, req: Stdlib.Http.Request, segs: List<String>): Stdlib.H
       | Ok(v) -> json<Darklang.Cli.Classic.FluidWeb.View>(v)
       | Error(e) -> message(false, e)
   | "POST", ["fluid", session, "click"] ->
-    match Darklang.Cli.Classic.FluidWeb.click(session, body.y, body.x) with
+    match (if body.y < 0 then Darklang.Cli.Classic.FluidWeb.clickEnd(session) else Darklang.Cli.Classic.FluidWeb.click(session, body.y, body.x)) with
     | Ok(v) -> json<Darklang.Cli.Classic.FluidWeb.View>(v)
     | Error(e) -> message(false, e)
   | "POST", ["fluid", session, "trace"] ->

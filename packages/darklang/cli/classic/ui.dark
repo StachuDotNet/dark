@@ -201,10 +201,15 @@ async function addKind(kind, extra){
 }
 async function addSpec(b){
   if(b.x===undefined){ b.x = -1; b.y = -1 }
+  const before = new Set(state.toplevels.map(t=>t.id));
   const r = await api("add", b);
   if(!r.ok) alert(r.output);
   await load();
+  // as in Classic, a new toplevel takes the keyboard: caret at the end of its code, ready to type
+  const added = state.toplevels.find(t=>!before.has(t.id));
+  if(added) pendingFocus = added.id;
 }
+let pendingFocus = null;
 function focusTl(id){
   const t = state.toplevels.find(x=>x.id==id); if(!t) return;
   pan = {x: -t.x + 60, y: -t.y + 60}; $("#world").style.transform = "translate("+pan.x+"px,"+pan.y+"px)";
@@ -323,10 +328,15 @@ async function attachFluid(t){
   fluid[t.id] = {queue: Promise.resolve(), view: null};
   const v = await post("/api/c/"+canvasName+"/fluid-open", {id:t.id, x:COLS});
   if(v.runs) paint(t.id, v); else { textMode[t.id] = true; render() }
-  el.addEventListener("keydown", e => onFluidKey(t.id, e));
+  // kept until the first key or click: a redraw opens a fresh session and has to place the caret again
+  if(v.runs && pendingFocus==t.id){
+    el.focus(); send(t.id, "click", {x: 0, y: -1});
+  }
+  el.addEventListener("keydown", e => { pendingFocus = null; onFluidKey(t.id, e) });
   // a paste is typed as one run of characters, as Fluid does in a terminal
   el.addEventListener("paste", e => { e.preventDefault(); const text = (e.clipboardData||window.clipboardData).getData("text"); if(text) send(t.id, "key", {key: "", char: text, ctrl: false, alt: false, shift: false}) });
   el.addEventListener("mousedown", e => {
+    pendingFocus = null;
     const doc = el.querySelector(".fl-doc"), r = doc.getBoundingClientRect();
     const col = Math.max(0, Math.round((e.clientX - r.left) / CW)), row = Math.floor((e.clientY - r.top) / LH);
     send(t.id, "click", {x: col, y: row});

@@ -2121,7 +2121,15 @@ let paramSummary(fn: LanguageTools.ProgramTypes.PackageFn.PackageFn): String =
 /// qualifier (`List.m`). Below that, a two-letter query matches a hundred names and buries the keyword or
 /// in-scope name you actually want.
 let shouldSearch(typed: String): Bool =
-  Stdlib.String.length(typed) >= 3 || Stdlib.String.contains(typed, ".")
+  // after a dot, wait for two characters: `Darklang.` or `Darklang.C` named thousands of items and
+  // took seconds a key, and two narrow it to a screenful
+  let last =
+    Stdlib.String.split(typed, ".") |> Stdlib.List.last |> Stdlib.Option.withDefault(typed)
+
+  if Stdlib.String.contains(typed, ".") then
+    Stdlib.String.length(last) >= 2
+  else
+    Stdlib.String.length(typed) >= 3
 
 
 /// Package functions and values whose names match, as calls with placeholder arguments.
@@ -2485,7 +2493,9 @@ let completeExpr(e: Expect, typed: String): List<Candidate> =
     else
       []
 
-  if Stdlib.Bool.not(shouldSearch(typed)) then
+  // `Dar`, on the way to `Darklang`, is a top-level module being typed: a function search for it
+  // matched every name under the module, about 8,000 of them, and took seconds a key.
+  if Stdlib.Bool.not(shouldSearch(typed)) || (typeish && namesAModule(typed)) then
     typeCandidates
   else
     let results = searchFor(typed)
@@ -2514,8 +2524,28 @@ let completeExpr(e: Expect, typed: String): List<Candidate> =
       Stdlib.List.flatten([ fns, values ])
 
 
+/// Is the last segment the start of a module's name at its level (`Dar`, `Darklang.Cl`)? Then a
+/// module is being typed, and a function search would match everything under it.
+let namesAModule(typed: String): Bool =
+  let segments = Stdlib.String.split(typed, ".")
+  let modules = Stdlib.List.dropLast(segments)
+  let last = Stdlib.List.last(segments) |> Stdlib.Option.withDefault(typed) |> Stdlib.String.toLowercase
+  let depth = Stdlib.List.length(modules)
+  let query =
+    LanguageTools.ProgramTypes.Search.SearchQuery
+      { currentModule = modules
+        text = ""
+        searchDepth = LanguageTools.ProgramTypes.Search.SearchDepth.OnlyDirectDescendants
+        entityTypes = [ LanguageTools.ProgramTypes.Search.EntityType.Module ]
+        exactMatch = false }
+
+  (LanguageTools.PackageManager.Search.search(SCM.Branch.mainBranchId, query)).submodules
+  |> Stdlib.List.filterMap(fun path -> Stdlib.List.getAt(path, depth))
+  |> Stdlib.List.any(fun m -> Stdlib.String.startsWith(Stdlib.String.toLowercase(m), last))
+
+
 let completePipeStep(e: Expect, typed: String): List<Candidate> =
-  if Stdlib.Bool.not(shouldSearch(typed)) then
+  if Stdlib.Bool.not(shouldSearch(typed)) || (looksLikeATypeName(typed) && namesAModule(typed)) then
     []
   else
     ranked(typed, (searchFor(typed)).fns)
