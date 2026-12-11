@@ -736,7 +736,12 @@ let keyPress(state: AppState, id: String, k: Stdlib.Cli.UI.Widget.KeyPress): Res
     let s = refreshValues(s0)
     let st = toState(s)
     let nav = Stdlib.Bool.not(k.modifiers.ctrl) && st.mode == Darklang.Fluid.Editor.Mode.Nav && Stdlib.Bool.not(st.paletteOpen)
-    if k.char == Some("v") && nav then
+    if k.modifiers.ctrl && k.char == Some("palette") then
+      let st2 = Darklang.Fluid.Editor.openPalette(st)
+      let s2 = fromState(s, st2)
+      store(id, s2)
+      Ok(view(id, s2, st2, false, ""))
+    else if k.char == Some("v") && nav then
       let result = evaluateHere(s, st)
       // as Classic's execute-function did, the new value replaces the trace's at that expression
       let node = Darklang.Fluid.nodeAtPath(st.root, evalPath(st))

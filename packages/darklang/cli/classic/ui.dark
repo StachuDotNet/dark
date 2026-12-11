@@ -411,6 +411,8 @@ function onFluidKey(id, e){
   if(PASS.includes(e.key)) return;
   if((e.ctrlKey||e.metaKey) && e.key=="k") return; // the omnibox
   e.preventDefault(); e.stopPropagation();
+  // Classic's Ctrl-\ opened the command palette, from either mode
+  if((e.ctrlKey||e.metaKey) && e.code=="Backslash"){ send(id, "key", {key: "palette", char: "palette", ctrl: true, alt: false, shift: false}); return }
   const printable = e.key.length==1 && !e.ctrlKey && !e.metaKey && !e.altKey;
   send(id, "key", {key: e.key, char: printable ? e.key : "", ctrl: e.ctrlKey||e.metaKey, alt: e.altKey, shift: e.shiftKey});
 }
@@ -430,7 +432,7 @@ val page: String =
 <button onclick="$('#importFile').click()">Import Classic canvas</button><input type="file" id="importFile" accept=".json" style="display:none" onchange="importCanvas(this.files[0])">
 <span class="muted" id="hostinfo"></span>
 <span style="flex:1"></span>
-<span class="muted">Ctrl-K: new / goto · in code: Esc NAV, v value, e/E extract to a let/function, : actions; saves as you type</span></div>
+<span class="muted">Ctrl-K: new / goto · in code: Esc NAV, v value, e/E extract to a let/function, : or Ctrl-\ actions; saves as you type</span></div>
 <div id="side"></div>
 <div id="canvas"><div id="world"></div></div>
 <div id="docs" onclick="this.style.display='none'"><pre id="docsOut"></pre></div>
