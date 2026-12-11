@@ -243,6 +243,27 @@ let move(canvas: String, id: String, x: Int64, y: Int64): Unit =
   ()
 
 
+/// A function or type gets a new name: the store renames it (callers follow) and the toplevel
+/// points at the new name.
+let rename(state: AppState, canvas: String, t: Toplevel, spec: Spec): Saved =
+  let newName = baseName(spec)
+  if newName == t.fnName then
+    Saved { ok = true, output = "" }
+  else
+    let ran = runCommand(state, "rename", [ fullName(canvas, t.fnName), fullName(canvas, newName) ])
+    if ran.ok then
+      let _ =
+        change(canvas, fun c ->
+          { c with
+              toplevels =
+                Stdlib.List.map(c.toplevels, fun x ->
+                  if x.id == t.id then { x with spec = spec, fnName = newName } else x) })
+
+      ran
+    else
+      ran
+
+
 let setSpec(canvas: String, id: String, spec: Spec): Unit =
   let _ =
     change(canvas, fun c ->
