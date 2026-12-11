@@ -197,7 +197,17 @@ let runHttp(
 
   let args = Stdlib.List.prepend(Stdlib.List.map(vars, fun v -> quote(v)), requestArg)
 
-  let expr = call(canvas, t, args)
+  // Classic answered with any value: text as text, anything else as JSON
+  let signature =
+    match Stdlib.String.splitFirst(Darklang.Cli.Classic.Model.source(state, canvas, t), "=") with
+    | Some((sig, _)) -> Stdlib.String.trim(sig)
+    | None -> ""
+
+  let expr =
+    if Stdlib.String.endsWith(signature, "Stdlib.Http.Response") then
+      call(canvas, t, args)
+    else
+      "Darklang.Classic.respond(" + call(canvas, t, args) + ")"
   let traceId = Stdlib.Uuid.generate()
   let started = Darklang.Classic.nowMs()
   let result: Result<Stdlib.Http.Response, Darklang.Cli.ExecutionError.ExecutionError> =
