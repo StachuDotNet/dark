@@ -171,7 +171,47 @@ let saveCode(state: AppState, canvas: String, code: String): Saved =
         Stdlib.String.contains(l, "from an earlier save")
         || Stdlib.String.contains(l, "takes one out")))
 
-  Saved { ok = after.exitCode == 0, output = Stdlib.String.join(lines, "\n") }
+  let ok = after.exitCode == 0
+  let warnings = if ok then unreadableRows(canvas) else []
+  Saved { ok = ok, output = Stdlib.String.join(Stdlib.List.concat(lines, warnings), "\n") }
+
+
+/// Classic locked a datastore's schema once it had rows. Here the row type can change, so after a
+/// save each datastore is read back with its row type, and rows that no longer read are named.
+let unreadableRows(canvas: String): List<String> =
+  match load(canvas) with
+  | None -> []
+  | Some(c) ->
+    c.toplevels
+    |> Stdlib.List.filterMap(fun t ->
+      match t.spec with
+      | Datastore(dbName) ->
+        let total = Darklang.Classic.DB.count(Darklang.Classic.db(canvas, dbName))
+        if total == 0 then
+          None
+        else
+          let rowType = fullName(canvas, Darklang.Classic.pascal(t.fnName) + "Row")
+          let expr =
+            "Stdlib.List.length(Darklang.Classic.DB.getAll<" + rowType + ">(" + fullName(canvas, t.fnName) + "))"
+
+          match Darklang.Cli.Eval.evaluateRaw(None, SCM.Branch.mainBranchId, expr, [], Darklang.Cli.Eval.Harmful.Halt) with
+          | Ok(Some(printed)) ->
+            match Stdlib.Int64.parse(Stdlib.String.trim(printed)) with
+            | Ok(readable) ->
+              if readable < total then
+                Some(
+                  "⚠ "
+                  + dbName
+                  + ": "
+                  + Stdlib.display(total - readable)
+                  + " of its "
+                  + Stdlib.display(total)
+                  + " rows no longer read as its row type and are skipped (Classic locked a datastore's schema once it had rows)")
+              else
+                None
+            | Error(_) -> None
+          | _ -> None
+      | _ -> None)
 
 
 let runCommand(state: AppState, name: String, args: List<String>): Saved =
