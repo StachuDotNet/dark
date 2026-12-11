@@ -120,19 +120,23 @@ function renderSide(){
   sel.onchange = () => location.href = "/a/"+sel.value;
 }
 function tracesFor(id){ return state.traces.filter(r=>r.tlid==id).sort((a,b)=>b.at-a.at) }
+let newestSeen = {};
 function renderDots(){
   state.toplevels.forEach(t=>{
+    const newest = tracesFor(t.id)[0];
+    if(newest && newestSeen[t.id] !== newest.traceId){ if(newestSeen[t.id]!==undefined || !selTrace[t.id]) selTrace[t.id] = newest.traceId; newestSeen[t.id] = newest.traceId }
     const el = document.getElementById("dots-"+t.id); if(!el) return;
     el.innerHTML = tracesFor(t.id).map(r=>'<div class="dot '+(r.ok?'ok':'err')+(selTrace[t.id]==r.traceId?' on':'')+'" title="'+esc(new Date(r.at).toLocaleString()+"\n"+r.input)+'" onclick="pickTrace(\''+t.id+'\',\''+r.traceId+'\')"></div>').join("");
     const tr = document.getElementById("trace-"+t.id);
     const cur = tracesFor(t.id).find(r=>r.traceId==selTrace[t.id]);
     if(tr) tr.innerHTML = cur ? traceHtml(t, cur) : "";
+    if(cur && live[cur.traceId]===undefined && ["http","worker","cron","repl","function"].includes(t.kind)){ live[cur.traceId] = null; showLive(t.id, cur.traceId) }
   });
 }
 function traceHtml(t, r){
   return '<div class="trace"><span class="muted">'+esc(new Date(r.at).toLocaleTimeString())+' · '+r.ms+' ms · trace '+r.traceId.slice(0,8)+'</span>\n'+
     '<b>input</b> '+esc(r.input)+'\n<b>'+(r.ok?'result':'error')+'</b> '+esc(r.result)+
-    (live[r.traceId]?'\n<div class="live">'+esc(live[r.traceId])+'</div>':'\n<button onclick="showLive(\''+t.id+'\',\''+r.traceId+'\')">live values</button>')+'</div>';
+    (live[r.traceId]?'\n<div class="live">'+esc(live[r.traceId])+'</div>':'\n<span class="muted">live values…</span>')+'</div>';
 }
 function headerHtml(t){
   let spec = "";

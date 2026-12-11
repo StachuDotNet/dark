@@ -422,6 +422,10 @@ let tick(state: AppState): Unit =
 
 /// the queue worker and cron checker, every <param ms>
 let loop(state: AppState, ms: Float64): Unit =
-  tick(state)
+  // a pass that raises is reported and the loop goes on, as Classic's CronChecker kept going
+  match LanguageTools.Live.apply(fun _ -> tick(state), ()) with
+  | Ok(_) -> ()
+  | Error(e) -> Stdlib.printErrorLine("classic: queue pass failed: " + e)
+
   Stdlib.Cli.Posix.sleep(ms)
   loop(state, ms)
