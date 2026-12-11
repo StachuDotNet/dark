@@ -1,0 +1,427 @@
+/// Running a canvas's code: each run is an eval of one call, recorded as a trace of its own.
+module Darklang.Cli.Classic.Exec
+
+type Toplevel = Darklang.Classic.Toplevel
+
+
+/// One run of a toplevel, as the editor lists it (the dots beside a handler in Classic)
+type TraceRow =
+  { traceId: String
+    tlid: String
+    at: Int64
+    input: String
+    result: String
+    ok: Bool
+    ms: Int64
+    stash: String }
+
+
+let tracesPath(canvas: String): String = Darklang.Classic.canvasDir(canvas) + "/traces.json"
+
+
+let traces(canvas: String): List<TraceRow> =
+  Darklang.Classic.readJson<List<TraceRow>>(tracesPath(canvas), [])
+
+
+/// Classic kept the newest 10 per toplevel
+let recordTrace(canvas: String, row: TraceRow): Unit =
+  let _ =
+    Darklang.Classic.update<List<TraceRow>>(tracesPath(canvas), [], fun rows ->
+      let mine = Stdlib.List.filter(rows, fun r -> r.tlid == row.tlid)
+      let keepMine =
+        Stdlib.List.append(mine, row)
+        |> Stdlib.List.reverse
+        |> Stdlib.List.take(10)
+        |> Stdlib.List.reverse
+
+      Stdlib.List.concat(Stdlib.List.filter(rows, fun r -> r.tlid != row.tlid), keepMine))
+
+  ()
+
+
+// --- 404s ---
+
+type NotFound =
+  { space: String
+    method: String
+    path: String
+    count: Int64
+    last: Int64 }
+
+
+let notFoundPath(canvas: String): String = Darklang.Classic.canvasDir(canvas) + "/404s.json"
+
+
+let notFounds(canvas: String): List<NotFound> =
+  Darklang.Classic.readJson<List<NotFound>>(notFoundPath(canvas), [])
+
+
+let record404(canvas: String, space: String, method: String, path: String): Unit =
+  let now = Darklang.Classic.nowMs()
+  let _ =
+    Darklang.Classic.update<List<NotFound>>(notFoundPath(canvas), [], fun rows ->
+      let same = fun r -> r.space == space && r.method == method && r.path == path
+      match Stdlib.List.findFirst(rows, same) with
+      | Some(r) ->
+        Stdlib.List.map(rows, fun x -> if same(x) then { x with count = x.count + 1, last = now } else x)
+      | None ->
+        Stdlib.List.append(
+          rows,
+          NotFound { space = space, method = method, path = path, count = 1, last = now }))
+
+  ()
+
+
+let delete404(canvas: String, space: String, method: String, path: String): Unit =
+  let _ =
+    Darklang.Classic.update<List<NotFound>>(notFoundPath(canvas), [], fun rows ->
+      Stdlib.List.filter(rows, fun r -> Stdlib.Bool.not(r.space == space && r.method == method && r.path == path)))
+
+  ()
+
+
+// --- one run ---
+
+/// what canvas code may do: read and write its canvas's files
+let grants(): LanguageTools.Permissions.Policy =
+  let dir = Darklang.Classic.root()
+  match Darklang.Cli.Permissions.Command.replacePolicy([ $"file read {dir};file write {dir}" ]) with
+  | Ok(p) -> p
+  | Error(_) -> Darklang.Cli.Eval.noGrants()
+
+
+let quote(s: String): String =
+  "\"" + (s |> Stdlib.String.replaceAll("\\", "\\\\") |> Stdlib.String.replaceAll("\"", "\\\"")) + "\""
+
+
+let call(canvas: String, t: Toplevel, args: List<String>): String =
+  let name = Darklang.Cli.Classic.Model.fullName(canvas, t.fnName)
+  name + "(" + Stdlib.String.join(args, ", ") + ")"
+
+
+let errorText(state: AppState, err: Darklang.Cli.ExecutionError.ExecutionError): String =
+  Darklang.Cli.ExecutionError.formatForTerminal(state.accountID, state.currentBranchId, "classic", err)
+
+
+type Ran = { traceId: String, ok: Bool, text: String, ms: Int64 }
+
+
+/// Run <param expr> as its own trace, and list it under the toplevel
+let runText(state: AppState, canvas: String, t: Toplevel, input: String, expr: String): Ran =
+  let traceId = Stdlib.Uuid.generate()
+  let started = Darklang.Classic.nowMs()
+  let (ok, text) =
+    match Darklang.Cli.Eval.evaluateRawUnder(
+            state.accountID,
+            state.currentBranchId,
+            expr,
+            [],
+            Darklang.Cli.Eval.Harmful.Halt,
+            Darklang.Cli.Eval.noGrants(),
+            Some(traceId)) with
+    | Ok(Some(text)) -> (true, text)
+    | Ok(None) -> (true, "()")
+    | Error(err) -> (false, errorText(state, err))
+
+  let ms = Darklang.Classic.nowMs() - started
+  let id = Stdlib.display(traceId)
+  recordTrace(
+    canvas,
+    TraceRow
+      { traceId = id
+        tlid = t.id
+        at = started
+        input = input
+        result = text
+        ok = ok
+        ms = ms
+        stash = "" })
+
+  Ran { traceId = id, ok = ok, text = text, ms = ms }
+
+
+// --- HTTP ---
+
+type StashedHeader = { name: String, value: String }
+
+type Stashed =
+  { method: String
+    url: String
+    headers: List<StashedHeader>
+    body: String }
+
+
+let stashPath(canvas: String, id: String): String =
+  Darklang.Classic.canvasDir(canvas) + "/requests/" + id + ".json"
+
+
+let stash(canvas: String, id: String, req: Stdlib.Http.Request): Unit =
+  Darklang.Classic.writeJson<Stashed>(
+    stashPath(canvas, id),
+    Stashed
+      { method = req.method
+        url = req.url
+        headers =
+          req.headers
+          |> Stdlib.List.map(fun h ->
+            let (n, v) = h
+            StashedHeader { name = n, value = v })
+        body = Stdlib.Base64.encode(req.body) })
+
+
+/// the request a handler run was given, read back for the run (and for a replay)
+let stashed(canvas: String, id: String): Stdlib.Http.Request =
+  let s =
+    Darklang.Classic.readJson<Stashed>(
+      stashPath(canvas, id),
+      Stashed { method = "GET", url = "/", headers = [], body = "" })
+
+  Stdlib.Http.Request.make(
+    s.method,
+    s.url,
+    Stdlib.List.map(s.headers, fun h -> (h.name, h.value)),
+    Stdlib.Base64.decode(s.body) |> Stdlib.Result.withDefault(Stdlib.Bytes.empty))
+
+
+/// Run an HTTP handler on a stashed request; Error is the text of a failed run
+let runHttp(
+  state: AppState,
+  canvas: String,
+  t: Toplevel,
+  stashId: String,
+  vars: List<String>,
+  input: String)
+  : (Ran * Option<Stdlib.Http.Response>) =
+  let requestArg =
+    "Darklang.Cli.Classic.Exec.stashed(" + quote(canvas) + ", " + quote(stashId) + ")"
+
+  let args = Stdlib.List.prepend(Stdlib.List.map(vars, fun v -> quote(v)), requestArg)
+
+  let expr = call(canvas, t, args)
+  let traceId = Stdlib.Uuid.generate()
+  let started = Darklang.Classic.nowMs()
+  let result: Result<Stdlib.Http.Response, Darklang.Cli.ExecutionError.ExecutionError> =
+    Darklang.Cli.Eval.evaluateValueUnder(
+      state.accountID,
+      state.currentBranchId,
+      expr,
+      Darklang.Cli.Eval.Harmful.Halt,
+      Darklang.Cli.Eval.noGrants(),
+      Some(traceId))
+
+  let ms = Darklang.Classic.nowMs() - started
+  let id = Stdlib.display(traceId)
+  let (ok, text, response) =
+    match result with
+    | Ok(r) ->
+      let preview = Stdlib.String.first(Stdlib.Utf8.decodeWithReplacement(r.body), 200)
+      (true, $"{Stdlib.display(r.statusCode)} {preview}", Some(r))
+    | Error(err) -> (false, errorText(state, err), None)
+
+  recordTrace(
+    canvas,
+    TraceRow
+      { traceId = id
+        tlid = t.id
+        at = started
+        input = input
+        result = text
+        ok = ok
+        ms = ms
+        stash = stashId })
+
+  (Ran { traceId = id, ok = ok, text = text, ms = ms }, response)
+
+
+// --- crons and workers ---
+
+/// the parameter type of a worker fn, as the eval needs it named: `(event: Signup)` -> the
+/// canvas's `Signup`
+let eventType(state: AppState, canvas: String, t: Toplevel): String =
+  let code = Darklang.Cli.Classic.Model.source(state, canvas, t)
+  let afterColon =
+    match Stdlib.String.splitFirst(code, "(") with
+    | Some((_, rest)) ->
+      match Stdlib.String.splitFirst(rest, ":") with
+      | Some((_, typ)) -> typ
+      | None -> "String"
+    | None -> "String"
+
+  let typ =
+    match Stdlib.String.splitFirst(afterColon, ")") with
+    | Some((t, _)) -> Stdlib.String.trim(t)
+    | None -> "String"
+
+  let builtin =
+    [ "String", "Int64", "Bool", "Float64", "Uuid", "DateTime", "Char", "Unit" ]
+
+  if Stdlib.String.contains(typ, ".") || Stdlib.List.contains(builtin, typ)
+     || Stdlib.String.startsWith(typ, "List<") || Stdlib.String.startsWith(typ, "Dict<") then
+    typ
+  else
+    Darklang.Classic.moduleName(canvas) + "." + typ
+
+
+let cronInterval(i: Darklang.Classic.CronInterval): Int64 =
+  match i with
+  | EveryMinute -> 60000
+  | EveryHour -> 3600000
+  | Every12Hours -> 43200000
+  | Daily -> 86400000
+  | Weekly -> 604800000
+  | Fortnightly -> 1209600000
+
+
+let intervalName(i: Darklang.Classic.CronInterval): String =
+  match i with
+  | EveryMinute -> "Every 1min"
+  | EveryHour -> "Every 1hr"
+  | Every12Hours -> "Every 12hrs"
+  | Daily -> "Daily"
+  | Weekly -> "Weekly"
+  | Fortnightly -> "Fortnightly"
+
+
+let parseInterval(s: String): Option<Darklang.Classic.CronInterval> =
+  match Stdlib.String.toLowercase(Stdlib.String.trim(s)) with
+  | "every 1min" | "1min" | "minute" -> Some(Darklang.Classic.CronInterval.EveryMinute)
+  | "every 1hr" | "1hr" | "hour" -> Some(Darklang.Classic.CronInterval.EveryHour)
+  | "every 12hrs" | "12hrs" -> Some(Darklang.Classic.CronInterval.Every12Hours)
+  | "daily" | "day" -> Some(Darklang.Classic.CronInterval.Daily)
+  | "weekly" | "week" -> Some(Darklang.Classic.CronInterval.Weekly)
+  | "fortnightly" | "fortnight" -> Some(Darklang.Classic.CronInterval.Fortnightly)
+  | _ -> None
+
+
+type CronRecord = { tlid: String, lastRan: Int64 }
+
+
+let cronPath(canvas: String): String = Darklang.Classic.canvasDir(canvas) + "/crons.json"
+
+
+/// Classic's CronChecker: a cron that never ran fires now; after that, once its interval has passed
+let checkCrons(canvas: Darklang.Classic.Canvas): Unit =
+  let now = Darklang.Classic.nowMs()
+  let records = Darklang.Classic.readJson<List<CronRecord>>(cronPath(canvas.name), [])
+  canvas.toplevels
+  |> Stdlib.List.iter(fun t ->
+    match t.spec with
+    | Cron(name, interval) ->
+      let last =
+        records
+        |> Stdlib.List.findFirst(fun r -> r.tlid == t.id)
+        |> Stdlib.Option.map(fun r -> r.lastRan)
+
+      let due =
+        match last with
+        | None -> true
+        | Some(at) -> now >= at + cronInterval(interval)
+
+      if due then
+        Darklang.Classic.Queue.enqueue(canvas.name, "CRON", name, "null")
+        let _ =
+          Darklang.Classic.update<List<CronRecord>>(cronPath(canvas.name), [], fun rs ->
+            Stdlib.List.append(
+              Stdlib.List.filter(rs, fun r -> r.tlid != t.id),
+              CronRecord { tlid = t.id, lastRan = now }))
+
+        ()
+      else
+        ()
+    | _ -> ())
+
+
+let handlerFor(canvas: Darklang.Classic.Canvas, e: Darklang.Classic.Event): Option<Toplevel> =
+  canvas.toplevels
+  |> Stdlib.List.findFirst(fun t ->
+    match t.spec with
+    | Cron(name, _) -> e.space == "CRON" && name == e.name
+    | Worker(name) -> e.space == "WORKER" && name == e.name
+    | _ -> false)
+
+
+let dropEvent(canvas: String, id: String): Unit =
+  let _ =
+    Darklang.Classic.update<List<Darklang.Classic.Event>>(
+      Darklang.Classic.Queue.path(canvas),
+      [],
+      fun evs -> Stdlib.List.filter(evs, fun e -> e.id != id))
+
+  ()
+
+
+/// Classic retried a run that raised (after 5 minutes here 5 seconds) and dropped it at the 5th try
+let retryEvent(canvas: String, id: String): Unit =
+  let now = Darklang.Classic.nowMs()
+  let _ =
+    Darklang.Classic.update<List<Darklang.Classic.Event>>(
+      Darklang.Classic.Queue.path(canvas),
+      [],
+      fun evs ->
+        evs
+        |> Stdlib.List.filterMap(fun e ->
+          if e.id == id then
+            if e.attempts + 1 >= 5 then None else Some({ e with attempts = e.attempts + 1, notBefore = now + 5000 })
+          else
+            Some(e)))
+
+  ()
+
+
+let runEvent(state: AppState, canvas: Darklang.Classic.Canvas, e: Darklang.Classic.Event): Unit =
+  match handlerFor(canvas, e) with
+  | None ->
+    record404(canvas.name, e.space, "_", e.name)
+    dropEvent(canvas.name, e.id)
+  | Some(t) ->
+    if Stdlib.List.contains(canvas.paused, t.id) then
+      ()
+    else
+      let expr =
+        match t.spec with
+        | Worker(_) ->
+          let typ = eventType(state, canvas.name, t)
+          call(
+            canvas.name,
+            t,
+            [ "Darklang.Classic.Queue.payload<" + typ + ">(" + quote(canvas.name) + ", " + quote(e.id) + ")" ])
+        | _ -> call(canvas.name, t, [])
+
+      let input =
+        match t.spec with
+        | Worker(_) -> e.payload
+        | _ -> $"cron fired at {Stdlib.display(Stdlib.DateTime.fromSeconds(e.enqueuedAt / 1000))}"
+
+      let ran = runText(state, canvas.name, t, input, expr)
+      if ran.ok then dropEvent(canvas.name, e.id) else retryEvent(canvas.name, e.id)
+
+
+let pending(canvas: String, t: Toplevel): Int64 =
+  let events = Darklang.Classic.Queue.events(canvas)
+  match t.spec with
+  | Worker(name) ->
+    events |> Stdlib.List.filter(fun e -> e.space == "WORKER" && e.name == name) |> Stdlib.List.length
+  | Cron(name, _) ->
+    events |> Stdlib.List.filter(fun e -> e.space == "CRON" && e.name == name) |> Stdlib.List.length
+  | _ -> 0
+
+
+/// one pass over every canvas: fire due crons, then run what the queues hold
+let tick(state: AppState): Unit =
+  Darklang.Cli.Classic.Model.list()
+  |> Stdlib.List.iter(fun name ->
+    match Darklang.Cli.Classic.Model.load(name) with
+    | None -> ()
+    | Some(canvas) ->
+      checkCrons(canvas)
+      let now = Darklang.Classic.nowMs()
+      Darklang.Classic.Queue.events(name)
+      |> Stdlib.List.filter(fun e -> e.notBefore <= now)
+      |> Stdlib.List.iter(fun e -> runEvent(state, canvas, e)))
+
+
+/// the queue worker and cron checker, every <param ms>
+let loop(state: AppState, ms: Float64): Unit =
+  tick(state)
+  Stdlib.Cli.Posix.sleep(ms)
+  loop(state, ms)

@@ -1,0 +1,299 @@
+/// Canvases and their toplevels: the canvas file, and each toplevel's code in the store.
+module Darklang.Cli.Classic.Model
+
+type Toplevel = Darklang.Classic.Toplevel
+type Canvas = Darklang.Classic.Canvas
+type Spec = Darklang.Classic.Spec
+
+
+let canvasPath(canvas: String): String = Darklang.Classic.canvasDir(canvas) + "/canvas.json"
+
+
+let emptyCanvas(name: String): Canvas =
+  Darklang.Classic.Canvas
+    { name = name
+      toplevels = []
+      paused = []
+      deleted = []
+      createdAt = 0 }
+
+
+let load(canvas: String): Option<Canvas> =
+  if Stdlib.Cli.File.exists(canvasPath(canvas)) then
+    Some(Darklang.Classic.readJson<Canvas>(canvasPath(canvas), emptyCanvas(canvas)))
+  else
+    None
+
+
+let change(canvas: String, f: Canvas -> Canvas): Canvas =
+  Darklang.Classic.update<Canvas>(canvasPath(canvas), emptyCanvas(canvas), f)
+
+
+let list(): List<String> =
+  match Stdlib.Cli.Dir.list(Darklang.Classic.root()) with
+  | Ok(names) ->
+    names
+    |> Stdlib.List.map(fun n -> Stdlib.Cli.Path.basename(n))
+    |> Stdlib.List.filter(fun n -> Stdlib.Cli.File.exists(canvasPath(n)))
+    |> Stdlib.List.sortBy(fun n -> n)
+  | Error(_) -> []
+
+
+let newId(): String = Stdlib.String.first(Stdlib.display(Stdlib.Uuid.generate()), 8)
+
+
+// --- names ---
+
+/// `/hello/:name` -> `HelloName`
+let camelWords(text: String): String =
+  text
+  |> Stdlib.String.toList
+  |> Stdlib.List.map(fun c -> if Stdlib.Char.isAlphanumeric(c) then c else ' ')
+  |> Stdlib.String.fromList
+  |> Stdlib.String.split(" ")
+  |> Stdlib.List.filter(fun w -> w != "")
+  |> Stdlib.List.map(fun w -> Darklang.Classic.pascal(Stdlib.String.toLowercase(w)))
+  |> Stdlib.String.join("")
+
+
+let lowerFirst(s: String): String =
+  match Stdlib.String.toList(s) with
+  | [] -> s
+  | [c, ...rest] -> Stdlib.String.fromChar(Stdlib.Char.toLowercase(c)) + Stdlib.String.fromList(rest)
+
+
+let baseName(spec: Spec): String =
+  match spec with
+  | Http(method, route) ->
+    let words = camelWords(route)
+    "http" + Darklang.Classic.pascal(Stdlib.String.toLowercase(method)) + (if words == "" then "Root" else words)
+  | Cron(name, _) -> "cron" + camelWords(name)
+  | Worker(name) -> "worker" + camelWords(name)
+  | Repl(name) -> "repl" + camelWords(name)
+  | Function(name) -> lowerFirst(camelWords(name))
+  | UserType(name) -> camelWords(name)
+  | Datastore(name) -> lowerFirst(camelWords(name))
+
+
+let uniqueName(canvas: Canvas, base: String): String =
+  let taken =
+    canvas.toplevels |> Stdlib.List.map(fun t -> t.fnName)
+
+  if Stdlib.List.contains(taken, base) then base + "_" + newId() else base
+
+
+let routeVars(route: String): List<String> =
+  route
+  |> Stdlib.String.split("/")
+  |> Stdlib.List.filter(fun s -> Stdlib.String.startsWith(s, ":"))
+  |> Stdlib.List.map(fun s -> Stdlib.String.dropFirst(s, 1))
+
+
+/// the code a new toplevel starts with
+let template(canvasName: String, spec: Spec, name: String): String =
+  match spec with
+  | Http(method, route) ->
+    let vars =
+      routeVars(route) |> Stdlib.List.map(fun v -> $", {v}: String") |> Stdlib.String.join("")
+
+    let body =
+      match routeVars(route) with
+      | [] -> $"Darklang.Classic.text(\"{method} {route}\")"
+      | [v, ...] -> $"Darklang.Classic.text(\"{method} {route}: \" + {v})"
+
+    $"let {name}(request: Stdlib.Http.Request{vars}): Stdlib.Http.Response =\n  {body}"
+  | Cron(_, _) -> $"let {name}(): String =\n  \"ran at \" + Stdlib.display(Stdlib.DateTime.now())"
+  | Worker(_) -> $"let {name}(event: String): String =\n  \"got \" + event"
+  | Repl(_) -> $"let {name}(): Int64 =\n  1 + 2"
+  | Function(_) -> $"let {name}(x: Int64): Int64 =\n  x + 1"
+  | UserType(_) -> "type " + name + " =\n  { id: String }"
+  | Datastore(dbName) ->
+    let rowType = Darklang.Classic.pascal(name) + "Row"
+    "type " + rowType + " =\n  { name: String }\n\nval " + name + ": Darklang.Classic.Db = Darklang.Classic.db(\"" + canvasName + "\", \"" + dbName + "\")"
+
+
+/// the declarations a toplevel owns in the canvas module
+let declNames(t: Toplevel): List<(String * String)> =
+  match t.spec with
+  | UserType(_) -> [ ("type", t.fnName) ]
+  | Datastore(_) -> [ ("type", Darklang.Classic.pascal(t.fnName) + "Row"), ("val", t.fnName) ]
+  | _ -> [ ("fn", t.fnName) ]
+
+
+let fullName(canvas: String, name: String): String = Darklang.Classic.moduleName(canvas) + "." + name
+
+
+let source(state: AppState, canvas: String, t: Toplevel): String =
+  declNames(t)
+  |> Stdlib.List.filterMap(fun pair ->
+    let (_, name) = pair
+    match LanguageTools.Live.locationOfName(fullName(canvas, name)) with
+    | Some(loc) ->
+      match Darklang.Cli.Packages.View.rawSource(
+              state.currentBranchId,
+              Darklang.Cli.Packages.PackageLocation.Function(loc)) with
+      | Ok(text) -> Some(text)
+      | Error(_) -> None
+    | None -> None)
+  |> Stdlib.String.join("\n\n")
+
+
+// --- saving code: through the same path as `dark import` ---
+
+let captured(f: Unit -> 'a): ('a * String) =
+  let owned = Builtin.stdoutCaptureStart()
+  let value = f()
+  if owned then (value, Builtin.stdoutCaptureStop()) else (value, "")
+
+
+type Saved = { ok: Bool, output: String }
+
+
+let saveCode(state: AppState, canvas: String, code: String): Saved =
+  let (after, output) =
+    captured(fun () ->
+      Darklang.Cli.Packages.ModuleCommand.save(
+        state,
+        Darklang.Classic.moduleName(canvas),
+        code,
+        Darklang.Cli.Packages.ModuleCommand.SaveMode.Import("classic")))
+
+  Saved { ok = after.exitCode == 0, output = output }
+
+
+let runCommand(state: AppState, name: String, args: List<String>): Saved =
+  let (after, output) = captured(fun () -> Darklang.Cli.Registry.executeCommand(name, state, args))
+  Saved { ok = after.exitCode == 0, output = output }
+
+
+let deleteCode(state: AppState, canvas: String, t: Toplevel): Unit =
+  declNames(t)
+  |> Stdlib.List.iter(fun pair ->
+    let (kind, name) = pair
+    let _ = runCommand(state, "delete", [ kind, fullName(canvas, name), "--yes" ])
+    ())
+
+
+// --- canvas and toplevel changes ---
+
+let create(state: AppState, canvas: String): Result<Canvas, String> =
+  if Stdlib.Bool.not(Darklang.Classic.validName(canvas)) then
+    Error("A canvas name is lowercase letters, digits, - and _, starting with a letter")
+  else
+    match load(canvas) with
+    | Some(c) -> Ok(c)
+    | None ->
+      let c = { emptyCanvas(canvas) with createdAt = Darklang.Classic.nowMs() }
+      Darklang.Classic.writeJson<Canvas>(canvasPath(canvas), c)
+      let _ = saveCode(state, canvas, $"val canvas: String = \"{canvas}\"")
+      Ok(c)
+
+
+type Added = { toplevel: Toplevel, saved: Saved }
+
+
+let add(state: AppState, canvas: String, spec: Spec, x: Int64, y: Int64, code: Option<String>): Result<Added, String> =
+  match load(canvas) with
+  | None -> Error($"No canvas {canvas}")
+  | Some(c) ->
+    let name = uniqueName(c, baseName(spec))
+    let t =
+      Darklang.Classic.Toplevel
+        { id = newId()
+          fnName = name
+          spec = spec
+          x = x
+          y = y }
+
+    let text = code |> Stdlib.Option.withDefault(template(canvas, spec, name))
+    let saved = saveCode(state, canvas, text)
+    let _ = change(canvas, fun c -> { c with toplevels = Stdlib.List.append(c.toplevels, t) })
+    Ok(Added { toplevel = t, saved = saved })
+
+
+let find(canvas: String, id: String): Option<Toplevel> =
+  load(canvas)
+  |> Stdlib.Option.andThen(fun c -> Stdlib.List.findFirst(c.toplevels, fun t -> t.id == id))
+
+
+let move(canvas: String, id: String, x: Int64, y: Int64): Unit =
+  let _ =
+    change(canvas, fun c ->
+      { c with
+          toplevels =
+            Stdlib.List.map(c.toplevels, fun t -> if t.id == id then { t with x = x, y = y } else t) })
+
+  ()
+
+
+let setSpec(canvas: String, id: String, spec: Spec): Unit =
+  let _ =
+    change(canvas, fun c ->
+      { c with
+          toplevels =
+            Stdlib.List.map(c.toplevels, fun t -> if t.id == id then { t with spec = spec } else t) })
+
+  ()
+
+
+/// delete: the code leaves the store, the toplevel moves to Deleted with its source
+let delete(state: AppState, canvas: String, id: String): Unit =
+  match find(canvas, id) with
+  | None -> ()
+  | Some(t) ->
+    let text = source(state, canvas, t)
+    deleteCode(state, canvas, t)
+    let _ = Darklang.Classic.writeJson<String>(Darklang.Classic.canvasDir(canvas) + "/deleted/" + id + ".dark", text)
+    let _ =
+      change(canvas, fun c ->
+        { c with
+            toplevels = Stdlib.List.filter(c.toplevels, fun x -> x.id != id)
+            deleted = Stdlib.List.append(c.deleted, t) })
+
+    ()
+
+
+let restore(state: AppState, canvas: String, id: String): Result<Saved, String> =
+  match load(canvas) with
+  | None -> Error($"No canvas {canvas}")
+  | Some(c) ->
+    match Stdlib.List.findFirst(c.deleted, fun t -> t.id == id) with
+    | None -> Error("No such deleted toplevel")
+    | Some(t) ->
+      let text =
+        Darklang.Classic.readJson<String>(Darklang.Classic.canvasDir(canvas) + "/deleted/" + id + ".dark", "")
+
+      let saved = saveCode(state, canvas, text)
+      let _ =
+        change(canvas, fun c ->
+          { c with
+              deleted = Stdlib.List.filter(c.deleted, fun x -> x.id != id)
+              toplevels = Stdlib.List.append(c.toplevels, t) })
+
+      Ok(saved)
+
+
+/// a copy of every toplevel, with the canvas name in the code rewritten (Classic's CanvasClone)
+let clone(state: AppState, from: String, to: String): Result<Canvas, String> =
+  match load(from), load(to) with
+  | None, _ -> Error($"No canvas {from}")
+  | _, Some(_) -> Error($"{to} already exists")
+  | Some(src), None ->
+    match create(state, to) with
+    | Error(e) -> Error(e)
+    | Ok(_) ->
+      let fromModule = Darklang.Classic.moduleName(from)
+      let toModule = Darklang.Classic.moduleName(to)
+      let _ =
+        src.toplevels
+        |> Stdlib.List.iter(fun t ->
+          let text =
+            source(state, from, t)
+            |> Stdlib.String.replaceAll(fromModule, toModule)
+            |> Stdlib.String.replaceAll($"\"{from}\"", $"\"{to}\"")
+            |> Stdlib.String.replaceAll($"{from}.localhost", $"{to}.localhost")
+
+          let _ = saveCode(state, to, text)
+          ())
+
+      Ok(change(to, fun c -> { c with toplevels = src.toplevels }))

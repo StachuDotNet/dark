@@ -69,6 +69,8 @@ module Registry =
 
   let acceptsClear(): Accepts.Accepts = Accepts.nothing()
 
+  let acceptsClassic(): Accepts.Accepts = Accepts.withValues([ "--port", "--bind" ], Accepts.text(0))
+
   let acceptsFormat(): Accepts.Accepts = Accepts.freeText(1, [ "--check", "--as-written" ])
 
   let acceptsRunScript(): Accepts.Accepts = Accepts.text(1)
@@ -912,6 +914,15 @@ module Registry =
         Http.Serve.complete)
 
       (
+        "classic",
+        "Darklang Classic: canvases, handlers, crons, workers, DBs, traces",
+        [],
+        acceptsClassic,
+        Classic.Command.execute,
+        Classic.Command.help,
+        Classic.Command.complete)
+
+      (
         "request",
         "Call a router once, without a server",
         [],
@@ -1223,7 +1234,7 @@ module Registry =
 
       ("Checking", [ "typecheck", "test" ])
       ("Running code", [ "eval", "run-script", "compile", "profile", "alias", "ps", "traces" ])
-      ("Serving HTTP", [ "serve", "request" ])
+      ("Serving HTTP", [ "serve", "request", "classic" ])
       (
         "Changes",
         [ "status"

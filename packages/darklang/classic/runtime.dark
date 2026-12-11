@@ -1,0 +1,309 @@
+/// Darklang Classic, replayed on new Dark: what canvas code calls (DBs, emit, secrets, responses)
+/// and the files a canvas keeps. A canvas's code lives in the store, in module `Canvases.<Name>`;
+/// everything else about it is under `<dark dir>/classic/<canvas>/`.
+module Darklang.Classic
+
+type CronInterval =
+  | EveryMinute
+  | EveryHour
+  | Every12Hours
+  | Daily
+  | Weekly
+  | Fortnightly
+
+
+/// What a toplevel is. Code for every kind but Db is one fn in the canvas module.
+type Spec =
+  | Http(String, String)
+  | Cron(String, CronInterval)
+  | Worker(String)
+  | Repl(String)
+  | Function(String)
+  | UserType(String)
+  | Datastore(String)
+
+
+type Toplevel =
+  { id: String
+    fnName: String
+    spec: Spec
+    x: Int64
+    y: Int64 }
+
+
+type Canvas =
+  { name: String
+    toplevels: List<Toplevel>
+    paused: List<String>
+    deleted: List<Toplevel>
+    createdAt: Int64 }
+
+
+type Db = { canvas: String, name: String }
+
+
+let db(canvas: String, name: String): Db = Db { canvas = canvas, name = name }
+
+
+let nowMs(): Int64 = Stdlib.DateTime.toMilliseconds(Stdlib.DateTime.now())
+
+
+let darkDir(): String = Stdlib.Cli.Path.parent(Builtin.cliGetLogDir())
+
+
+let root(): String = darkDir() + "/classic"
+
+
+let canvasDir(canvas: String): String = root() + "/" + canvas
+
+
+let validName(canvas: String): Bool =
+  canvas != ""
+  && Stdlib.String.length(canvas) <= 64
+  && (Stdlib.String.toList(canvas)
+      |> Stdlib.List.all(fun c ->
+        Stdlib.Char.isLowercase(c) || Stdlib.Char.isDigit(c) || c == '-' || c == '_'))
+  && Stdlib.Char.isLowercase(
+    Stdlib.String.toList(canvas) |> Stdlib.List.head |> Stdlib.Option.withDefault('0'))
+
+
+/// `ada-todo` -> `AdaTodo`, the canvas's module segment
+let pascal(name: String): String =
+  name
+  |> Stdlib.String.split("-")
+  |> Stdlib.List.map(fun part -> Stdlib.String.split(part, "_"))
+  |> Stdlib.List.flatten
+  |> Stdlib.List.map(fun part ->
+    match Stdlib.String.toList(part) with
+    | [] -> ""
+    | [c, ...rest] ->
+      Stdlib.String.fromChar(Stdlib.Char.toUppercase(c)) + Stdlib.String.fromList(rest))
+  |> Stdlib.String.join("")
+
+
+let moduleName(canvas: String): String = "Canvases." + pascal(canvas)
+
+
+// --- files ---
+
+let readJson(path: String, empty: 'a): 'a =
+  match Stdlib.Cli.File.readText(path) with
+  | Ok(text) ->
+    match Stdlib.Json.parse<'a>(text) with
+    | Ok(v) -> v
+    | Error(_) -> empty
+  | Error(_) -> empty
+
+
+let writeJson(path: String, value: 'a): Unit =
+  let _ = Stdlib.Cli.Dir.createRecursive(Stdlib.Cli.Path.parent(path))
+  let _ = Stdlib.Cli.File.writeAtomic(path, Stdlib.Json.serialize<'a>(value))
+  ()
+
+
+/// read-change-write of one JSON file, under a lock beside it
+let update(path: String, empty: 'a, f: 'a -> 'a): 'a =
+  let _ = Stdlib.Cli.Dir.createRecursive(Stdlib.Cli.Path.parent(path))
+  let result =
+    Stdlib.Cli.File.withLock(path + ".lock", fun () ->
+      let next = f(readJson<'a>(path, empty))
+      writeJson<'a>(path, next)
+      next)
+
+  match result with
+  | Ok(v) -> v
+  | Error(_) -> empty
+
+
+// --- DBs: one file per DB, rows keyed by a string ---
+
+type Row = { key: String, value: String }
+
+
+module DB =
+  let path(db: Db): String = canvasDir(db.canvas) + "/db/" + db.name + ".json"
+
+  let rows(db: Db): List<Row> = readJson<List<Row>>(path(db), [])
+
+  let decode(row: Row): Option<'a> =
+    match Stdlib.Json.parse<'a>(row.value) with
+    | Ok(v) -> Some(v)
+    | Error(_) -> None
+
+  let set(db: Db, key: String, value: 'a): 'a =
+    let text = Stdlib.Json.serialize<'a>(value)
+    let _ =
+      update<List<Row>>(path(db), [], fun rows ->
+        let others = Stdlib.List.filter(rows, fun r -> r.key != key)
+        Stdlib.List.append(others, Row { key = key, value = text }))
+
+    value
+
+  let add(db: Db, value: 'a): String =
+    let key = Stdlib.display(Stdlib.Uuid.generate())
+    let _ = set<'a>(db, key, value)
+    key
+
+  let get(db: Db, key: String): Option<'a> =
+    rows(db)
+    |> Stdlib.List.findFirst(fun r -> r.key == key)
+    |> Stdlib.Option.andThen(fun r -> decode<'a>(r))
+
+  let getAll(db: Db): List<'a> =
+    rows(db) |> Stdlib.List.filterMap(fun r -> decode<'a>(r))
+
+  let getAllWithKeys(db: Db): List<(String * 'a)> =
+    rows(db)
+    |> Stdlib.List.filterMap(fun r ->
+      match decode<'a>(r) with
+      | Some(v) -> Some((r.key, v))
+      | None -> None)
+
+  let getMany(db: Db, keys: List<String>): List<'a> =
+    keys |> Stdlib.List.filterMap(fun k -> get<'a>(db, k))
+
+  let keys(db: Db): List<String> = rows(db) |> Stdlib.List.map(fun r -> r.key)
+
+  let count(db: Db): Int64 = Stdlib.List.length(rows(db))
+
+  let delete(db: Db, key: String): Unit =
+    let _ =
+      update<List<Row>>(path(db), [], fun rows -> Stdlib.List.filter(rows, fun r -> r.key != key))
+
+    ()
+
+  let deleteAll(db: Db): Unit =
+    let _ = update<List<Row>>(path(db), [], fun _ -> [])
+    ()
+
+  /// Classic compiled these lambdas to SQL; here they run over every row
+  let query(db: Db, filter: 'a -> Bool): List<'a> =
+    getAll<'a>(db) |> Stdlib.List.filter(filter)
+
+  let queryWithKey(db: Db, filter: 'a -> Bool): List<(String * 'a)> =
+    getAllWithKeys<'a>(db) |> Stdlib.List.filter(fun pair -> filter(Stdlib.Tuple2.second(pair)))
+
+  let queryOne(db: Db, filter: 'a -> Bool): Option<'a> =
+    match query<'a>(db, filter) with
+    | [ one ] -> Some(one)
+    | _ -> None
+
+  let queryCount(db: Db, filter: 'a -> Bool): Int64 =
+    Stdlib.List.length(query<'a>(db, filter))
+
+  let generateKey(): String = Stdlib.display(Stdlib.Uuid.generate())
+
+
+// --- the event queue: crons and workers ---
+
+type Event =
+  { id: String
+    space: String
+    name: String
+    payload: String
+    enqueuedAt: Int64
+    attempts: Int64
+    notBefore: Int64 }
+
+
+module Queue =
+  let path(canvas: String): String = canvasDir(canvas) + "/queue.json"
+
+  let events(canvas: String): List<Event> = readJson<List<Event>>(path(canvas), [])
+
+  let enqueue(canvas: String, space: String, name: String, payload: String): Unit =
+    let event =
+      Event
+        { id = Stdlib.display(Stdlib.Uuid.generate())
+          space = space
+          name = name
+          payload = payload
+          enqueuedAt = nowMs()
+          attempts = 0
+          notBefore = 0 }
+
+    let _ = update<List<Event>>(path(canvas), [], fun evs -> Stdlib.List.append(evs, event))
+    ()
+
+  /// the payload of a queued event, decoded as the worker's parameter type
+  let payload(canvas: String, id: String): 'a =
+    let text =
+      events(canvas)
+      |> Stdlib.List.findFirst(fun e -> e.id == id)
+      |> Stdlib.Option.map(fun e -> e.payload)
+      |> Stdlib.Option.withDefault("null")
+
+    Stdlib.Json.parse<'a>(text) |> Builtin.unwrap
+
+
+/// `emit(value, name)` in Classic: queue <param value> for the worker <param name>
+let emit(canvas: String, name: String, value: 'a): 'a =
+  Queue.enqueue(canvas, "WORKER", name, Stdlib.Json.serialize<'a>(value))
+  value
+
+
+// --- secrets ---
+
+type Secret = { name: String, value: String }
+
+
+module Secrets =
+  let path(canvas: String): String = canvasDir(canvas) + "/secrets.json"
+
+  let all(canvas: String): List<Secret> = readJson<List<Secret>>(path(canvas), [])
+
+  let set(canvas: String, name: String, value: String): Unit =
+    let _ =
+      update<List<Secret>>(path(canvas), [], fun ss ->
+        Stdlib.List.append(
+          Stdlib.List.filter(ss, fun s -> s.name != name),
+          Secret { name = name, value = value }))
+
+    ()
+
+  let delete(canvas: String, name: String): Unit =
+    let _ = update<List<Secret>>(path(canvas), [], fun ss -> Stdlib.List.filter(ss, fun s -> s.name != name))
+    ()
+
+
+/// a canvas secret's value; "" when there is none
+let secret(canvas: String, name: String): String =
+  Secrets.all(canvas)
+  |> Stdlib.List.findFirst(fun s -> s.name == name)
+  |> Stdlib.Option.map(fun s -> s.value)
+  |> Stdlib.Option.withDefault("")
+
+
+// --- responses, the way Classic made them ---
+
+let text(body: String): Stdlib.Http.Response = Stdlib.Http.responseWithText(200, body)
+
+let html(body: String): Stdlib.Http.Response = Stdlib.Http.responseWithHtml(200, body)
+
+/// any value as a 200 JSON response, which is what a Classic handler's plain value became
+let json(value: 'a): Stdlib.Http.Response =
+  Stdlib.Http.responseWithJson(200, Stdlib.Json.serialize<'a>(value))
+
+let jsonWith(status: Int64, value: 'a): Stdlib.Http.Response =
+  Stdlib.Http.responseWithJson(status, Stdlib.Json.serialize<'a>(value))
+
+
+/// `request.jsonBody`: the body parsed as <param 'a>
+let jsonBody(request: Stdlib.Http.Request): Option<'a> =
+  match Stdlib.Json.parse<'a>(Stdlib.Utf8.decodeWithReplacement(request.body)) with
+  | Ok(v) -> Some(v)
+  | Error(_) -> None
+
+
+/// `request.fullBody`
+let body(request: Stdlib.Http.Request): String = Stdlib.Utf8.decodeWithReplacement(request.body)
+
+
+/// `request.queryParams`
+let query(request: Stdlib.Http.Request, name: String): Option<String> =
+  Stdlib.Http.Request.queryParam(request, name)
+
+
+/// `request.headers`, by name in any case
+let header(request: Stdlib.Http.Request, name: String): Option<String> =
+  Stdlib.Http.Request.header(request, name)

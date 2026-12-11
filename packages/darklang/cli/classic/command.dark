@@ -1,0 +1,238 @@
+/// `dark classic`: Darklang Classic's canvases, handlers, crons, workers, DBs, secrets, traces and
+/// 404s, with its editor in the browser.
+module Darklang.Cli.Classic.Command
+
+let usage(): List<String> =
+  [ "Usage: classic [--port N] [--bind ADDRESS]   serve canvases and the editor (default 127.0.0.1:9090)"
+    "       classic canvases            list canvases"
+    "       classic new <canvas>        make a canvas"
+    "       classic clone <from> <to>   copy a canvas"
+    "       classic add <canvas> http <METHOD> <route>"
+    "       classic add <canvas> cron <name> <interval>   Every 1min | Every 1hr | Every 12hrs | Daily | Weekly | Fortnightly"
+    "       classic add <canvas> worker|repl|fn|type|db <name>"
+    "       classic show <canvas>       toplevels, pending events, 404s, recent traces"
+    "       classic run <canvas> <name> [args...]   run a REPL, cron or fn by hand"
+    "       classic emit <canvas> <worker> <json>"
+    "       classic secret <canvas> <NAME> <value>"
+    "       classic db <canvas> <Name>  the rows of a datastore"
+    "       classic tick                fire due crons and run queued events once"
+    ""
+    "Canvas code lives in the store, module Canvases.<Canvas>: `dark view Canvases.Demo`, `dark edit`."
+    "Served at http://<canvas>.localhost:<port>/ and the editor at http://localhost:<port>/a/<canvas>." ]
+
+
+let say(lines: List<String>): Unit = Stdlib.printLines(lines)
+
+
+let specFrom(words: List<String>): Result<Darklang.Classic.Spec, String> =
+  match words with
+  | ["http", method, route] ->
+    let route = if Stdlib.String.startsWith(route, "/") then route else "/" + route
+    Ok(Darklang.Classic.Spec.Http(Stdlib.String.toUppercase(method), route))
+  | ["cron", name, ...interval] ->
+    match Darklang.Cli.Classic.Exec.parseInterval(Stdlib.String.join(interval, " ")) with
+    | Some(i) -> Ok(Darklang.Classic.Spec.Cron(name, i))
+    | None -> Error("interval: Every 1min, Every 1hr, Every 12hrs, Daily, Weekly or Fortnightly")
+  | ["worker", name] -> Ok(Darklang.Classic.Spec.Worker(name))
+  | ["repl", name] -> Ok(Darklang.Classic.Spec.Repl(name))
+  | ["fn", name] -> Ok(Darklang.Classic.Spec.Function(name))
+  | ["type", name] -> Ok(Darklang.Classic.Spec.UserType(name))
+  | ["db", name] -> Ok(Darklang.Classic.Spec.Datastore(name))
+  | _ -> Error("add <canvas> http <METHOD> <route> | cron <name> <interval> | worker|repl|fn|type|db <name>")
+
+
+let describe(t: Darklang.Classic.Toplevel): String =
+  let (kind, method, route, name, interval) = Darklang.Cli.Classic.Server.kindOf(t.spec)
+  let what =
+    match kind with
+    | "http" -> $"{method} {route}"
+    | "cron" -> $"{name} ({interval})"
+    | _ -> name
+
+  $"{Stdlib.String.padEnd(Stdlib.String.toUppercase(kind), ' ', 9)}{Stdlib.String.padEnd(what, ' ', 28)}{t.fnName}"
+
+
+let show(canvas: Darklang.Classic.Canvas): Unit =
+  let tls = canvas.toplevels |> Stdlib.List.map(fun t -> "  " + describe(t))
+  let pending =
+    canvas.toplevels
+    |> Stdlib.List.filterMap(fun t ->
+      let n = Darklang.Cli.Classic.Exec.pending(canvas.name, t)
+      if n > 0 then Some($"  {t.fnName}: {Stdlib.display(n)} pending") else None)
+
+  let notFounds =
+    Darklang.Cli.Classic.Exec.notFounds(canvas.name)
+    |> Stdlib.List.map(fun n -> $"  {n.space} {n.method} {n.path}  x{Stdlib.display(n.count)}")
+
+  let traces =
+    Darklang.Cli.Classic.Exec.traces(canvas.name)
+    |> Stdlib.List.sortBy(fun r -> 0 - r.at)
+    |> Stdlib.List.take(10)
+    |> Stdlib.List.map(fun r ->
+      let fnName =
+        canvas.toplevels
+        |> Stdlib.List.findFirst(fun t -> t.id == r.tlid)
+        |> Stdlib.Option.map(fun t -> t.fnName)
+        |> Stdlib.Option.withDefault(r.tlid)
+
+      let mark = if r.ok then "ok " else "ERR"
+      let result = Stdlib.String.first(Stdlib.String.replaceAll(r.result, "\n", " "), 60)
+      $"  {mark} {Stdlib.String.first(r.traceId, 8)} {Stdlib.String.padEnd(fnName, ' ', 22)} {Stdlib.String.padEnd(Stdlib.String.first(r.input, 30), ' ', 30)} -> {result}")
+
+  say(
+    Stdlib.List.flatten(
+      [ [ $"canvas {canvas.name}  (module {Darklang.Classic.moduleName(canvas.name)})", "toplevels:" ]
+        tls
+        (if Stdlib.List.isEmpty(pending) then [] else Stdlib.List.prepend(pending, "queue:"))
+        (if Stdlib.List.isEmpty(notFounds) then [] else Stdlib.List.prepend(notFounds, "404s:"))
+        (if Stdlib.List.isEmpty(traces) then [] else Stdlib.List.prepend(traces, "traces (newest first):")) ]))
+
+
+type ServeArgs = { port: Int64, bind: String }
+
+
+let parseServe(args: List<String>, acc: ServeArgs): Result<ServeArgs, String> =
+  match args with
+  | [] -> Ok(acc)
+  | ["--port", n, ...rest] ->
+    match Stdlib.Int64.parse(n) with
+    | Ok(port) -> parseServe(rest, { acc with port = port })
+    | Error(_) -> Error($"Invalid --port: {n}")
+  | ["--bind", a, ...rest] ->
+    match LanguageTools.Permissions.serverAddress(a) with
+    | Some(address) -> parseServe(rest, { acc with bind = address })
+    | None -> Error("Invalid --bind: use an IPv4 address or localhost")
+  | [other, ...] -> Error($"Unexpected argument: {other}")
+
+
+let serve(state: AppState, args: ServeArgs): AppState =
+  let port = args.port
+  match Stdlib.Net.Port.fromInt64(port) with
+  | Error(e) ->
+    printErr($"Invalid --port: {e}")
+    failed(state)
+  | Ok(p) ->
+    let _ = Stdlib.Cli.Dir.createRecursive(Darklang.Classic.root())
+    let config = { Stdlib.HttpServer.Config.defaults(p) with address = args.bind }
+    let root = Darklang.Classic.root()
+    let hosts =
+      if args.bind == "0.0.0.0" then
+        $"  canvases: http://<canvas>.localhost:{Stdlib.display(port)}/  (or /x/<canvas>/...)"
+      else
+        $"  canvases: http://localhost:{Stdlib.display(port)}/x/<canvas>/...  (<canvas>.localhost needs --bind 0.0.0.0)"
+
+    let announce = fun () ->
+      say(
+        [ Stdlib.Cli.UI.Colors.success($"Dark Classic on http://{args.bind}:{Stdlib.display(port)}")
+          $"  editor:   http://localhost:{Stdlib.display(port)}/a/<canvas>"
+          hosts
+          $"  data:     {root}"
+          "  crons and workers run every second. Ctrl+C to stop"
+          Stdlib.Cli.UI.Colors.hint(
+            $"  canvas code reads and writes {root}: dark permissions allow file read '{root}'; dark permissions allow file write '{root}'") ])
+
+    let _worker = Stdlib.Exec.spawn(fun () -> Darklang.Cli.Classic.Exec.loop(state, 1000.0))
+    match Stdlib.HttpServer.serve(config, fun req -> Darklang.Cli.Classic.Server.router(state, req), announce) with
+    | Ok(_) -> state
+    | Error(e) ->
+      printErr(e)
+      failed(state)
+
+
+let withCanvas(state: AppState, name: String, f: Darklang.Classic.Canvas -> AppState): AppState =
+  match Darklang.Cli.Classic.Model.load(name) with
+  | Some(c) -> f(c)
+  | None ->
+    printErr($"No canvas {name}. Make it: classic new {name}")
+    failed(state)
+
+
+let execute(state: AppState, args: List<String>): AppState =
+  match args with
+  | [] -> serve(state, ServeArgs { port = 9090, bind = "127.0.0.1" })
+  | [flag, ...] when Stdlib.String.startsWith(flag, "--") ->
+    match parseServe(args, ServeArgs { port = 9090, bind = "127.0.0.1" }) with
+    | Ok(a) -> serve(state, a)
+    | Error(e) ->
+      printErr(e)
+      failed(state)
+  | ["canvases"] ->
+    say(Darklang.Cli.Classic.Model.list())
+    state
+  | ["new", name] ->
+    match Darklang.Cli.Classic.Model.create(state, name) with
+    | Ok(c) ->
+      say([ $"canvas {c.name}: code in {Darklang.Classic.moduleName(c.name)}" ])
+      state
+    | Error(e) ->
+      printErr(e)
+      failed(state)
+  | ["clone", from, to] ->
+    match Darklang.Cli.Classic.Model.clone(state, from, to) with
+    | Ok(c) ->
+      say([ $"canvas {c.name}: {Stdlib.display(Stdlib.List.length(c.toplevels))} toplevels copied from {from}" ])
+      state
+    | Error(e) ->
+      printErr(e)
+      failed(state)
+  | ["add", canvas, ...rest] ->
+    match specFrom(rest) with
+    | Error(e) ->
+      printErr(e)
+      failed(state)
+    | Ok(spec) ->
+      match Darklang.Cli.Classic.Model.add(state, canvas, spec, 40, 40, None) with
+      | Ok(added) ->
+        let full = Darklang.Cli.Classic.Model.fullName(canvas, added.toplevel.fnName)
+        say([ $"added {describe(added.toplevel)}", $"  code: dark view {full} --raw; dark edit {full}" ])
+        if added.saved.ok then state else failed(state)
+      | Error(e) ->
+        printErr(e)
+        failed(state)
+  | ["show", canvas] ->
+    withCanvas(state, canvas, fun c ->
+      show(c)
+      state)
+  | ["run", canvas, name, ...callArgs] ->
+    withCanvas(state, canvas, fun c ->
+      match Stdlib.List.findFirst(c.toplevels, fun t -> t.fnName == name) with
+      | None ->
+        printErr($"No toplevel {name} in {canvas}")
+        failed(state)
+      | Some(t) ->
+        let ran = Darklang.Cli.Classic.Server.runToplevel(state, canvas, t, callArgs)
+        say([ ran.text, Stdlib.Cli.UI.Colors.hint($"trace {ran.traceId}") ])
+        if ran.ok then state else failed(state))
+  | ["emit", canvas, worker, payload] ->
+    withCanvas(state, canvas, fun c ->
+      Darklang.Classic.Queue.enqueue(canvas, "WORKER", worker, payload)
+      say([ $"queued for {worker}" ])
+      state)
+  | ["secret", canvas, name, value] ->
+    withCanvas(state, canvas, fun c ->
+      Darklang.Classic.Secrets.set(canvas, name, value)
+      say([ $"secret {name} set" ])
+      state)
+  | ["db", canvas, name] ->
+    withCanvas(state, canvas, fun c ->
+      Darklang.Classic.DB.rows(Darklang.Classic.db(canvas, name))
+      |> Stdlib.List.map(fun r -> r.key + "\t" + r.value)
+      |> say
+      state)
+  | ["tick"] ->
+    Darklang.Cli.Classic.Exec.tick(state)
+    state
+  | _ ->
+    Stderr.lines(usage())
+    { state with exitCode = 2 }
+
+
+let help(_state: AppState): String = Stdlib.String.join(usage(), "\n")
+
+
+let complete(_state: AppState, args: List<String>): List<Completion.CompletionItem> =
+  match args with
+  | [] ->
+    [ "canvases", "new", "clone", "add", "show", "run", "emit", "secret", "db", "tick", "--port" ]
+    |> Stdlib.List.map(Completion.simple)
+  | _ -> []

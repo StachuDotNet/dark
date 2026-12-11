@@ -1,0 +1,269 @@
+/// The Classic editor in the browser: canvas, sidebar, omnibox, trace dots and live values.
+module Darklang.Cli.Classic.Ui
+
+val page: String =
+  """<!doctype html>
+<html><head><meta charset="utf-8"><title>Dark Classic</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:13px/1.4 -apple-system,system-ui,sans-serif;background:#1c1b22;color:#ddd;overflow:hidden}
+#top{height:36px;background:#2b2a33;display:flex;align-items:center;gap:10px;padding:0 10px;border-bottom:1px solid #444}
+#top b{color:#c9a0ff;font-size:15px}
+#side{position:absolute;top:36px;left:0;bottom:0;width:250px;background:#24232b;overflow:auto;border-right:1px solid #444;padding:6px}
+#canvas{position:absolute;top:36px;left:250px;right:0;bottom:0;overflow:hidden;cursor:grab;background-image:radial-gradient(#333 1px,transparent 1px);background-size:20px 20px}
+#world{position:absolute;left:0;top:0}
+.sec{margin:6px 0 10px}
+.sec h4{margin:0 0 3px;font-size:11px;text-transform:uppercase;color:#999;display:flex;justify-content:space-between}
+.sec h4 button{font-size:11px;padding:0 6px}
+.item{padding:2px 4px;border-radius:3px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.item:hover{background:#34333d}
+.tl{position:absolute;min-width:380px;background:#2b2a33;border:1px solid #555;border-radius:6px;box-shadow:0 2px 8px #0008}
+.tl.sel{border-color:#c9a0ff}
+.hd{padding:5px 8px;background:#34333d;border-radius:6px 6px 0 0;cursor:move;display:flex;gap:6px;align-items:center}
+.kind{font-size:10px;font-weight:bold;padding:1px 5px;border-radius:3px;background:#555;color:#fff}
+.k-http{background:#2a7}.k-cron{background:#a72}.k-worker{background:#27a}.k-repl{background:#777}.k-function{background:#a2a}.k-type{background:#666}.k-db{background:#a33}
+.spec{flex:1;font-family:monospace}
+.hd button{font-size:11px}
+.bd{display:flex}
+.dots{width:14px;padding:6px 2px;display:flex;flex-direction:column;gap:3px}
+.dot{width:9px;height:9px;border-radius:50%;background:#666;cursor:pointer}
+.dot.ok{background:#4b8}.dot.err{background:#d54}.dot.on{outline:2px solid #fff}
+textarea{width:100%;min-height:60px;background:#1c1b22;color:#e8e8e8;border:0;border-top:1px solid #444;font:12px/1.45 ui-monospace,Menlo,monospace;padding:6px;resize:vertical;outline:none;white-space:pre;tab-size:2}
+textarea.dirty{background:#22202a}
+.main{flex:1;min-width:0}
+.out{font:11px/1.4 ui-monospace,monospace;white-space:pre-wrap;padding:4px 8px;color:#aaa;max-height:260px;overflow:auto;border-top:1px solid #3a3a44}
+.out.err{color:#f88}
+.trace{font:11px ui-monospace,monospace;padding:4px 8px;background:#202027;border-top:1px solid #3a3a44;white-space:pre-wrap}
+.live{color:#9fd;white-space:pre;overflow:auto;max-height:300px}
+button{background:#3d3c47;color:#ddd;border:1px solid #555;border-radius:3px;cursor:pointer}
+button:hover{background:#4a4955}
+input,select{background:#1c1b22;color:#ddd;border:1px solid #555;border-radius:3px;padding:2px 4px}
+#omni{position:fixed;top:80px;left:50%;transform:translateX(-50%);width:520px;background:#2b2a33;border:1px solid #c9a0ff;border-radius:6px;padding:8px;display:none;z-index:10}
+#omni input{width:100%;font-size:15px;padding:6px}
+#omni .hint{color:#999;font-size:11px;margin-top:5px;white-space:pre}
+.muted{color:#888}
+table{border-collapse:collapse;font:11px ui-monospace,monospace}
+td,th{border:1px solid #444;padding:2px 5px;text-align:left}
+</style></head><body>
+<div id="top"><b>Dark Classic</b>
+<select id="canvasSel"></select>
+<button onclick="newCanvas()">New canvas</button>
+<button onclick="cloneCanvas()">Clone</button>
+<span class="muted" id="hostinfo"></span>
+<span style="flex:1"></span>
+<span class="muted">Ctrl-K: new / goto</span></div>
+<div id="side"></div>
+<div id="canvas"><div id="world"></div></div>
+<div id="omni"><input id="omniIn" placeholder="http GET /path | cron name daily | worker name | repl name | db Name | fn name | type Name | goto"><div class="hint">http GET /hello/:name     cron cleanup Every 1min     worker signups
+repl scratch     db Users     fn double     type Signup
+anything else: jump to a toplevel by name</div></div>
+<script>
+const canvasName = (location.pathname.match(/^\/a\/([^/]+)/)||[])[1] || null;
+let state = null, selTrace = {}, pan = {x:0,y:0}, live = {}, outputs = {};
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const defaults = {id:"",kind:"",method:"",route:"",name:"",interval:"",x:0,y:0,code:"",args:[],traceId:"",paused:false,value:"",space:"",path:"",from:""};
+async function post(path, body){
+  const r = await fetch(path,{method:"POST",body:JSON.stringify(Object.assign({},defaults,body||{}))});
+  const t = await r.text(); try { return JSON.parse(t) } catch(e) { return {ok:false,output:t} }
+}
+async function api(path, body){ return post("/api/c/"+canvasName+"/"+path, body) }
+function canvasHost(){ return canvasName+".localhost:"+location.port }
+async function load(){
+  if(!canvasName){
+    const list = await (await fetch("/api/canvases")).json();
+    $("#world").innerHTML = '<div style="position:absolute;left:40px;top:40px;width:400px"><h2>Canvases</h2>'+
+      list.map(c=>'<div class="item"><a style="color:#c9a0ff" href="/a/'+c+'">'+c+'</a></div>').join("")+
+      '<p class="muted">Open /a/&lt;name&gt; to make a canvas, as in Classic.</p></div>';
+    $("#side").innerHTML=""; return;
+  }
+  const r = await fetch("/api/c/"+canvasName);
+  if(!r.ok){ document.body.innerHTML = "<pre>"+esc(await r.text())+"</pre>"; return }
+  state = await r.json();
+  render();
+}
+async function refresh(){
+  if(!canvasName) return;
+  const r = await fetch("/api/c/"+canvasName); if(!r.ok) return;
+  const next = await r.json();
+  const changedSet = JSON.stringify(next.toplevels.map(t=>[t.id,t.code,t.name,t.route,t.method,t.interval]))!==JSON.stringify(state.toplevels.map(t=>[t.id,t.code,t.name,t.route,t.method,t.interval]));
+  state = next;
+  if(changedSet && !document.querySelector("textarea.dirty")) render(); else { renderSide(); renderDots(); }
+}
+function label(t){
+  if(t.kind=="http") return t.method+" "+t.route;
+  if(t.kind=="cron") return t.name+" · "+t.interval;
+  return t.name;
+}
+function sec(title, kind, items, extra){
+  return '<div class="sec"><h4>'+title+(kind?' <button onclick="addKind(\''+kind+'\')">+</button>':'')+'</h4>'+items+(extra||"")+'</div>';
+}
+function renderSide(){
+  const s = state, by = k => s.toplevels.filter(t=>t.kind==k);
+  const items = k => by(k).map(t=>'<div class="item" onclick="focusTl(\''+t.id+'\')">'+esc(label(t))+(t.kind=="worker"?' <span class="muted">('+t.pending+(t.paused?', paused':'')+')</span>':'')+(t.kind=="db"?' <span class="muted">('+t.count+')</span>':'')+'</div>').join("");
+  const handled = s.toplevels.filter(t=>t.kind=="http").map(t=>t.method+" "+t.route);
+  const f404 = s.notFounds.filter(n=>!handled.includes(n.method+" "+n.path)).map(n=>'<div class="item">'+esc(n.space+" "+n.method+" "+n.path)+' <span class="muted">×'+n.count+'</span> <button onclick="from404(\''+esc(n.space)+'\',\''+esc(n.method)+'\',\''+esc(n.path)+'\')">+</button><button onclick="del404(\''+esc(n.space)+'\',\''+esc(n.method)+'\',\''+esc(n.path)+'\')">−</button></div>').join("");
+  const secrets = s.secrets.map(n=>'<div class="item">'+esc(n)+' <button onclick="delSecret(\''+n+'\')">−</button></div>').join("");
+  const deleted = s.deleted.map(t=>'<div class="item">'+esc(t.kind+" "+label(t))+' <button onclick="restore(\''+t.id+'\')">restore</button></div>').join("");
+  $("#side").innerHTML =
+    sec("HTTP","http",items("http"))+sec("Cron","cron",items("cron"))+sec("Workers","worker",items("worker"))+
+    sec("REPLs","repl",items("repl"))+sec("Datastores","db",items("db"))+sec("Functions","function",items("function"))+
+    sec("Types","type",items("type"))+sec("404s",null,f404||'<div class="muted">none</div>')+
+    sec("Secret keys",null,secrets,'<button onclick="addSecret()">Add secret key</button>')+
+    sec("Deleted",null,deleted||'<div class="muted">none</div>');
+  $("#hostinfo").textContent = "serving at http://"+canvasHost()+"/";
+  const sel = $("#canvasSel");
+  sel.innerHTML = s.canvases.map(c=>'<option'+(c==canvasName?' selected':'')+'>'+c+'</option>').join("");
+  sel.onchange = () => location.href = "/a/"+sel.value;
+}
+function tracesFor(id){ return state.traces.filter(r=>r.tlid==id).sort((a,b)=>b.at-a.at) }
+function renderDots(){
+  state.toplevels.forEach(t=>{
+    const el = document.getElementById("dots-"+t.id); if(!el) return;
+    el.innerHTML = tracesFor(t.id).map(r=>'<div class="dot '+(r.ok?'ok':'err')+(selTrace[t.id]==r.traceId?' on':'')+'" title="'+esc(new Date(r.at).toLocaleString()+"\n"+r.input)+'" onclick="pickTrace(\''+t.id+'\',\''+r.traceId+'\')"></div>').join("");
+    const tr = document.getElementById("trace-"+t.id);
+    const cur = tracesFor(t.id).find(r=>r.traceId==selTrace[t.id]);
+    if(tr) tr.innerHTML = cur ? traceHtml(t, cur) : "";
+  });
+}
+function traceHtml(t, r){
+  return '<div class="trace"><span class="muted">'+esc(new Date(r.at).toLocaleTimeString())+' · '+r.ms+' ms · trace '+r.traceId.slice(0,8)+'</span>\n'+
+    '<b>input</b> '+esc(r.input)+'\n<b>'+(r.ok?'result':'error')+'</b> '+esc(r.result)+
+    (live[r.traceId]?'\n<div class="live">'+esc(live[r.traceId])+'</div>':'\n<button onclick="showLive(\''+t.id+'\',\''+r.traceId+'\')">live values</button>')+'</div>';
+}
+function headerHtml(t){
+  let spec = "";
+  if(t.kind=="http") spec = '<select onchange="setSpec(\''+t.id+'\',{method:this.value})">'+["GET","POST","PUT","PATCH","DELETE"].map(m=>'<option'+(m==t.method?' selected':'')+'>'+m+'</option>').join("")+'</select> <input size="22" value="'+esc(t.route)+'" onchange="setSpec(\''+t.id+'\',{route:this.value})">';
+  else if(t.kind=="cron") spec = '<input size="12" value="'+esc(t.name)+'" onchange="setSpec(\''+t.id+'\',{name:this.value})"> <select onchange="setSpec(\''+t.id+'\',{interval:this.value})">'+["Every 1min","Every 1hr","Every 12hrs","Daily","Weekly","Fortnightly"].map(m=>'<option'+(m==t.interval?' selected':'')+'>'+m+'</option>').join("")+'</select>';
+  else if(t.kind=="worker"||t.kind=="repl") spec = '<input size="16" value="'+esc(t.name)+'" onchange="setSpec(\''+t.id+'\',{name:this.value})">';
+  else spec = esc(t.name);
+  let btns = "";
+  if(t.kind=="http"){ btns += '<button title="replay the selected trace" onclick="replay(\''+t.id+'\')">▶</button>';
+    if(t.method=="GET" && !t.route.includes(":")) btns += '<button title="open in a new tab" onclick="window.open(\'http://'+canvasHost()+t.route+'\')">↗</button>';
+    btns += '<button title="copy request as curl" onclick="curl(\''+t.id+'\')">curl</button>'; }
+  if(t.kind=="cron"||t.kind=="repl") btns += '<button title="run" onclick="run(\''+t.id+'\')">▶</button>';
+  if(t.kind=="function") btns += '<button title="execute" onclick="execFn(\''+t.id+'\')">▶</button>';
+  if(t.kind=="worker") btns += '<span class="muted">'+t.pending+' pending</span><button onclick="pause(\''+t.id+'\','+(!t.paused)+')">'+(t.paused?'Run':'Pause')+'</button><button title="emit an event" onclick="emit(\''+esc(t.name)+'\')">emit</button>';
+  if(t.kind=="db") btns += '<span class="muted">'+t.count+' entries</span><button onclick="rows(\''+t.id+'\',\''+esc(t.name)+'\')">rows</button>';
+  btns += '<button title="delete" onclick="del(\''+t.id+'\')">✕</button>';
+  return '<div class="hd" data-id="'+t.id+'"><span class="kind k-'+t.kind+'">'+t.kind.toUpperCase()+'</span><span class="spec">'+spec+'</span>'+btns+'</div>';
+}
+function render(){
+  renderSide();
+  const w = $("#world"); w.innerHTML = "";
+  w.style.transform = "translate("+pan.x+"px,"+pan.y+"px)";
+  state.toplevels.forEach(t=>{
+    const d = document.createElement("div");
+    d.className = "tl"; d.id = "tl-"+t.id; d.style.left = t.x+"px"; d.style.top = t.y+"px";
+    const lines = Math.max(3, t.code.split("\n").length+1);
+    d.innerHTML = headerHtml(t)+'<div class="bd"><div class="dots" id="dots-'+t.id+'"></div><div class="main"><textarea spellcheck="false" id="code-'+t.id+'" rows="'+lines+'" cols="70"></textarea><div class="out" id="out-'+t.id+'"></div><div id="trace-'+t.id+'"></div></div></div>';
+    w.appendChild(d);
+    const ta = d.querySelector("textarea"); ta.value = t.code;
+    ta.oninput = () => ta.classList.add("dirty");
+    ta.onkeydown = e => {
+      if((e.ctrlKey||e.metaKey) && (e.key=="s"||e.key=="Enter")){ e.preventDefault(); save(t.id) }
+      if(e.key=="Tab"){ e.preventDefault(); const p=ta.selectionStart; ta.value=ta.value.slice(0,p)+"  "+ta.value.slice(ta.selectionEnd); ta.selectionStart=ta.selectionEnd=p+2; ta.classList.add("dirty") }
+    };
+    if(outputs[t.id]) showOut(t.id, outputs[t.id].ok, outputs[t.id].text);
+    if(!selTrace[t.id]){ const ts = tracesFor(t.id); if(ts.length) selTrace[t.id] = ts[0].traceId }
+  });
+  renderDots();
+}
+function showOut(id, ok, text){ outputs[id] = {ok, text}; const o = document.getElementById("out-"+id); if(o){ o.textContent = text; o.className = "out"+(ok?"":" err") } }
+async function save(id){
+  const ta = document.getElementById("code-"+id);
+  const r = await api("code",{code:ta.value});
+  ta.classList.remove("dirty");
+  showOut(id, r.ok, r.output.trim());
+  await refresh();
+}
+async function setSpec(id, change){
+  const t = state.toplevels.find(x=>x.id==id);
+  const r = await api("spec", Object.assign({id, kind:t.kind, method:t.method, route:t.route, name:t.name, interval:t.interval}, change));
+  if(!r.ok) alert(r.output); await load();
+}
+async function addKind(kind, extra){
+  let b = {kind};
+  if(kind=="http"){ const v = prompt("Method and route","GET /hello"); if(!v) return; const [m,...rest]=v.trim().split(/\s+/); b.method=m; b.route=rest.join(" ")||"/" }
+  else if(kind=="cron"){ const v = prompt("Cron name and interval (Every 1min, Every 1hr, Every 12hrs, Daily, Weekly, Fortnightly)","tick Every 1min"); if(!v) return; const parts=v.trim().split(/\s+/); b.name=parts[0]; b.interval=parts.slice(1).join(" ")||"Daily" }
+  else { const v = prompt(kind+" name"); if(!v) return; b.name=v.trim() }
+  Object.assign(b, extra||{});
+  return addSpec(b);
+}
+async function addSpec(b){
+  const vis = $("#canvas").getBoundingClientRect();
+  b.x = b.x || Math.round(-pan.x + 40 + Math.random()*200); b.y = b.y || Math.round(-pan.y + 40 + Math.random()*200);
+  const r = await api("add", b);
+  if(!r.ok) alert(r.output);
+  await load();
+}
+function focusTl(id){
+  const t = state.toplevels.find(x=>x.id==id); if(!t) return;
+  pan = {x: -t.x + 60, y: -t.y + 60}; $("#world").style.transform = "translate("+pan.x+"px,"+pan.y+"px)";
+  document.querySelectorAll(".tl").forEach(e=>e.classList.remove("sel")); document.getElementById("tl-"+id).classList.add("sel");
+}
+function pickTrace(id, tr){ selTrace[id] = tr; renderDots() }
+async function showLive(id, tr){
+  const r = await api("live",{id, traceId:tr});
+  live[tr] = r.output.trim() || "(no live values: is trace recording on? dark traces record on)"; renderDots();
+}
+async function run(id){ const r = await api("run",{id}); showOut(id, r.ok, r.text); selTrace[id]=r.traceId; await refresh() }
+async function execFn(id){
+  const v = prompt("Arguments, as Dark expressions separated by ;",""); if(v===null) return;
+  const r = await api("run",{id, args: v.trim()==""?[]:v.split(";").map(s=>s.trim())}); showOut(id, r.ok, r.text); selTrace[id]=r.traceId; await refresh()
+}
+async function replay(id){ const r = await api("replay",{id, traceId: selTrace[id]||""}); showOut(id, r.ok, r.text); selTrace[id]=r.traceId; await refresh() }
+async function pause(id, p){ await api("worker",{id, paused:p}); await refresh(); render() }
+async function emit(name){ const v = prompt("Event, as JSON",'"hello"'); if(v===null) return; await api("emit",{name, value:v}); await refresh() }
+async function rows(id, name){
+  const r = await api("db",{name}); const o = document.getElementById("out-"+id);
+  o.innerHTML = '<table><tr><th>key</th><th>value</th></tr>'+r.rows.map(x=>'<tr><td>'+esc(x.key)+'</td><td>'+esc(x.value)+'</td></tr>').join("")+'</table>';
+}
+async function del(id){ if(!confirm("Delete this toplevel?")) return; await api("delete",{id}); await load() }
+async function restore(id){ const r = await api("restore",{id}); if(!r.ok) alert(r.output); await load() }
+async function from404(space, method, path){ await addSpec({kind:"http", method, route:path}); }
+async function del404(space, method, path){ await api("404-delete",{space, method, path}); await refresh() }
+async function addSecret(){ const n = prompt("Secret name (UPPERCASE_AND_DIGITS)"); if(!n) return; if(!/^[A-Z0-9_]+$/.test(n)){ alert("uppercase letters, digits and _ only"); return } const v = prompt("Value"); if(v===null) return; await api("secret",{name:n, value:v}); await refresh() }
+async function delSecret(n){ await api("secret-delete",{name:n}); await refresh() }
+function curl(id){
+  const t = state.toplevels.find(x=>x.id==id);
+  const c = "curl -X "+t.method+" 'http://"+canvasHost()+t.route+"'";
+  navigator.clipboard && navigator.clipboard.writeText(c); showOut(id, true, c);
+}
+async function newCanvas(){ const n = prompt("New canvas name (lowercase, digits, - and _)"); if(n) location.href = "/a/"+n }
+async function cloneCanvas(){ const n = prompt("Clone "+canvasName+" as"); if(!n) return; const r = await post("/api/canvases",{name:n, from:canvasName}); if(!r.ok) alert(r.output); else location.href = "/a/"+n }
+// dragging toplevels and panning
+let drag = null;
+document.addEventListener("mousedown", e => {
+  const hd = e.target.closest(".hd");
+  if(hd && !["INPUT","SELECT","BUTTON"].includes(e.target.tagName)){ const el = hd.parentElement; drag = {kind:"tl", id:hd.dataset.id, el, sx:e.clientX, sy:e.clientY, ox:parseInt(el.style.left), oy:parseInt(el.style.top)}; e.preventDefault(); return }
+  if(e.target.id=="canvas"||e.target.id=="world"){ drag = {kind:"pan", sx:e.clientX, sy:e.clientY, ox:pan.x, oy:pan.y} }
+});
+document.addEventListener("mousemove", e => {
+  if(!drag) return;
+  if(drag.kind=="tl"){ drag.el.style.left = (drag.ox+e.clientX-drag.sx)+"px"; drag.el.style.top = (drag.oy+e.clientY-drag.sy)+"px" }
+  else { pan = {x: drag.ox+e.clientX-drag.sx, y: drag.oy+e.clientY-drag.sy}; $("#world").style.transform = "translate("+pan.x+"px,"+pan.y+"px)" }
+});
+document.addEventListener("mouseup", async e => {
+  if(drag && drag.kind=="tl"){ const d = drag; drag = null; await api("move",{id:d.id, x:parseInt(d.el.style.left), y:parseInt(d.el.style.top)}); const t = state.toplevels.find(x=>x.id==d.id); if(t){ t.x=parseInt(d.el.style.left); t.y=parseInt(d.el.style.top) } }
+  drag = null;
+});
+$("#canvas").addEventListener("wheel", e => { pan = {x: pan.x - e.deltaX, y: pan.y - e.deltaY}; $("#world").style.transform = "translate("+pan.x+"px,"+pan.y+"px)"; e.preventDefault() }, {passive:false});
+// the omnibox
+document.addEventListener("keydown", e => {
+  if((e.ctrlKey||e.metaKey) && e.key=="k"){ e.preventDefault(); $("#omni").style.display="block"; $("#omniIn").value=""; $("#omniIn").focus() }
+  if(e.key=="Escape") $("#omni").style.display="none";
+});
+$("#omniIn").addEventListener("keydown", async e => {
+  if(e.key!="Enter") return;
+  const v = e.target.value.trim(); $("#omni").style.display="none"; if(!v){ return addSpec({kind:"repl", name:"repl"+Math.floor(Math.random()*1000)}) }
+  const [w, ...rest] = v.split(/\s+/); const lw = w.toLowerCase();
+  if(lw=="http") return addSpec({kind:"http", method:rest[0]||"GET", route:rest[1]||"/"});
+  if(lw=="cron") return addSpec({kind:"cron", name:rest[0]||"cron", interval:rest.slice(1).join(" ")||"Daily"});
+  if(["worker","repl","db","type"].includes(lw)) return addSpec({kind:lw, name:rest[0]||lw});
+  if(lw=="fn"||lw=="function") return addSpec({kind:"function", name:rest[0]||"fn"});
+  const t = state.toplevels.find(t=>label(t).toLowerCase().includes(v.toLowerCase())||t.fnName.toLowerCase().includes(v.toLowerCase()));
+  if(t) focusTl(t.id);
+});
+load(); setInterval(refresh, 2000);
+</script></body></html>"""

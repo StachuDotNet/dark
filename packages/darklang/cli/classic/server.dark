@@ -1,0 +1,417 @@
+/// The one server `dark classic` runs: canvas traffic by host (`<canvas>.localhost`, Classic's
+/// `<canvas>.builtwithdark.com`), the editor at `/a/<canvas>`, and its JSON API under `/api`.
+module Darklang.Cli.Classic.Server
+
+type Toplevel = Darklang.Classic.Toplevel
+
+
+// --- canvas traffic: Classic's route matching ---
+
+/// `//a//b/` -> `/a/b`; empty -> `/`
+let normalizePath(path: String): String =
+  let segs = path |> Stdlib.String.split("/") |> Stdlib.List.filter(fun s -> s != "")
+  "/" + Stdlib.String.join(segs, "/")
+
+
+/// The route's variables bound to the path, or None. A route shorter than the path whose last
+/// segment is a variable takes the rest of the path into it (Classic's glob tail).
+let bindRoute(route: String, path: String): Option<List<String>> =
+  let routeSegs = route |> Stdlib.String.split("/") |> Stdlib.List.filter(fun s -> s != "")
+  let pathSegs = path |> Stdlib.String.split("/") |> Stdlib.List.filter(fun s -> s != "")
+  let isVar = fun s -> Stdlib.String.startsWith(s, ":")
+  let rl = Stdlib.List.length(routeSegs)
+  let pl = Stdlib.List.length(pathSegs)
+  let lastIsVar =
+    Stdlib.List.last(routeSegs) |> Stdlib.Option.map(isVar) |> Stdlib.Option.withDefault(false)
+
+  if rl == pl || (rl < pl && rl > 0 && lastIsVar) then
+    let pathSegs =
+      if rl < pl then
+        let head = Stdlib.List.take(pathSegs, rl - 1)
+        let tail = Stdlib.List.drop(pathSegs, rl - 1) |> Stdlib.String.join("/")
+        Stdlib.List.append(head, tail)
+      else
+        pathSegs
+
+    Stdlib.List.zipShortest(routeSegs, pathSegs)
+    |> Stdlib.List.fold(Some([]), fun(acc, pair) ->
+      match acc with
+      | None -> None
+      | Some(vars) ->
+        let (r, p) = pair
+        if isVar(r) then
+          Some(Stdlib.List.append(vars, Stdlib.Http.urlDecode(p)))
+        else if r == p then
+          Some(vars)
+        else
+          None)
+  else
+    None
+
+
+/// concrete beats a variable, segment by segment from the left
+let specificity(route: String): List<Int64> =
+  route
+  |> Stdlib.String.split("/")
+  |> Stdlib.List.filter(fun s -> s != "")
+  |> Stdlib.List.map(fun s -> if Stdlib.String.startsWith(s, ":") then 1 else 2)
+
+
+let compareScores(a: List<Int64>, b: List<Int64>): Int64 =
+  match a, b with
+  | [], [] -> 0
+  | [], _ -> -1
+  | _, [] -> 1
+  | [x, ...xs], [y, ...ys] -> if x > y then 1 else if x < y then -1 else compareScores(xs, ys)
+
+
+let matchHandler(canvas: Darklang.Classic.Canvas, method: String, path: String): List<(Toplevel * List<String>)> =
+  let method = if method == "HEAD" then "GET" else method
+  canvas.toplevels
+  |> Stdlib.List.filterMap(fun t ->
+    match t.spec with
+    | Http(m, route) when Stdlib.String.toUppercase(m) == method ->
+      bindRoute(route, path) |> Stdlib.Option.map(fun vars -> (t, vars))
+    | _ -> None)
+
+
+let best(matches: List<(Toplevel * List<String>)>): List<(Toplevel * List<String>)> =
+  let routeOf = fun pair ->
+    let (t, _) = pair
+    match t.spec with
+    | Http(_, r) -> r
+    | _ -> ""
+
+  match matches with
+  | [] -> []
+  | [first, ...rest] ->
+    Stdlib.List.fold(rest, [ first ], fun(acc, m) ->
+      match acc with
+      | [] -> [ m ]
+      | [top, ...] ->
+        let c = compareScores(specificity(routeOf(m)), specificity(routeOf(top)))
+        if c > 0 then [ m ] else if c == 0 then Stdlib.List.append(acc, m) else acc)
+
+
+let canvasOfHost(req: Stdlib.Http.Request): Option<String> =
+  let host =
+    Stdlib.Http.Request.header(req, "host")
+    |> Stdlib.Option.withDefault("")
+    |> Stdlib.String.split(":")
+    |> Stdlib.List.head
+    |> Stdlib.Option.withDefault("")
+    |> Stdlib.String.toLowercase
+
+  match Stdlib.String.splitFirst(host, ".") with
+  | Some((name, rest)) when rest == "localhost" || rest == "builtwithdark.localhost" -> Some(name)
+  | _ -> None
+
+
+let serveCanvas(state: AppState, canvasName: String, req: Stdlib.Http.Request): Stdlib.Http.Response =
+  match Darklang.Cli.Classic.Model.load(canvasName) with
+  | None -> Stdlib.Http.responseWithText(404, "canvas not found")
+  | Some(canvas) ->
+    let path = normalizePath(Stdlib.HttpServer.getPath(req))
+    match best(matchHandler(canvas, req.method, path)) with
+    | [] ->
+      Darklang.Cli.Classic.Exec.record404(canvasName, "HTTP", req.method, path)
+      Stdlib.Http.responseWithText(404, "No route matches")
+    | [(t, vars)] ->
+      let stashId = Stdlib.display(Stdlib.Uuid.generate())
+      Darklang.Cli.Classic.Exec.stash(canvasName, stashId, req)
+      let input = $"{req.method} {path}"
+      let (ran, response) =
+        Darklang.Cli.Classic.Exec.runHttp(state, canvasName, t, stashId, vars, input)
+
+      match response with
+      | Some(r) ->
+        { r with headers = Stdlib.List.append(r.headers, ("x-darklang-execution-id", ran.traceId)) }
+      | None -> Stdlib.Http.responseWithText(500, ran.text)
+    | _ -> Stdlib.Http.responseWithText(500, "More than one handler for route: " + path)
+
+
+// --- the editor's API ---
+
+type Body =
+  { id: String
+    kind: String
+    method: String
+    route: String
+    name: String
+    interval: String
+    x: Int64
+    y: Int64
+    code: String
+    args: List<String>
+    traceId: String
+    paused: Bool
+    value: String
+    space: String
+    path: String
+    from: String }
+
+
+type TlView =
+  { id: String
+    kind: String
+    method: String
+    route: String
+    name: String
+    interval: String
+    fnName: String
+    x: Int64
+    y: Int64
+    code: String
+    pending: Int64
+    paused: Bool
+    count: Int64 }
+
+
+type CanvasView =
+  { name: String
+    toplevels: List<TlView>
+    deleted: List<TlView>
+    notFounds: List<Darklang.Cli.Classic.Exec.NotFound>
+    secrets: List<String>
+    traces: List<Darklang.Cli.Classic.Exec.TraceRow>
+    canvases: List<String> }
+
+
+let kindOf(spec: Darklang.Classic.Spec): (String * String * String * String * String) =
+  match spec with
+  | Http(m, r) -> ("http", m, r, "", "")
+  | Cron(n, i) -> ("cron", "", "", n, Darklang.Cli.Classic.Exec.intervalName(i))
+  | Worker(n) -> ("worker", "", "", n, "")
+  | Repl(n) -> ("repl", "", "", n, "")
+  | Function(n) -> ("function", "", "", n, "")
+  | UserType(n) -> ("type", "", "", n, "")
+  | Datastore(n) -> ("db", "", "", n, "")
+
+
+let specOf(b: Body): Result<Darklang.Classic.Spec, String> =
+  match b.kind with
+  | "http" ->
+    let route = if Stdlib.String.startsWith(b.route, "/") then b.route else "/" + b.route
+    Ok(Darklang.Classic.Spec.Http(Stdlib.String.toUppercase(b.method), route))
+  | "cron" ->
+    match Darklang.Cli.Classic.Exec.parseInterval(b.interval) with
+    | Some(i) -> Ok(Darklang.Classic.Spec.Cron(b.name, i))
+    | None -> Error("interval: Every 1min, Every 1hr, Every 12hrs, Daily, Weekly or Fortnightly")
+  | "worker" -> Ok(Darklang.Classic.Spec.Worker(b.name))
+  | "repl" -> Ok(Darklang.Classic.Spec.Repl(b.name))
+  | "function" -> Ok(Darklang.Classic.Spec.Function(b.name))
+  | "type" -> Ok(Darklang.Classic.Spec.UserType(b.name))
+  | "db" -> Ok(Darklang.Classic.Spec.Datastore(b.name))
+  | other -> Error($"unknown kind {other}")
+
+
+let tlView(state: AppState, canvas: Darklang.Classic.Canvas, t: Toplevel, withCode: Bool): TlView =
+  let (kind, method, route, name, interval) = kindOf(t.spec)
+  let count =
+    match t.spec with
+    | Datastore(n) -> Darklang.Classic.DB.count(Darklang.Classic.db(canvas.name, n))
+    | _ -> 0
+
+  TlView
+    { id = t.id
+      kind = kind
+      method = method
+      route = route
+      name = name
+      interval = interval
+      fnName = t.fnName
+      x = t.x
+      y = t.y
+      code = if withCode then Darklang.Cli.Classic.Model.source(state, canvas.name, t) else ""
+      pending = Darklang.Cli.Classic.Exec.pending(canvas.name, t)
+      paused = Stdlib.List.contains(canvas.paused, t.id)
+      count = count }
+
+
+let canvasView(state: AppState, canvas: Darklang.Classic.Canvas): CanvasView =
+  CanvasView
+    { name = canvas.name
+      toplevels = Stdlib.List.map(canvas.toplevels, fun t -> tlView(state, canvas, t, true))
+      deleted = Stdlib.List.map(canvas.deleted, fun t -> tlView(state, canvas, t, false))
+      notFounds = Darklang.Cli.Classic.Exec.notFounds(canvas.name)
+      secrets = Darklang.Classic.Secrets.all(canvas.name) |> Stdlib.List.map(fun s -> s.name)
+      traces = Darklang.Cli.Classic.Exec.traces(canvas.name)
+      canvases = Darklang.Cli.Classic.Model.list() }
+
+
+type Message = { ok: Bool, output: String }
+
+type DbRows = { rows: List<Darklang.Classic.Row> }
+
+
+let json(value: 'a): Stdlib.Http.Response =
+  Stdlib.Http.responseWithJson(200, Stdlib.Json.serialize<'a>(value))
+
+
+let message(ok: Bool, output: String): Stdlib.Http.Response =
+  json<Message>(Message { ok = ok, output = output })
+
+
+let stripAnsi(s: String): String =
+  Stdlib.Regex.replace(s, "\e\\[[0-9;]*[A-Za-z]", "") |> Stdlib.Result.withDefault(s)
+
+
+/// what a toplevel's run looked like: `traces show` of its fn at that trace, values beside the code
+let liveValues(state: AppState, canvas: String, t: Toplevel, traceId: String): String =
+  let saved =
+    Darklang.Cli.Classic.Model.runCommand(
+      state,
+      "traces",
+      [ "show", Darklang.Cli.Classic.Model.fullName(canvas, t.fnName), traceId ])
+
+  stripAnsi(saved.output)
+
+
+let runToplevel(state: AppState, canvas: String, t: Toplevel, args: List<String>): Darklang.Cli.Classic.Exec.Ran =
+  match t.spec with
+  | Cron(name, _) ->
+    let expr = Darklang.Cli.Classic.Exec.call(canvas, t, [])
+    Darklang.Cli.Classic.Exec.runText(state, canvas, t, $"run by hand", expr)
+  | _ ->
+    let expr = Darklang.Cli.Classic.Exec.call(canvas, t, args)
+    Darklang.Cli.Classic.Exec.runText(state, canvas, t, Stdlib.String.join(args, ", "), expr)
+
+
+let replay(state: AppState, canvas: String, t: Toplevel, traceId: String): Stdlib.Http.Response =
+  let row =
+    Darklang.Cli.Classic.Exec.traces(canvas) |> Stdlib.List.findFirst(fun r -> r.traceId == traceId)
+
+  match row, t.spec with
+  | Some(r), Http(_, route) when r.stash != "" ->
+    let req = Darklang.Cli.Classic.Exec.stashed(canvas, r.stash)
+    let path = normalizePath(Stdlib.HttpServer.getPath(req))
+    let vars = bindRoute(route, path) |> Stdlib.Option.withDefault([])
+    let (ran, _) = Darklang.Cli.Classic.Exec.runHttp(state, canvas, t, r.stash, vars, r.input)
+    json<Darklang.Cli.Classic.Exec.Ran>(ran)
+  | _, _ ->
+    let ran = runToplevel(state, canvas, t, [])
+    json<Darklang.Cli.Classic.Exec.Ran>(ran)
+
+
+let api(state: AppState, req: Stdlib.Http.Request, segs: List<String>): Stdlib.Http.Response =
+  let body =
+    Stdlib.Json.parse<Body>(Stdlib.Utf8.decodeWithReplacement(req.body))
+    |> Stdlib.Result.withDefault(
+      Body
+        { id = ""
+          kind = ""
+          method = ""
+          route = ""
+          name = ""
+          interval = ""
+          x = 0
+          y = 0
+          code = ""
+          args = []
+          traceId = ""
+          paused = false
+          value = ""
+          space = ""
+          path = ""
+          from = "" })
+
+  let withTl = fun(canvas, f) ->
+    match Darklang.Cli.Classic.Model.find(canvas, body.id) with
+    | Some(t) -> f(t)
+    | None -> Stdlib.Http.responseWithText(404, "no such toplevel")
+
+  match req.method, segs with
+  | "GET", ["canvases"] -> json<List<String>>(Darklang.Cli.Classic.Model.list())
+  | "POST", ["canvases"] ->
+    let result =
+      if body.from == "" then
+        Darklang.Cli.Classic.Model.create(state, body.name)
+      else
+        Darklang.Cli.Classic.Model.clone(state, body.from, body.name)
+
+    match result with
+    | Ok(_) -> message(true, body.name)
+    | Error(e) -> message(false, e)
+  | "GET", ["c", canvas] ->
+    // Classic made a canvas by opening its URL
+    match Darklang.Cli.Classic.Model.create(state, canvas) with
+    | Ok(c) -> json<CanvasView>(canvasView(state, c))
+    | Error(e) -> Stdlib.Http.responseWithText(400, e)
+  | "POST", ["c", canvas, "add"] ->
+    match specOf(body) with
+    | Error(e) -> message(false, e)
+    | Ok(spec) ->
+      let code = if body.code == "" then None else Some(body.code)
+      match Darklang.Cli.Classic.Model.add(state, canvas, spec, body.x, body.y, code) with
+      | Ok(added) -> message(added.saved.ok, stripAnsi(added.saved.output))
+      | Error(e) -> message(false, e)
+  | "POST", ["c", canvas, "code"] ->
+    let saved = Darklang.Cli.Classic.Model.saveCode(state, canvas, body.code)
+    message(saved.ok, stripAnsi(saved.output))
+  | "POST", ["c", canvas, "move"] ->
+    Darklang.Cli.Classic.Model.move(canvas, body.id, body.x, body.y)
+    message(true, "")
+  | "POST", ["c", canvas, "spec"] ->
+    match specOf(body) with
+    | Ok(spec) ->
+      Darklang.Cli.Classic.Model.setSpec(canvas, body.id, spec)
+      message(true, "")
+    | Error(e) -> message(false, e)
+  | "POST", ["c", canvas, "delete"] ->
+    Darklang.Cli.Classic.Model.delete(state, canvas, body.id)
+    message(true, "")
+  | "POST", ["c", canvas, "restore"] ->
+    match Darklang.Cli.Classic.Model.restore(state, canvas, body.id) with
+    | Ok(saved) -> message(saved.ok, stripAnsi(saved.output))
+    | Error(e) -> message(false, e)
+  | "POST", ["c", canvas, "run"] ->
+    withTl(canvas, fun t -> json<Darklang.Cli.Classic.Exec.Ran>(runToplevel(state, canvas, t, body.args)))
+  | "POST", ["c", canvas, "replay"] -> withTl(canvas, fun t -> replay(state, canvas, t, body.traceId))
+  | "POST", ["c", canvas, "live"] ->
+    withTl(canvas, fun t -> message(true, liveValues(state, canvas, t, body.traceId)))
+  | "POST", ["c", canvas, "worker"] ->
+    let _ =
+      Darklang.Cli.Classic.Model.change(canvas, fun c ->
+        let others = Stdlib.List.filter(c.paused, fun p -> p != body.id)
+        { c with paused = if body.paused then Stdlib.List.append(others, body.id) else others })
+
+    message(true, "")
+  | "POST", ["c", canvas, "emit"] ->
+    Darklang.Classic.Queue.enqueue(canvas, "WORKER", body.name, body.value)
+    message(true, "")
+  | "POST", ["c", canvas, "secret"] ->
+    Darklang.Classic.Secrets.set(canvas, body.name, body.value)
+    message(true, "")
+  | "POST", ["c", canvas, "secret-delete"] ->
+    Darklang.Classic.Secrets.delete(canvas, body.name)
+    message(true, "")
+  | "POST", ["c", canvas, "404-delete"] ->
+    Darklang.Cli.Classic.Exec.delete404(canvas, body.space, body.method, body.path)
+    message(true, "")
+  | "POST", ["c", canvas, "db"] ->
+    json<DbRows>(DbRows { rows = Darklang.Classic.DB.rows(Darklang.Classic.db(canvas, body.name)) })
+  | _ -> Stdlib.Http.responseWithText(404, "no such API route")
+
+
+let router(state: AppState, req: Stdlib.Http.Request): Stdlib.Http.Response =
+  match canvasOfHost(req) with
+  | Some(canvas) -> serveCanvas(state, canvas, req)
+  | None ->
+    let segs =
+      Stdlib.HttpServer.getPath(req)
+      |> Stdlib.String.split("/")
+      |> Stdlib.List.filter(fun s -> s != "")
+
+    match segs with
+    | ["api", ...rest] -> api(state, req, rest)
+    | [] -> Stdlib.Http.responseWithHtml(200, Darklang.Cli.Classic.Ui.page)
+    | ["a", _] -> Stdlib.Http.responseWithHtml(200, Darklang.Cli.Classic.Ui.page)
+    // without a Host to go by: /x/<canvas>/<path> reaches the canvas
+    | ["x", canvas, ...rest] ->
+      let query =
+        match Stdlib.String.splitFirst(req.url, "?") with
+        | Some((_, q)) -> "?" + q
+        | None -> ""
+
+      serveCanvas(state, canvas, { req with url = "/" + Stdlib.String.join(rest, "/") + query })
+    | _ -> Stdlib.Http.responseWithText(404, "Not found")
