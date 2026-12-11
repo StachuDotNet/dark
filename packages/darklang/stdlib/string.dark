@@ -488,6 +488,16 @@ let splitOnNewline(str: String): List<String> =
     |> split("\n")
 
 
+/// The words of <param str>: the pieces between runs of whitespace (spaces, tabs, line
+/// endings and the other Unicode white space), with none empty:
+/// {{String.splitOnWhitespace("  one two\tthree\n") == [ "one", "two", "three" ]}}.
+let splitOnWhitespace(str: String): List<String> =
+  str
+  |> map(fun c -> if Char.isWhitespace(c) then ' ' else c)
+  |> split(" ")
+  |> List.filter(fun word -> word != "")
+
+
 /// Returns {{Some char}} of the first character of <param str>, or returns {{None}} if <param str> is empty.
 let head(str: String): Option<Char> =
   str

@@ -480,6 +480,28 @@ test splitOnNewline =
       |> Stdlib.Test.equal([ "a", "b", "c" ]) ])
 
 
+test splitOnWhitespace =
+  Stdlib.Test.all(
+    [ Stdlib.String.splitOnWhitespace("") |> Stdlib.Test.equal([])
+
+      Stdlib.String.splitOnWhitespace(" \t\n ") |> Stdlib.Test.equal([])
+
+      Stdlib.String.splitOnWhitespace("word") |> Stdlib.Test.equal([ "word" ])
+
+      Stdlib.String.splitOnWhitespace("  one two\tthree\n")
+      |> Stdlib.Test.equal([ "one", "two", "three" ])
+
+      Stdlib.String.splitOnWhitespace("a\r\nb  \r\n")
+      |> Stdlib.Test.equal([ "a", "b" ])
+
+      // a no-break space is white space too
+      Stdlib.String.splitOnWhitespace("10 kg")
+      |> Stdlib.Test.equal([ "10", "kg" ])
+
+      Stdlib.String.splitOnWhitespace("é ü,ñ")
+      |> Stdlib.Test.equal([ "é", "ü,ñ" ]) ])
+
+
 test split =
   Stdlib.Test.all(
     [ Stdlib.String.split("hello world", "notfound")
