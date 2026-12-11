@@ -116,7 +116,32 @@ let parseServe(args: List<String>, acc: ServeArgs): Result<ServeArgs, String> =
   | [other, ...] -> Error($"Unexpected argument: {other}")
 
 
+/// Written by `setup`, so serving knows the grants were made.
+let setupMarker(): String = Darklang.Classic.root() + "/.setup"
+
+
+/// Effects are off until asked for: the first `dark classic` asks once for everything it needs.
 let serve(state: AppState, args: ServeArgs): AppState =
+  if Stdlib.Cli.File.exists(setupMarker()) then
+    serveSetUp(state, args)
+  else
+    let question =
+      "dark classic needs, once: trace recording (for live values), the port "
+      + args.bind
+      + ":"
+      + Stdlib.display(args.port)
+      + ", reading and writing "
+      + Darklang.Classic.root()
+      + ", native (each handler run is an eval) and package-write (the editor saves code). Allow? [y/N]"
+
+    if Darklang.Cli.Prompt.confirmExplicit(Darklang.Cli.Confirm.Ask, question) then
+      serveSetUp(setup(state, args), args)
+    else
+      printErr("not set up; `dark classic setup` makes the same grants")
+      failed(state)
+
+
+let serveSetUp(state: AppState, args: ServeArgs): AppState =
   let port = args.port
   match Stdlib.Net.Port.fromInt64(port) with
   | Error(e) ->
@@ -138,8 +163,7 @@ let serve(state: AppState, args: ServeArgs): AppState =
           $"  editor:   http://localhost:{Stdlib.display(port)}/a/<canvas>"
           hosts
           $"  data:     {root}"
-          "  crons and workers run every second. Ctrl+C to stop"
-          Stdlib.Cli.UI.Colors.hint("  first run on this instance: dark classic setup (grants the port, the data dir and saves)") ])
+          "  crons and workers run every second. Ctrl+C to stop" ])
 
     let _worker = Stdlib.Exec.spawn(fun () -> Darklang.Cli.Classic.Exec.loop(state, 1000.0))
     match Stdlib.HttpServer.serve(config, fun req -> Darklang.Cli.Classic.Server.router(state, req), announce) with
@@ -162,12 +186,16 @@ let setup(state: AppState, args: ServeArgs): AppState =
       [ "permissions", "allow", "native" ]
       [ "permissions", "allow", "package-write" ] ]
 
-  Stdlib.List.fold(steps, state, fun(st, step) ->
-    match step with
-    | [ name, ...rest ] ->
-      say([ Stdlib.Cli.UI.Colors.hint("dark " + Stdlib.String.join(step, " ")) ])
-      Darklang.Cli.Registry.executeCommand(name, st, rest)
-    | [] -> st)
+  let after =
+    Stdlib.List.fold(steps, state, fun(st, step) ->
+      match step with
+      | [ name, ...rest ] ->
+        say([ Stdlib.Cli.UI.Colors.hint("dark " + Stdlib.String.join(step, " ")) ])
+        Darklang.Cli.Registry.executeCommand(name, st, rest)
+      | [] -> st)
+
+  let _ = Stdlib.Cli.File.writeText(setupMarker(), args.bind + ":" + Stdlib.display(args.port))
+  after
 
 
 let withCanvas(state: AppState, name: String, f: Darklang.Classic.Canvas -> AppState): AppState =
