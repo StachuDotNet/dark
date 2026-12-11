@@ -38,7 +38,8 @@ type Session =
 
 
 type Run =
-  { row: Int64
+  { faded: Bool
+    row: Int64
     col: Int64
     text: String
     style: String
@@ -198,7 +199,70 @@ let liveAt(s: Session, st: Darklang.Fluid.Editor.State): String =
   |> Stdlib.Option.withDefault("")
 
 
+/// Each child slot of a node with its step.
+let children(n: Darklang.Fluid.Node): List<(Darklang.Fluid.Step * Darklang.Fluid.Slot)> =
+  n.fields
+  |> Stdlib.List.map(fun f ->
+    let (name, fld) = f
+    match fld with
+    | One(sl) -> [ (Darklang.Fluid.Step.Into(name), sl) ]
+    | Many(items, _) -> items |> Stdlib.List.indexedMap(fun(i, sl) -> (Darklang.Fluid.Step.Item(name, i), sl))
+    | Text(_) -> [])
+  |> Stdlib.List.flatten
+
+
+/// The call ids under a slot.
+let callIds(sl: Darklang.Fluid.Slot): List<String> =
+  match Darklang.Fluid.Slot.node(sl) with
+  | None -> []
+  | Some(n) ->
+    let own =
+      match Darklang.Fluid.Node.text(n, "_id") with
+      | Some(id) -> [ id ]
+      | None -> []
+
+    let below =
+      children(n)
+      |> Stdlib.List.map(fun c ->
+        let (_, child) = c
+        callIds(child))
+      |> Stdlib.List.flatten
+
+    Stdlib.List.concat(own, below)
+
+
+/// The `if`/`match` branches the trace did not go through: branches with calls, none of which has
+/// a value. Classic faded these.
+let notRun(path: Darklang.Fluid.Path, sl: Darklang.Fluid.Slot, ran: List<String>): List<Darklang.Fluid.Path> =
+  match Darklang.Fluid.Slot.node(sl) with
+  | None -> []
+  | Some(n) ->
+    let branching = n.kind.case == Some("EMatch") || n.kind.case == Some("EIf")
+    children(n)
+    |> Stdlib.List.map(fun c ->
+      let (step, child) = c
+      let childPath = Stdlib.List.append(path, step)
+      let isBranch =
+        match step with
+        | Into(name) -> branching && name == "then"
+        | Item(name, _) -> branching && (name == "cases" || name == "else")
+
+      let ids = callIds(child)
+      if isBranch && ids != [] && Stdlib.Bool.not(Stdlib.List.any(ids, fun id -> Stdlib.List.contains(ran, id))) then
+        [ childPath ]
+      else
+        notRun(childPath, child, ran))
+    |> Stdlib.List.flatten
+
+
 let view(id: String, s: Session, st: Darklang.Fluid.Editor.State, saved: Bool, output: String): View =
+  let ran =
+    s.values
+    |> Stdlib.List.map(fun pair ->
+      let (k, _) = pair
+      k)
+
+  let faded = if ran == [] then [] else notRun([], st.root, ran)
   let rows = Darklang.Fluid.Editor.layout(st)
   let runs =
     rows
@@ -215,7 +279,11 @@ let view(id: String, s: Session, st: Darklang.Fluid.Editor.State, saved: Bool, o
                 hole =
                   match c.style with
                   | Hole -> true
-                  | _ -> false }
+                  | _ -> false
+                faded =
+                  match c.tag with
+                  | Some(t) -> Stdlib.List.any(faded, fun p -> Darklang.Fluid.Path.isPrefixOf(p, t.node))
+                  | None -> false }
 
           (col + c.width, Stdlib.List.prepend(out, run)))
 

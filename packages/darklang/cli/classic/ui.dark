@@ -48,6 +48,7 @@ textarea.dirty{background:#2c2a2e}
 .fl-item{display:flex;justify-content:space-between;gap:12px;padding:1px 8px;color:var(--grey8)}
 .fl-item.on{background:#1c2e4a;color:var(--white2)}
 .fl-detail{color:var(--grey5)}
+.fl-faded{opacity:.4}
 .fl-live{display:none;position:absolute;z-index:4;max-width:560px;max-height:260px;overflow:auto;white-space:pre;background:var(--black3);color:var(--white1);border-left:2px solid var(--yellow);padding:1px 6px;font:12px monaco,monospace;box-shadow:0 1px 4px #0008}
 .fl-live.now{border-left-color:var(--blue)}
 .fl-status{font:11px monaco,monospace;padding:0 8px 3px;color:var(--grey5)}
@@ -357,7 +358,7 @@ function paint(id, v){
     let line = "", col = 0;
     (rows[i]||[]).forEach(r => {
       if(r.col > col){ line += " ".repeat(r.col-col); col = r.col }
-      let text = r.text, cls = "fl-"+r.style;
+      let text = r.text, cls = "fl-"+r.style+(r.faded?" fl-faded":"");
       if(i==v.caretRow && v.caretCol>=col && v.caretCol<=col+text.length && !line.includes('fl-caret')){
         const k = v.caretCol-col;
         line += '<span class="'+cls+'">'+esc(text.slice(0,k))+'</span><span class="fl-caret"></span><span class="'+cls+'">'+esc(text.slice(k))+'</span>';
