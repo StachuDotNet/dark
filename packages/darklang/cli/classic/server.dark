@@ -424,6 +424,10 @@ let api(state: AppState, req: Stdlib.Http.Request, segs: List<String>): Stdlib.H
     match Darklang.Cli.Classic.FluidWeb.click(session, body.y, body.x) with
     | Ok(v) -> json<Darklang.Cli.Classic.FluidWeb.View>(v)
     | Error(e) -> message(false, e)
+  | "POST", ["fluid", session, "trace"] ->
+    match Darklang.Cli.Classic.FluidWeb.pick(session, body.traceId) with
+    | Ok(v) -> json<Darklang.Cli.Classic.FluidWeb.View>(v)
+    | Error(e) -> message(false, e)
   | "POST", ["c", canvas, "omni"] ->
     json<List<Darklang.Cli.Classic.Omni.Choice>>(Darklang.Cli.Classic.Omni.candidates(canvas, body.value))
   | "POST", ["c", canvas, "fluid-open"] ->

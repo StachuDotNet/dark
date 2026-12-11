@@ -228,7 +228,7 @@ function focusTl(id){
   pan = {x: -t.x + 60, y: -t.y + 60}; $("#world").style.transform = "translate("+pan.x+"px,"+pan.y+"px)";
   document.querySelectorAll(".tl").forEach(e=>e.classList.remove("sel")); document.getElementById("tl-"+id).classList.add("sel");
 }
-function pickTrace(id, tr){ selTrace[id] = tr; renderDots() }
+function pickTrace(id, tr){ selTrace[id] = tr; renderDots(); send(id, "trace", {traceId: tr}) }
 // Classic faded code a trace did not run: an `if`/`match` arm with no value in it did not run
 function liveHtml(text){
   const lines = text.split("\n"), ind = l => l.length - l.trimStart().length, dim = new Array(lines.length).fill(false);

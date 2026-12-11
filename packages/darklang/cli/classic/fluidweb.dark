@@ -30,6 +30,8 @@ type Session =
     docVersion: Int64
     anchor: Option<Darklang.Fluid.Path>
     descent: Option<Darklang.Fluid.Path>
+    /// the trace picked with a dot; "" follows the newest
+    pinned: String
     /// the trace the values below came from, and each call's value by the call's id
     valuesFrom: String
     values: List<(String * String)> }
@@ -149,11 +151,17 @@ let styleName(s: Darklang.Fluid.Layout.Style): String =
   | Error -> "error"
 
 
-/// The newest recorded run through this function, replayed (no effect performed), when it is not
-/// the one the session already has values from.
+/// The picked run, or the newest through this function, replayed (no effect performed), when it
+/// is not the one the session already has values from.
 let refreshValues(s: Session): Session =
   let location = location(s.canvas, s.fnName)
-  match LanguageTools.Live.Values.newestRun(SCM.Branch.mainBranchId, location) with
+  let run =
+    if s.pinned == "" then
+      LanguageTools.Live.Values.newestRun(SCM.Branch.mainBranchId, location)
+    else
+      Tracing.Store.get(s.pinned)
+
+  match run with
   | None -> s
   | Some(run) ->
     if run.id == s.valuesFrom then
@@ -287,6 +295,7 @@ let open(canvas: String, tlid: String, width: Int64): Result<View, String> =
               docVersion = 0
               anchor = None
               descent = None
+              pinned = ""
               valuesFrom = ""
               values = [] },
           st)
@@ -464,6 +473,16 @@ let key(state: AppState, id: String, k: Key): Result<View, String> =
       Ok(view(id, s, st, true, evaluateHere(s, st)))
     else
       applyKey(state, id, s, st, k)
+
+
+/// A trace dot picked: values at the caret now come from that trace.
+let pick(id: String, traceId: String): Result<View, String> =
+  match load(id) with
+  | None -> Error("this editor session is gone; open the toplevel again")
+  | Some(s0) ->
+    let s = refreshValues({ s0 with pinned = traceId })
+    store(id, s)
+    Ok(view(id, s, toState(s), false, ""))
 
 
 /// A click puts the caret on the cell under it, at the character clicked, as Classic's did.
