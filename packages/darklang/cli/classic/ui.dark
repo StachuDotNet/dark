@@ -391,7 +391,7 @@ function paint(id, v){
   if(!lv){ lv = document.createElement("div"); lv.className = "fl-live"; el.appendChild(lv) }
   const isValue = v.output && (v.output.startsWith("= ") || v.output.startsWith("error: ") || v.output.startsWith("can't evaluate"));
   const liveText = isValue ? (v.output.startsWith("= ") ? v.output.slice(2) : v.output) : v.live;
-  if(liveText && document.activeElement===el){ lv.textContent = liveText; lv.title = isValue ? "evaluated now (v)" : "from trace "+v.liveFrom; lv.classList.toggle("now", !!isValue); lv.style.display = "block"; lv.style.top = (v.caretRow*LH - 16)+"px"; lv.style.left = (v.caretCol*CW + 24)+"px" }
+  if(liveText && document.activeElement===el){ lv.textContent = liveText; lv.title = isValue ? "evaluated now (v)" : "from trace "+v.liveFrom; lv.classList.toggle("now", !!isValue); lv.style.display = "block"; lv.style.top = (v.caretRow*LH - 16)+"px"; lv.style.left = (v.caretCol*CW + 24)+"px"; const over = lv.offsetLeft + lv.offsetWidth - el.clientWidth; if(over > 0) lv.style.left = Math.max(0, lv.offsetLeft - over)+"px" }
   else lv.style.display = "none";
   if(v.output && !isValue) showOut(id, v.saved, v.output.trim());
 }
