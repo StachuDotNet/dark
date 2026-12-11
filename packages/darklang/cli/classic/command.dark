@@ -307,9 +307,13 @@ let execute(state: AppState, args: List<String>): AppState =
       state)
   | ["secret", canvas, name, value] ->
     withCanvas(state, canvas, fun c ->
-      Darklang.Classic.Secrets.set(canvas, name, value)
-      say([ $"secret {name} set" ])
-      state)
+      if Darklang.Classic.Secrets.validName(name) then
+        Darklang.Classic.Secrets.set(canvas, name, value)
+        say([ $"secret {name} set" ])
+        state
+      else
+        printErr($"a secret's name is letters, digits and _, not {name}")
+        failed(state))
   | ["db", canvas, name] ->
     withCanvas(state, canvas, fun c ->
       Darklang.Classic.DB.rows(Darklang.Classic.db(canvas, name))

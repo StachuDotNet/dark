@@ -557,8 +557,11 @@ let api(state: AppState, req: Stdlib.Http.Request, segs: List<String>): Stdlib.H
     Darklang.Classic.Queue.enqueue(canvas, "WORKER", body.name, body.value)
     message(true, "")
   | "POST", ["c", canvas, "secret"] ->
-    Darklang.Classic.Secrets.set(canvas, body.name, body.value)
-    message(true, "")
+    if Darklang.Classic.Secrets.validName(body.name) then
+      Darklang.Classic.Secrets.set(canvas, body.name, body.value)
+      message(true, "")
+    else
+      message(false, "a secret's name is letters, digits and _")
   | "POST", ["c", canvas, "secret-delete"] ->
     Darklang.Classic.Secrets.delete(canvas, body.name)
     message(true, "")

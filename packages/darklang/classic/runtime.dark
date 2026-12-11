@@ -248,30 +248,44 @@ type Secret = { name: String, value: String }
 
 
 module Secrets =
-  let path(canvas: String): String = canvasDir(canvas) + "/secrets.json"
+  // one file per secret, so a handler's trace holds only the secrets it reads: the file read is
+  // what the trace records
+  let dir(canvas: String): String = canvasDir(canvas) + "/secrets"
 
-  let all(canvas: String): List<Secret> = readJson<List<Secret>>(path(canvas), [])
+  /// Names are letters, digits and `_`, which also keeps them inside the folder.
+  let validName(name: String): Bool =
+    name != ""
+    && (Stdlib.String.toList(name)
+        |> Stdlib.List.all(fun c ->
+          let ch = Stdlib.display(c)
+          (ch >= "A" && ch <= "Z") || (ch >= "a" && ch <= "z") || (ch >= "0" && ch <= "9") || ch == "_"))
+
+  let path(canvas: String, name: String): String = dir(canvas) + "/" + name + ".json"
+
+  let all(canvas: String): List<Secret> =
+    match Stdlib.Cli.Dir.list(dir(canvas)) with
+    | Ok(files) ->
+      files
+      |> Stdlib.List.filter(fun f -> Stdlib.String.endsWith(f, ".json"))
+      |> Stdlib.List.map(fun f -> Stdlib.String.dropLast(f, 5))
+      |> Stdlib.List.sort
+      |> Stdlib.List.map(fun name -> Secret { name = name, value = readJson<String>(path(canvas, name), "") })
+    | Error(_) -> []
 
   let set(canvas: String, name: String, value: String): Unit =
-    let _ =
-      update<List<Secret>>(path(canvas), [], fun ss ->
-        Stdlib.List.append(
-          Stdlib.List.filter(ss, fun s -> s.name != name),
-          Secret { name = name, value = value }))
-
-    ()
+    if validName(name) then writeJson<String>(path(canvas, name), value) else ()
 
   let delete(canvas: String, name: String): Unit =
-    let _ = update<List<Secret>>(path(canvas), [], fun ss -> Stdlib.List.filter(ss, fun s -> s.name != name))
-    ()
+    if validName(name) then
+      let _ = Stdlib.Cli.File.delete(path(canvas, name))
+      ()
+    else
+      ()
 
 
 /// a canvas secret's value; "" when there is none
 let secret(canvas: String, name: String): String =
-  Secrets.all(canvas)
-  |> Stdlib.List.findFirst(fun s -> s.name == name)
-  |> Stdlib.Option.map(fun s -> s.value)
-  |> Stdlib.Option.withDefault("")
+  if Secrets.validName(name) then readJson<String>(Secrets.path(canvas, name), "") else ""
 
 
 // --- responses, the way Classic made them ---
