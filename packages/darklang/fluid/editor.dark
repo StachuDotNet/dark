@@ -2064,17 +2064,28 @@ let nextPunctIn(rows: List<Layout.Row>, st: State): Option<String> =
 /// The first non-space glyph drawn to the LEFT of the caret on its row, if any. The mirror of
 /// `nextNonSpaceGlyph`, for a separator you type after the editor has already drawn it AND moved you past
 /// it: in `let x = 1`, typing the `=` once the caret is in the value hole.
+/// Looks back over earlier rows too: a call broken over lines draws its `,` at the end of one row and
+/// the next argument on the following one.
 let prevNonSpaceGlyphIn(rows: List<Layout.Row>, st: State): Option<String> =
   match Layout.locate(rows, st.caret.node, st.caret.part, st.caret.offset) with
   | Some((row, col)) ->
-    match Stdlib.List.getAt(rows, row) with
-    | Some(r) ->
+    let lastIn(r: Layout.Row, upTo: Int64): Option<String> =
       Layout.rowText(r)
       |> Stdlib.String.toList
-      |> Stdlib.List.take(col)
+      |> Stdlib.List.take(upTo)
       |> Stdlib.List.map(fun ch -> Stdlib.display(ch))
       |> Stdlib.List.filter(fun g -> g != " ")
       |> Stdlib.List.last
+
+    match Stdlib.List.getAt(rows, row) with
+    | Some(r) ->
+      match lastIn(r, col) with
+      | Some(g) -> Some(g)
+      | None ->
+        Stdlib.List.take(rows, row)
+        |> Stdlib.List.reverse
+        |> Stdlib.List.findFirst(fun pr -> Stdlib.Option.isSome(lastIn(pr, 100000)))
+        |> Stdlib.Option.andThen(fun pr -> lastIn(pr, 100000))
     | None -> None
   | None -> None
 
@@ -2590,12 +2601,15 @@ let typeOne(st: State, c: String): State =
         match statementPipeRevision(st, c) with
         | Some(revised) -> revised
         | None ->
+          // Inside a string's text a `,` is just a character, even when the string is an item (a `|` at
+          // a string's end in a match arm still starts the next arm; see TheBarIsThreeThings).
+          let inText = inContentText(st)
           match leadPunctSibling(settledForSibling, c) with
           | Some(added) -> added
           | None ->
             // ...and the one it draws BETWEEN them. Lead first: if a spec somehow drew the same character in both
             // places, starting the next item where the character is WRITTEN is the one that matches what you typed.
-            match sepPunctSibling(settledForSibling, c) with
+            match (if inText then None else sepPunctSibling(settledForSibling, c)) with
             | Some(added) -> added
             | None ->
               // A comma adds the next element of the enclosing list/tuple (the natural key inside `[1, 2]`), unless

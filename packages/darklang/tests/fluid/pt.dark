@@ -5353,6 +5353,17 @@ module APipeStageHasACharacterRule =
 
         Stdlib.Test.equal(APipeStageHasACharacterRule.typedAsWritten("(a + b) ** 2"), "(a + b) ** 2")
 
+        // a `,` inside a string that is an argument or list item is text
+        Stdlib.Test.equal(APipeStageHasACharacterRule.typedAsWritten("f(xs, \"a,b\")"), "f(xs, \"a,b\")")
+
+        Stdlib.Test.equal(APipeStageHasACharacterRule.typedAsWritten("[ 1, \",\" ]"), "[ 1, \",\" ]")
+
+        // a call too wide for one line draws its `,` at a line's end; typing it still moves on
+        Stdlib.Test.equal(
+          APipeStageHasACharacterRule.typedAsWritten(
+            "Stdlib.String.join(Stdlib.List.map(xs, fun s -> s.name), sep)"),
+          "Stdlib.String.join(Stdlib.List.map(xs, fun s -> s.name), sep)")
+
         Stdlib.Test.equal(
           APipeStageHasACharacterRule.typedAsWritten("\"say \\\"hi\\\"\""),
           "\"say \\\"hi\\\"\"")
