@@ -1692,6 +1692,14 @@ module NumbersStayNumbers =
           "match n with\n| 0 -> 1") ])
 
 
+module PastedPipe =
+  // the printer breaks a pipe one stage per line; pasted back, those line breaks continue the pipe
+  test pastedPipe =
+    Stdlib.Test.equal(
+      Fixtures.program([ "[ 1, 2 ]\n  |> Stdlib.List.map(fun(y) -> y * 2)\n  |> Stdlib.List.length", "<Esc>", "<Esc>" ]),
+      "[ 1, 2 ]\n|> Stdlib.List.map(fun y -> y * 2)\n|> Stdlib.List.length")
+
+
 module LambdaParams =
   test lambdaParams =
     Stdlib.Test.all(

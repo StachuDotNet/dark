@@ -3622,6 +3622,22 @@ let typeOneRaw(st: State, c: String): State =
       | None -> st
 
 
+/// Lines that start with `|>` joined onto the line before.
+let joinPipeLines(text: String): String =
+  let lines = Stdlib.String.split(Stdlib.String.replaceAll(text, "\r", ""), "\n")
+  let kept =
+    Stdlib.List.fold(lines, [], fun(acc, line) ->
+      match acc with
+      | [ prev, ...rest ] ->
+        if Stdlib.String.startsWith(Stdlib.String.trimStart(line), "|>") then
+          Stdlib.List.prepend(rest, prev + " " + Stdlib.String.trimStart(line))
+        else
+          Stdlib.List.prepend(acc, line)
+      | [] -> [ line ])
+
+  Stdlib.String.join(Stdlib.List.reverse(kept), "\n")
+
+
 /// Type `c`, which may be one grapheme or many (a paste). Multi-grapheme input is applied one grapheme at
 /// a time, so hole rules and wrap rules that look at a single character behave the same as live typing.
 let typeChar(st: State, c: String): State =
@@ -3642,7 +3658,10 @@ let typeChar(st: State, c: String): State =
     // withRefreshedMenu still happens either way, so what the popover shows is unchanged.
     // A `(` after a name reads it too: it resolves the name from the menu, so a pasted
     // `Stdlib.String.length("x")` left the name unresolved until the menu was refreshed there.
-    Stdlib.List.fold(Stdlib.String.toList(c), st, fun(acc, g) ->
+    // A pasted pipe the printer broke over lines: the line break before `|>` continues the expression,
+    // where a typed Enter would start a statement.
+    let joined = joinPipeLines(c)
+    Stdlib.List.fold(Stdlib.String.toList(joined), st, fun(acc, g) ->
       let ch = Stdlib.display(g)
       let ready = if ch == " " || ch == "(" then refreshMenu(acc) else acc
       { typeOne(ready, ch) with lastChar = Some(ch) })
