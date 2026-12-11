@@ -433,6 +433,28 @@ let replay(state: AppState, canvas: String, t: Toplevel, traceId: String): Stdli
     json<Darklang.Cli.Classic.Exec.Ran>(ran)
 
 
+/// What changes when the canvas does: its files' sizes and modification times.
+let changeStamp(canvas: String): String =
+  [ "canvas.json", "traces.json", "404s.json", "queue.json", "crons.json" ]
+  |> Stdlib.List.map(fun f ->
+    let path = Darklang.Classic.canvasDir(canvas) + "/" + f
+    let size = Stdlib.Cli.File.size(path) |> Stdlib.Result.withDefault(0)
+    let time = Stdlib.Cli.File.getModifiedTime(path) |> Stdlib.Result.withDefault(0)
+    Stdlib.display(size) + "." + Stdlib.display(time))
+  |> Stdlib.String.join("-")
+
+
+/// The canvas's stamp once it differs from <param since>, checking every 200 ms, at most
+/// <param tries> times.
+let waitForChange(canvas: String, since: String, tries: Int64): String =
+  let now = changeStamp(canvas)
+  if now != since || tries <= 0 then
+    now
+  else
+    let _ = Stdlib.Cli.Posix.sleep(200.0)
+    waitForChange(canvas, since, tries - 1)
+
+
 let api(state: AppState, req: Stdlib.Http.Request, segs: List<String>): Stdlib.Http.Response =
   let body =
     Stdlib.Json.parse<Body>(Stdlib.Utf8.decodeWithReplacement(req.body))
@@ -501,6 +523,11 @@ let api(state: AppState, req: Stdlib.Http.Request, segs: List<String>): Stdlib.H
     let imported = Darklang.Cli.Classic.Import.run(state, body.name, file)
     let _ = Stdlib.Cli.File.delete(file)
     message(true, Stdlib.String.join(imported.lines, "\n"))
+  | "GET", ["c", canvas, "wait", since] ->
+    // Classic pushed new traces and 404s to the editor; here the editor asks and the answer waits
+    // until something about the canvas changes, or 20 s pass
+    let stamp = waitForChange(canvas, since, 100)
+    Stdlib.Http.responseWithText(200, stamp)
   | "GET", ["c", canvas] ->
     // Classic made a canvas by opening its URL
     match Darklang.Cli.Classic.Model.create(state, canvas) with
