@@ -2785,10 +2785,15 @@ let typeOne(st: State, c: String): State =
                       | None -> st0
                     | None -> st0
                   else
-                    let settled = resolvePartial(st) |> Stdlib.Option.withDefault(st)
-                    match addSibling(settled) with
-                    | Some(added) -> added
-                    | None -> typeOneRaw(st, c)
+                    match slotUnder(st) with
+                    // the stage is already there and empty: Enter made it, the way the printer breaks a
+                    // pipe one stage per line, and `|>` is the lead it draws
+                    | Some(Empty(_)) -> st
+                    | _ ->
+                      let settled = resolvePartial(st) |> Stdlib.Option.withDefault(st)
+                      match addSibling(settled) with
+                      | Some(added) -> added
+                      | None -> typeOneRaw(st, c)
                 | None -> typeOneRaw(st, c)
               else if
                 Stdlib.List.contains(st.reg.syntax.closingDelimiters, c)

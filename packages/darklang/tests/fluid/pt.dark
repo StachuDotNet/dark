@@ -5314,10 +5314,11 @@ module APipeStageHasACharacterRule =
           APipeStageHasACharacterRule.typedBack("xs |> Stdlib.Option.Some"),
           "xs |> `Stdlib.Option.Some`")
 
-        // CLEANUP the printer breaks a pipe one stage per line, and typing that Enter starts a statement.
+        // the printer breaks a pipe one stage per line; typing it back, Enter makes the stage and
+        // `|>` is its lead
         Stdlib.Test.equal(
           APipeStageHasACharacterRule.typedBack("xs |> zork |> quux"),
-          "ERR hole: step")
+          "xs\n|> zork\n|> quux")
 
         // The lambda types back now. `(` is a rule on the stage: it groups, and grouping a position that
         // holds exactly one thing is a no-op, so it is swallowed. The lambda then draws its own brackets.
