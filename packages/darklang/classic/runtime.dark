@@ -296,6 +296,39 @@ let secret(canvas: String, name: String): String =
   if Secrets.validName(name) then readJson<String>(Secrets.path(canvas, name), "") else ""
 
 
+/// Classic's JWT, signed with a shared secret (HS256). Classic signed with an RSA key (RS256);
+/// new Dark's Stdlib has no RSA, so this is the other algorithm JWTs commonly use.
+module JWT =
+  let unpadded(bytes: Bytes): String =
+    Stdlib.Base64.urlEncode(bytes) |> Stdlib.String.replaceAll("=", "")
+
+  let signature(secret: String, signingInput: String): String =
+    unpadded(Stdlib.Crypto.sha256hmac(Stdlib.Utf8.encode(secret), Stdlib.Utf8.encode(signingInput)))
+
+  /// A token carrying <param payload> (JSON text), signed with <param secret>.
+  let signAndEncode(secret: String, payload: String): String =
+    let input =
+      Stdlib.Base64.urlEncodeTextUnpadded("{\"alg\":\"HS256\",\"typ\":\"JWT\"}")
+      + "."
+      + Stdlib.Base64.urlEncodeTextUnpadded(payload)
+
+    input + "." + signature(secret, input)
+
+  /// The payload of <param token> as JSON text, when <param secret> signed it.
+  let verifyAndExtract(secret: String, token: String): Option<String> =
+    match Stdlib.String.split(token, ".") with
+    | [ header, payload, sig ] ->
+      if signature(secret, header + "." + payload) == sig then
+        let padded = payload + Stdlib.String.repeat("=", (4 - Stdlib.String.length(payload) % 4) % 4)
+        let standard = padded |> Stdlib.String.replaceAll("-", "+") |> Stdlib.String.replaceAll("_", "/")
+        Stdlib.Base64.decode(standard)
+        |> Stdlib.Result.toOption
+        |> Stdlib.Option.andThen(fun bytes -> Stdlib.Utf8.decode(bytes) |> Stdlib.Result.toOption)
+      else
+        None
+    | _ -> None
+
+
 // --- responses, the way Classic made them ---
 
 let text(body: String): Stdlib.Http.Response = Stdlib.Http.responseWithText(200, body)
