@@ -759,7 +759,8 @@ let piece(reg: Registry, path: Path, n: Node, p: Piece): Layout.Doc =
           Layout.concatAll(
             [ Layout.punct(openP)
               Layout.nest(2, Layout.concat(Layout.Doc.SoftLine, Layout.join(docs, sepDoc)))
-              Layout.Doc.SoftLine
+              // type arguments close on the last one's line, the way the printer writes them
+              (if openP == "<" then Layout.Doc.Empty else Layout.Doc.SoftLine)
               Layout.punct(closeP) ]))
   | ArgSlots(slotName, sep) ->
     let sepDoc = pieces(reg, path, n, sep)

@@ -1765,7 +1765,7 @@ module AStringLiteralIsNeverBroken =
           Fixtures.render(
             "Stdlib.String.toUppercase(someLongVariableName)",
             30),
-          "Stdlib.String.toUppercase(someLongVariableName)") ])
+          "Stdlib.String.toUppercase(\n  someLongVariableName)") ])
 
 
 module ReservedFieldNamesKeepTheirBackticks =
@@ -3381,7 +3381,7 @@ module AnOpaqueLeafIsOneLine =
         // breaks like any other structure, which is the point of modelling it.
         Stdlib.Test.equal(
           Fixtures.render("ops |> Stdlib.Json.serialize<List<Int>>", 30),
-          "ops\n|> Stdlib.Json.serialize<\n  List<Int64>\n>")
+          "ops\n|> Stdlib.Json.serialize<\n  List<Int64>>")
 
         // The shape it was found in, drawn and read back.
         Stdlib.Test.equal(
@@ -4187,7 +4187,7 @@ module ANestedScrutineeNestsUnderItsMatch =
           ANestedScrutineeNestsUnderItsMatch.drawn(
             60,
             "match outer with\n| Ok(data) ->\n  match Store.save(documents, activeDocId, nextDocId, stamp()) with\n  | Ok(_) -> 1\n  | Error(e) -> 0\n| Error(e) -> 2"),
-          "match outer with\n| Ok(data) ->\n  match Store.save(documents,\n    activeDocId,\n    nextDocId,\n    stamp()) with\n  | Ok(_) -> 1\n  | Error(e) -> 0\n| Error(e) -> 2")
+          "match outer with\n| Ok(data) ->\n  match Store.save(\n    documents,\n    activeDocId,\n    nextDocId,\n    stamp()) with\n  | Ok(_) -> 1\n  | Error(e) -> 0\n| Error(e) -> 2")
 
         // ...and at the top level, where the two agree, so the pin above is about NESTING and not about how a
         // long scrutinee breaks.
@@ -4195,7 +4195,7 @@ module ANestedScrutineeNestsUnderItsMatch =
           ANestedScrutineeNestsUnderItsMatch.drawn(
             60,
             "match Store.save(documents, activeDocId, nextDocId, stamp()) with\n| Ok(_) -> 1\n| Error(e) -> 0"),
-          "match Store.save(documents,\n  activeDocId,\n  nextDocId,\n  stamp()) with\n| Ok(_) -> 1\n| Error(e) -> 0") ])
+          "match Store.save(\n  documents,\n  activeDocId,\n  nextDocId,\n  stamp()) with\n| Ok(_) -> 1\n| Error(e) -> 0") ])
 
 
 module ARecordUpdateFitsTheWidth =
@@ -4234,16 +4234,16 @@ module ARecordUpdateFitsTheWidth =
       // point at all, both calls were split across three lines each.
       [ Stdlib.Test.equal(
           ARecordUpdateFitsTheWidth.drawn(40, ARecordUpdateFitsTheWidth.src()),
-          "{ outline with\n  nodes =\n    Stdlib.Dict.remove(outline.nodes,\n      k),\n  structure =\n    Stdlib.Dict.remove(outline.structure,\n      k)\n}")
+          "{ outline with\n  nodes =\n    Stdlib.Dict.remove(\n      outline.nodes,\n      k),\n  structure =\n    Stdlib.Dict.remove(\n      outline.structure,\n      k)\n}")
 
-        // The property, at three widths. A call keeps its first argument beside the `(`, so at 40 the
-        // longest line is one column over.
+        // The property, at three widths. A broken call starts its arguments on the next line, as the
+        // printer does, so at 40 everything fits.
         Stdlib.Test.equal(
           ARecordUpdateFitsTheWidth.widest(
             ARecordUpdateFitsTheWidth.drawn(
               40,
               ARecordUpdateFitsTheWidth.src())),
-          41)
+          24)
 
         Stdlib.Test.equal(
           ARecordUpdateFitsTheWidth.widest(
@@ -5138,11 +5138,11 @@ module AParenthesisedFieldTargetIndentsLikeThePrinter =
     Stdlib.Test.all(
       [ Stdlib.Test.equal(
           AParenthesisedFieldTargetIndentsLikeThePrinter.drawn(),
-          "(Darklang.LanguageTools.PackageManager.Search.search(Darklang.SCM.Branch.mainBranchId,\n  query)).types")
+          "(Darklang.LanguageTools.PackageManager.Search.search(\n  Darklang.SCM.Branch.mainBranchId,\n  query)).types")
 
         Stdlib.Test.equal(
           AParenthesisedFieldTargetIndentsLikeThePrinter.drawn(),
-          "(Darklang.LanguageTools.PackageManager.Search.search(Darklang.SCM.Branch.mainBranchId,\n  query)).types")
+          "(Darklang.LanguageTools.PackageManager.Search.search(\n  Darklang.SCM.Branch.mainBranchId,\n  query)).types")
 
         // A target that fits is unbroken, so the pin is about the indent and not about field access in
         // general. Still bracketed: a call is not a name.

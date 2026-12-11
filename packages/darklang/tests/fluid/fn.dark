@@ -414,7 +414,7 @@ module DocCommentsAreShown =
         // CLEANUP the move to call syntax changed this; it was "same"
         Stdlib.Test.equal(
           DocCommentsAreShown.realWithDocs("Darklang.Cli.commandOptions"),
-          "DIFFERENT:\n/// Takes the command list rather than calling `Registry.allCommands ()` itself: `initState` needs both the\n/// list and the options, and building the list twice per process start would be duplicate work on every\n/// invocation, including `dark version`.\nlet commandOptions(commands: List<Darklang.Cli.Registry.CommandHandler>)\n  : List<String> =\n  let allNames = Stdlib.List.map(commands, (fun(cmd) -> cmd.name))\n  let allAliases =\n    Stdlib.List.fold(commands,\n      [],\n      (fun(acc, cmd) -> Stdlib.List.concat(acc, cmd.aliases)))\n  Stdlib.List.concat(allNames, allAliases)") ])
+          "DIFFERENT:\n/// Takes the command list rather than calling `Registry.allCommands ()` itself: `initState` needs both the\n/// list and the options, and building the list twice per process start would be duplicate work on every\n/// invocation, including `dark version`.\nlet commandOptions(commands: List<Darklang.Cli.Registry.CommandHandler>)\n  : List<String> =\n  let allNames = Stdlib.List.map(commands, (fun(cmd) -> cmd.name))\n  let allAliases =\n    Stdlib.List.fold(\n      commands,\n      [],\n      (fun(acc, cmd) -> Stdlib.List.concat(acc, cmd.aliases)))\n  Stdlib.List.concat(allNames, allAliases)") ])
 
 
 module BuiltinNamesRoundTrip =

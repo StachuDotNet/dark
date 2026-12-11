@@ -122,7 +122,7 @@ module MatchesThePrinter =
         Stdlib.Test.equal(
           MatchesThePrinter.verdict(
             "Darklang.PrettyPrinter.ProgramTypes.Context.forMain"),
-          "DIFF: val forMain = Darklang.PrettyPrinter.ProgramTypes.Context.forBranch(Darklang.SCM.Branch.mainBranchId)")
+          "DIFF: val forMain = Darklang.PrettyPrinter.ProgramTypes.Context.forBranch(\n  Darklang.SCM.Branch.mainBranchId)")
 
         Stdlib.Test.equal(
           MatchesThePrinter.verdict("Darklang.Fluid.PT.exprType"),
