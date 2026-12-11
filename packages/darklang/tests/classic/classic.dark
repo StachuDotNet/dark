@@ -1,0 +1,86 @@
+module Darklang.Classic.Tests
+
+type Toplevel = Darklang.Classic.Toplevel
+
+
+let routes(method: String, path: String, specs: List<(String * String)>): List<(String * List<String>)> =
+  let canvas =
+    { Darklang.Cli.Classic.Model.emptyCanvas("t") with
+        toplevels =
+          specs
+          |> Stdlib.List.indexedMap(fun(i, s) ->
+            let (m, r) = s
+            Toplevel
+              { id = Stdlib.display(i)
+                spec = Darklang.Classic.Spec.Http(m, r)
+                fnName = "f"
+                x = 0
+                y = 0 }) }
+
+  Darklang.Cli.Classic.Server.matchHandler(canvas, method, path)
+  |> Darklang.Cli.Classic.Server.best
+  |> Stdlib.List.map(fun pair ->
+    let (t, vars) = pair
+    match t.spec with
+    | Http(_, r) -> (r, vars)
+    | _ -> ("", vars))
+
+
+test routeVariables =
+  Stdlib.Test.all(
+    [ Darklang.Cli.Classic.Server.bindRoute("/hello/:name", "/hello/ada")
+      |> Stdlib.Test.equal(Some([ "ada" ]))
+
+      Darklang.Cli.Classic.Server.bindRoute("/hello/:name", "/hello/a%20b")
+      |> Stdlib.Test.equal(Some([ "a b" ]))
+
+      Darklang.Cli.Classic.Server.bindRoute("/hello/:name", "/bye/ada")
+      |> Stdlib.Test.equal(None)
+
+      Darklang.Cli.Classic.Server.bindRoute("/files/:rest", "/files/a/b/c")
+      |> Stdlib.Test.equal(Some([ "a/b/c" ]))
+
+      Darklang.Cli.Classic.Server.bindRoute("/files", "/files/a")
+      |> Stdlib.Test.equal(None)
+
+      Darklang.Cli.Classic.Server.bindRoute("/", "/") |> Stdlib.Test.equal(Some([])) ])
+
+
+test mostSpecificRouteWins =
+  Stdlib.Test.all(
+    [ routes("GET", "/users/me", [ ("GET", "/users/:id"), ("GET", "/users/me") ])
+      |> Stdlib.Test.equal([ ("/users/me", []) ])
+
+      routes("GET", "/users/7", [ ("GET", "/users/:id"), ("GET", "/users/me") ])
+      |> Stdlib.Test.equal([ ("/users/:id", [ "7" ]) ])
+
+      routes("HEAD", "/a", [ ("GET", "/a") ]) |> Stdlib.Test.equal([ ("/a", []) ])
+
+      routes("POST", "/a", [ ("GET", "/a") ]) |> Stdlib.Test.equal([])
+
+      // a tie is two handlers, which the server answers with a 500
+      routes("GET", "/a", [ ("GET", "/a"), ("GET", "/a") ])
+      |> Stdlib.Test.equal([ ("/a", []), ("/a", []) ]) ])
+
+
+test canvasNames =
+  Stdlib.Test.all(
+    [ Darklang.Classic.validName("ada-todo_2") |> Stdlib.Test.equal(true)
+      Darklang.Classic.validName("") |> Stdlib.Test.equal(false)
+      Darklang.Classic.validName("2ada") |> Stdlib.Test.equal(false)
+      Darklang.Classic.validName("Ada") |> Stdlib.Test.equal(false)
+      Darklang.Classic.pascal("ada-todo_list") |> Stdlib.Test.equal("AdaTodoList") ])
+
+
+test jwt =
+  let token =
+    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+
+  let payload = "{\"sub\":\"1234567890\",\"name\":\"John Doe\",\"iat\":1516239022}"
+
+  Stdlib.Test.all(
+    [ Darklang.Classic.JWT.signAndEncode("your-256-bit-secret", payload) |> Stdlib.Test.equal(token)
+      Darklang.Classic.JWT.verifyAndExtract("your-256-bit-secret", token)
+      |> Stdlib.Test.equal(Some(payload))
+      Darklang.Classic.JWT.verifyAndExtract("other", token) |> Stdlib.Test.equal(None)
+      Darklang.Classic.JWT.verifyAndExtract("x", "not.a-token") |> Stdlib.Test.equal(None) ])
