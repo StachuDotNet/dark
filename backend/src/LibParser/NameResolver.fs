@@ -22,6 +22,12 @@ let private parseFnNameString (fnName : string) : Result<string * int, string> =
   | Regex.Regex "^((?:__)?[a-z][a-z0-9A-Z_]*[']?)$" [ name ] -> Ok(name, 0)
   | _ -> Error "Bad format in fn name"
 
+/// A value name; uppercase too, for a datastore: `[<DB>] type Signups = Signup` declares `Signups`.
+let private parseValueNameString (name : string) : Result<string * int, string> =
+  match name with
+  | Regex.Regex "^((?:__)?[A-Z][a-z0-9A-Z_]*)$" [ name ] -> Ok(name, 0)
+  | _ -> parseFnNameString name
+
 let private parseTypeNameString (typeName : string) : Result<string, string> =
   match typeName with
   | Regex.Regex "^((?:__)?[A-Z][a-z0-9A-Z_]*[']?)_v0$" [ name ] -> Ok name
@@ -239,7 +245,7 @@ let resolveValueName
       onMissing
       currentModule
       given
-      parseFnNameString
+      parseValueNameString
       packageManager.findValue
       PT.FQValueName.FQValueName.Package
       (fun (n, v) -> PT.FQValueName.Builtin { name = n; version = v })

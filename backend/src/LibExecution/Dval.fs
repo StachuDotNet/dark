@@ -526,7 +526,7 @@ let rec equals (a : Dval) (b : Dval) : bool =
     | AppNamedFn a, AppNamedFn b -> a = b
     | _ -> false
 
-  | DDB a, DDB b -> a = b
+  | DDB(a, _), DDB(b, _) -> a = b
 
   | DBytes refA, DBytes refB -> refA.Equals refB
 
@@ -669,7 +669,7 @@ let private tryHashLeaf (value : Dval) : ValueOption<int> =
     | DBytes bytes ->
       code.Add bytes
       true
-    | DDB name ->
+    | DDB(name, _) ->
       code.Add name
       true
     | DApplicable(AppLambda lambda) ->
@@ -828,7 +828,7 @@ let rec toDebugString (dv : Dval) : string =
   | DEnum(_, _, _, caseName, []) -> caseName
   | DEnum(_, _, _, caseName, fields) -> $"{caseName}({join fields})"
   | DApplicable _ -> "<fn>"
-  | DDB name -> $"<db {name}>"
+  | DDB(name, _) -> $"<db {name}>"
   | DBytes _ -> "<bytes>"
   | DStream _ -> "<stream>"
   | DPromise _ -> "<promise>"

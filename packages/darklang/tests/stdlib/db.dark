@@ -1,0 +1,124 @@
+module Darklang.Stdlib.DB.Tests
+
+// Every test runs in its own copy of the store, so each starts with empty datastores.
+
+type Signup =
+  { name: String
+    email: String
+    age: Int64 }
+
+[<DB>]
+type Signups = Signup
+
+[<DB>]
+type Waitlist = Signup
+
+
+type Address = { city: String }
+
+type Person =
+  { name: String
+    address: Address }
+
+[<DB>]
+type People = Person
+
+
+let ada(): Signup = Signup { name = "Ada", email = "ada@x.org", age = 36 }
+
+let bob(): Signup = Signup { name = "Bob", email = "bob@x.org", age = 41 }
+
+
+let two(): Unit =
+  let _ = Stdlib.DB.set(Signups, "ada", ada())
+  Stdlib.DB.set(Signups, "bob", bob())
+
+
+test aDatastoreIsNamedByItsDeclaration =
+  Stdlib.inspect(Signups) |> Stdlib.Test.equal("<DB: Darklang.Stdlib.DB.Tests.Signups>")
+
+test getMissingIsNone = Stdlib.DB.get(Signups, "nobody") |> Stdlib.Test.equal(None)
+
+test setThenGet =
+  let _ = two()
+  Stdlib.DB.get(Signups, "ada") |> Stdlib.Test.equal(Some(ada()))
+
+test setReplaces =
+  let _ = two()
+  let _ = Stdlib.DB.set(Signups, "ada", { ada() with age = 37 })
+  (Stdlib.DB.get(Signups, "ada") |> Stdlib.Option.map(fun s -> s.age), Stdlib.DB.count(Signups))
+  |> Stdlib.Test.equal((Some(37), 2))
+
+test getAllIsByKey =
+  let _ = Stdlib.DB.set(Signups, "b", bob())
+  let _ = Stdlib.DB.set(Signups, "a", ada())
+  Stdlib.DB.getAll(Signups) |> Stdlib.Test.equal([ ada(), bob() ])
+
+test getAllWithKeys =
+  let _ = two()
+  Stdlib.DB.getAllWithKeys(Signups) |> Stdlib.Test.equal([ ("ada", ada()), ("bob", bob()) ])
+
+test keysAndCount =
+  let _ = two()
+  (Stdlib.DB.keys(Signups), Stdlib.DB.count(Signups)) |> Stdlib.Test.equal(([ "ada", "bob" ], 2))
+
+test getMany =
+  let _ = two()
+  Stdlib.DB.getMany(Signups, [ "bob", "nobody", "ada" ]) |> Stdlib.Test.equal([ bob(), ada() ])
+
+test delete =
+  let _ = two()
+  let _ = Stdlib.DB.delete(Signups, "ada")
+  Stdlib.DB.keys(Signups) |> Stdlib.Test.equal([ "bob" ])
+
+test deleteAll =
+  let _ = two()
+  let _ = Stdlib.DB.deleteAll(Signups)
+  Stdlib.DB.count(Signups) |> Stdlib.Test.equal(0)
+
+test addMakesAKey =
+  let key = Stdlib.DB.add(Signups, ada())
+  Stdlib.DB.get(Signups, key) |> Stdlib.Test.equal(Some(ada()))
+
+test twoDatastoresOfOneTypeAreSeparate =
+  let _ = two()
+  let _ = Stdlib.DB.set(Waitlist, "cy", ada())
+  (Stdlib.DB.keys(Signups), Stdlib.DB.keys(Waitlist))
+  |> Stdlib.Test.equal(([ "ada", "bob" ], [ "cy" ]))
+
+
+module Query =
+  test anInt =
+    let _ = two()
+    Stdlib.DB.query(Signups, fun s -> s.age > 40) |> Stdlib.Test.equal([ bob() ])
+
+  test aString =
+    let _ = two()
+    Stdlib.DB.queryWithKey(Signups, fun s -> s.email == "ada@x.org")
+    |> Stdlib.Test.equal([ ("ada", ada()) ])
+
+  test aCapturedValue =
+    let _ = two()
+    let wanted = "Bob"
+    Stdlib.DB.query(Signups, fun s -> s.name == wanted) |> Stdlib.Test.equal([ bob() ])
+
+  test andOr =
+    let _ = two()
+    Stdlib.DB.queryCount(Signups, fun s -> (s.age > 40 && s.name == "Bob") || s.name == "Ada")
+    |> Stdlib.Test.equal(2)
+
+  test aNestedField =
+    let _ = Stdlib.DB.set(People, "p1", Person { name = "Ada", address = Address { city = "London" } })
+    let _ = Stdlib.DB.set(People, "p2", Person { name = "Bob", address = Address { city = "Paris" } })
+    Stdlib.DB.query(People, fun p -> p.address.city == "Paris")
+    |> Stdlib.List.map(fun p -> p.name)
+    |> Stdlib.Test.equal([ "Bob" ])
+
+  test one =
+    let _ = two()
+    (Stdlib.DB.queryOne(Signups, fun s -> s.age > 40), Stdlib.DB.queryOne(Signups, fun s -> s.age > 0))
+    |> Stdlib.Test.equal((Some(bob()), None))
+
+  test whatSqlCannotSayIsAnError =
+    Stdlib.DB.query(Signups, fun s -> Stdlib.List.isEmpty([ s.age ]))
+    => raises "This query filter can't run as SQL: Tuples, lists and dicts are not supported in a query. A filter can compare fields with values and combine those with && and ||; filter the rows of getAll for anything else"

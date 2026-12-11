@@ -412,7 +412,7 @@ type Dval =
   | DApplicable(Applicable)
 
   // References
-  | DDB(String)
+  | DDB(name: String, rowType: ValueType)
 
   | DBytes(Bytes)
 

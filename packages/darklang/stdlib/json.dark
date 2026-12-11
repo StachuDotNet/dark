@@ -36,6 +36,15 @@ let parse(json: String): Result<'a, ParseError.ParseError> =
   Builtin.jsonParse<'a>(json)
 
 
+/// Whether <param json> parses as <param typ>, as <fn parse> would read it. For a type known only
+/// as the program runs, such as one just saved.
+let check(
+  typ: LanguageTools.RuntimeTypes.TypeReference,
+  json: String)
+  : Result<Unit, ParseError.ParseError> =
+  Builtin.jsonCheck(typ, json)
+
+
 /// <param value> as an <type AltJson.Json> tree, the JSON <fn serialize> writes, to change
 /// with list functions before <fn serialize> writes it. A tree holds a number as an
 /// `Int64` or a `Float64`, so a wider integer or a `Decimal` becomes the nearest `Float64`.

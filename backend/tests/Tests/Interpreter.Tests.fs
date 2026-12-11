@@ -666,7 +666,7 @@ module DictKeyOrdering =
         "Case",
         []
       )
-      "DDB", RT.DDB "db"
+      "DDB", RT.DDB("db", RT.ValueType.Unknown)
       "DBytes", RT.DBytes(RT.Persistent("hash", 0L)) ]
 
   let allCasesAreDistinctKeys =

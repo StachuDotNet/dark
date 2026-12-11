@@ -763,6 +763,8 @@ module RuntimeError =
       Stdlib.List.concat([ ES.String("Uncaught exception: "), ES.String(msg) ], withMetadata)
     // Its own sentence and nothing else: it is a refusal, written for whoever ran the command.
     | Condition(message) -> [ ES.String(message) ]
+    | DBQuery(reason) ->
+      [ ES.String($"This query filter can't run as SQL: {reason}. A filter can compare fields with values and combine those with && and ||; filter the rows of getAll for anything else") ]
 
 
   let toString(branchId: Uuid, e: LanguageTools.RuntimeTypes.RuntimeError.Error): String =

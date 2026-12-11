@@ -580,13 +580,14 @@ let private validationTests =
         Expect.isEmpty
           (validationIssues Validation.Package sf)
           "package classification accepts DB declarations")
-      testCase "a DB is an alias or a record without type parameters" (fun _ ->
+      testCase "a DB names its row type" (fun _ ->
         Expect.isEmpty
-          (sourceFile "[<DB>] type Items = { name: String }"
-           |> validationIssues Validation.Package)
-          "an inline record is fine"
+          (sourceFile "[<DB>] type Items = Item" |> validationIssues Validation.Package)
+          "an alias is fine"
         for source in
-          [ "[<DB>] type Items<'a> = { name: 'a }"; "[<DB>] type Items = | A | B" ] do
+          [ "[<DB>] type Items = { name: String }"
+            "[<DB>] type Items<'a> = List<'a>"
+            "[<DB>] type Items = | A | B" ] do
           Expect.exists
             (sourceFile source |> validationIssues Validation.Package)
             (fun issue -> issue.code = Validation.DBShape)

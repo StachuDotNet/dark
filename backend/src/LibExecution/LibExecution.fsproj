@@ -60,6 +60,7 @@
     <Compile Include="ProgramTypesAst.fs" />
     <Compile Include="CallGraph.fs" />
     <Compile Include="ProgramTypesToRuntimeTypes.fs" />
+    <Compile Include="RTQueryCompiler.fs" />
     <!-- User+Runtime I/O /-->
     <Compile Include="DvalDecoder.fs" />
     <Compile Include="CommonToDarkTypes.fs" />

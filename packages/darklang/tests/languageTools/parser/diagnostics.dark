@@ -303,7 +303,7 @@ test dbDeclarationsBelongInPackages =
 
       cleanPackage("module Darklang.Foo\n\n[<DB>] type Counter = Int64")
 
-      cleanPackage(
+      rejectsPackage(
         "module Darklang.Foo\n\n[<DB>] type Visits = { page: String }")
 
       rejectsPackage(

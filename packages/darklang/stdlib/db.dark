@@ -1,0 +1,119 @@
+/// Datastores: rows of one type, kept in this instance's store, by a String key.
+///
+/// `[<DB>] type Signups = Signup` declares the datastore `Signups`, a `DB<Signup>`.
+/// Reading and writing need `db-read` and `db-write` (`dark permissions allow db-read`). A save
+/// that changes `Signup` so that rows already stored would no longer read as it is refused.
+module Darklang.Stdlib.DB
+
+/// The datastore <param name>, holding rows of <typeParam a>. What `[<DB>] type Signups = Signup`
+/// declares `Signups` as.
+let named<'a>(name: String): DB<'a> = Builtin.dbNamed<'a>(name)
+
+
+let decode(json: String): 'a = Json.parse<'a>(json) |> Builtin.unwrap
+
+
+// named fns rather than lambdas below: a lambda's `'a` is the one of the fn that calls it
+let decodeRow(row: (String * String)): (String * 'a) =
+  let (key, json) = row
+  (key, decode<'a>(json))
+
+
+/// Writes <param value> at <param key>, replacing any row there.
+let set(db: DB<'a>, key: String, value: 'a): Unit =
+  Builtin.dbSet<'a>(db, key, Json.serialize<'a>(value))
+
+
+/// Writes <param value> at a new key, and returns the key.
+let add(db: DB<'a>, value: 'a): String =
+  let key = Stdlib.display(Uuid.generate())
+  let _ = set<'a>(db, key, value)
+  key
+
+
+/// The row at <param key>, if there is one.
+let get(db: DB<'a>, key: String): Option<'a> =
+  Builtin.dbGet<'a>(db, key) |> Option.map(decode<'a>)
+
+
+/// The rows at <param keys> that exist, in the order of <param keys>.
+let getMany(db: DB<'a>, keys: List<String>): List<'a> =
+  match keys with
+  | [] -> []
+  | [ key, ...rest ] ->
+    match get<'a>(db, key) with
+    | Some(row) -> List.prepend(getMany<'a>(db, rest), row)
+    | None -> getMany<'a>(db, rest)
+
+
+/// Every row, with its key, by key.
+let getAllWithKeys(db: DB<'a>): List<(String * 'a)> =
+  Builtin.dbRows<'a>(db) |> List.map(decodeRow<'a>)
+
+
+/// Every row, by key.
+let getAll(db: DB<'a>): List<'a> = getAllWithKeys<'a>(db) |> List.map(Tuple2.second)
+
+
+/// Every key, in order.
+let keys(db: DB<'a>): List<String> = getAllWithKeys<'a>(db) |> List.map(Tuple2.first)
+
+
+/// How many rows there are.
+let count(db: DB<'a>): Int64 = Builtin.dbCount<'a>(db)
+
+
+/// Deletes the row at <param key>, if there is one.
+let delete(db: DB<'a>, key: String): Unit = Builtin.dbDelete<'a>(db, key)
+
+
+/// Deletes every row.
+let deleteAll(db: DB<'a>): Unit = Builtin.dbDeleteAll<'a>(db)
+
+
+/// The rows <param filter> keeps, with their keys, by key. The filter runs as SQL, so only
+/// matching rows are read; a filter SQL can't express is an error.
+let queryWithKey(db: DB<'a>, filter: 'a -> Bool): List<(String * 'a)> =
+  Builtin.dbQuery<'a>(db, filter) |> List.map(decodeRow<'a>)
+
+
+/// The rows <param filter> keeps, by key.
+let query(db: DB<'a>, filter: 'a -> Bool): List<'a> =
+  queryWithKey<'a>(db, filter) |> List.map(Tuple2.second)
+
+
+/// The one row <param filter> keeps, or None when it keeps none or several.
+let queryOne(db: DB<'a>, filter: 'a -> Bool): Option<'a> =
+  match query<'a>(db, filter) with
+  | [ one ] -> Some(one)
+  | _ -> None
+
+
+/// How many rows <param filter> keeps.
+let queryCount(db: DB<'a>, filter: 'a -> Bool): Int64 = List.length(query<'a>(db, filter))
+
+
+/// Rows by the type they were written as: what a save asks before it lets a row type change.
+module Rows =
+  /// Every row written as the type <param typeHash>, as (datastore, key, JSON).
+  let ofType(typeHash: String): List<(String * String * String)> = Builtin.dbRowsOfType(typeHash)
+
+  /// Rows written as <param oldHash> read as <param newHash> from now on.
+  let retype(oldHash: String, newHash: String): Unit = Builtin.dbRetype(oldHash, newHash)
+
+  /// The rows of <param rows> that would not read as the type at <param typeHash>.
+  let unreadable(
+    rows: List<(String * String * String)>,
+    typeHash: String)
+    : List<(String * String * String)> =
+    let typ =
+      LanguageTools.RuntimeTypes.TypeReference.TCustomType(
+        LanguageTools.RuntimeTypes.NameResolution
+          { originalName = []
+            resolved =
+              Ok(
+                LanguageTools.RuntimeTypes.FQTypeName.FQTypeName.Package(
+                  LanguageTools.RuntimeTypes.Hash.Hash(typeHash))) },
+        [])
+
+    rows |> List.filter(fun((_, _, json)) -> Result.isError(Json.check(typ, json)))

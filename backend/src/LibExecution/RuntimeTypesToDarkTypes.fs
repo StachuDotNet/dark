@@ -943,7 +943,7 @@ module Dval =
 
     | DApplicable applicable -> mk "DApplicable" [ Applicable.toDT applicable ]
 
-    | DDB name -> mk "DDB" [ DString name ]
+    | DDB(name, rowType) -> mk "DDB" [ DString name; ValueType.toDT rowType ]
 
     // Carry the opaque value itself. Reflection neither reveals storage nor
     // requires fetching or saving bytes, and fromDT preserves the live value.
@@ -1032,7 +1032,8 @@ module Dval =
     | DEnum(_, _, [], "DApplicable", [ applicable ]) ->
       DApplicable(Applicable.fromDT applicable)
 
-    | DEnum(_, _, [], "DDB", [ DString name ]) -> DDB name
+    | DEnum(_, _, [], "DDB", [ DString name; rowType ]) ->
+      DDB(name, ValueType.fromDT rowType)
 
     | DEnum(_, _, [], "DBytes", [ DBytes _ as bytes ]) -> bytes
 
@@ -2030,6 +2031,7 @@ module RuntimeError =
             )
           ) ]
       | RuntimeError.Condition message -> "Condition", [ DString message ]
+      | RuntimeError.DBQuery reason -> "DBQuery", [ DString reason ]
 
     DEnum(typeName, typeName, [], caseName, fields)
 
@@ -2097,4 +2099,5 @@ module RuntimeError =
       )
     | DEnum(_, _, [], "Condition", [ DString message ]) ->
       RuntimeError.Condition message
+    | DEnum(_, _, [], "DBQuery", [ DString reason ]) -> RuntimeError.DBQuery reason
     | _ -> Exception.raiseInternal "Invalid RuntimeError.Error" [ "d", d ]

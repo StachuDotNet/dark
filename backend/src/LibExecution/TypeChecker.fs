@@ -177,6 +177,10 @@ let rec unifyValueTypeSync
       match actual with
       | ValueType.Known(KTStream innerV) -> unifyValueTypeSync tst innerT innerV
       | _ -> Undecided
+    | TDB innerT ->
+      match actual with
+      | ValueType.Known(KTDB innerV) -> unifyValueTypeSync tst innerT innerV
+      | _ -> Undecided
     | TDict(keyT, valueT) ->
       match actual with
       | ValueType.Known(KTDict(keyV, valueV)) ->

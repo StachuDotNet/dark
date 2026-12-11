@@ -239,7 +239,8 @@ module RuntimeTypes =
       RTE.TrustedCommandOnly RTE.TrustedCommands.StoreBackups
       RTE.TrustedCommandOnly(RTE.TrustedCommands.PersonOnlySetting "http.loopback")
       RTE.UncaughtException("msg", [ ("k", dv) ])
-      RTE.Condition "c" ]
+      RTE.Condition "c"
+      RTE.DBQuery "a list in a filter" ]
 
   let typeDeclarations : List<RT.TypeDeclaration.T> =
     [ // Alias type

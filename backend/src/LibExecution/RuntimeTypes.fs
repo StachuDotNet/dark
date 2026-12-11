@@ -1292,7 +1292,7 @@ and DictKey private () =
       |> combine
     | DEnum(_, tn, _, caseName, fields) ->
       combine ((hash tn * 31 + hash caseName) * 31 + DictKey.hashList fields)
-    | DDB x -> combine (hash x)
+    | DDB(x, _) -> combine (hash x)
     | DBytes x -> combine (x.GetHashCode())
     | DApplicable _
     | DStream _
@@ -1380,7 +1380,7 @@ and DvalOrdering private () =
         let c = compare xCase yCase
         if c <> 0 then c else DvalOrdering.compareList mode xFields yFields
 
-    | DDB x, DDB y -> compare x y
+    | DDB(x, _), DDB(y, _) -> compare x y
 
     // Bytes cannot be sorted. The only order available without loading saved
     // bytes from the store is length, then content hash, which is stable but
@@ -3014,7 +3014,7 @@ and [<NoComparison>] Dval =
   | DApplicable of Applicable
 
   // References
-  | DDB of name : string
+  | DDB of name : string * rowType : ValueType
 
   /// Byte sequence, immutable by convention. Ephemeral blobs carry their
   /// bytes inline (lifetime is GC); `Bytes.readBytes` returns the array to
@@ -4114,6 +4114,9 @@ module RuntimeError =
     /// so it prints as itself rather than as an uncaught exception or an internal error.
     | Condition of message : string
 
+    /// A datastore query filter that has no SQL form, and why.
+    | DBQuery of reason : string
+
 
 exception RuntimeErrorException of rte : RuntimeError.Error
 
@@ -4425,8 +4428,7 @@ module Dval =
       // its arity is in the fn's signature, which isn't reachable from here
       | AppNamedFn _named -> ValueType.Unknown
 
-    // the name alone doesn't pin the row type, so it stays Unknown
-    | DDB _ -> ValueType.Unknown
+    | DDB(_, rowType) -> ValueType.Known(KTDB rowType)
 
     | DBytes _ -> ValueType.Known KTBytes
 

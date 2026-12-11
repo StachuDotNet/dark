@@ -236,6 +236,6 @@ test valuesWithoutLiteralSyntax =
         Error(
           "Uuid has no literal expression (parse one with Stdlib.Uuid.parse)"))
 
-      promote(LanguageTools.RuntimeTypes.Dval.DDB("visits"))
+      promote(LanguageTools.RuntimeTypes.Dval.DDB("visits", LanguageTools.RuntimeTypes.ValueType.Unknown))
       |> Stdlib.Test.equal(
         Error("a database reference has no source expression")) ])

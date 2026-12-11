@@ -23,8 +23,7 @@ type private WTPackageModule =
     values : List<WT.PackageValue.PackageValue>
     traits : List<WT.PackageTrait.PackageTrait>
     impls : List<WT.PackageTraitImpl.PackageTraitImpl>
-    tests : List<WT.PackageTest.PackageTest>
-    dbs : List<List<string> * WT.TypeDecl> }
+    tests : List<WT.PackageTest.PackageTest> }
 
 
 /// Lower a WT package module to PackageOps (WT2PT lowering + AddX/SetName op
@@ -188,6 +187,37 @@ let private packageItem (item : WTSourceFile.Item) : PkgItem =
   | WTSourceFile.Assertion(_, t) ->
     PErr(t.range, "test assertions are not allowed in package files")
 
+/// `[<DB>] type Signups = Signup` declares the datastore `Signups`: a value of type
+/// `DB<Signup>` that carries its full name.
+let private dbValue
+  (owner : string)
+  (modules : List<string>)
+  (t : WT.TypeDecl)
+  : WT.PackageValue.PackageValue =
+  let r = WT.synthRange
+  let ident name : WT.Identifier = { range = r; name = name }
+  let rowType =
+    match t.definition with
+    | WT.TDAlias row -> row
+    | _ -> WT.TUnit r // refused by validation
+  let dbType =
+    WT.TCustom { range = r; modules = []; typ = ident "DB"; typeArgs = [ rowType ] }
+  let fullName = String.concat "." (owner :: modules @ [ t.name.name ])
+  let dbNamed =
+    WT.EFnName(r, { range = r; modules = [ (ident "Builtin", r) ]; fn = ident "dbNamed" })
+  let body =
+    WT.EApply(r, dbNamed, [ rowType ], [ WT.EString(r, None, [ WT.StringText(r, fullName) ], r, r) ])
+  WT.packageValue
+    owner
+    modules
+    { range = t.range
+      name = t.name
+      typ = Some dbType
+      body = body
+      description = t.description
+      keywordVal = r
+      symbolEquals = r }
+
 /// Lower a parsed package file to module-qualified package declarations, plus
 /// errors for declarations a package file can't hold.
 let private packageDecls
@@ -204,13 +234,12 @@ let private packageDecls
     items
     |> List.choose (function
       | PType t -> Some t
-      | PDB(owner :: modules, ({ definition = WT.TDRecord _ } as t)) ->
-        Some(WT.packageType owner modules t)
       | _ -> None)
   let values =
     items
     |> List.choose (function
       | PValue v -> Some v
+      | PDB(owner :: modules, t) -> Some(dbValue owner modules t)
       | _ -> None)
   let traits =
     items
@@ -227,11 +256,6 @@ let private packageDecls
     |> List.choose (function
       | PTest test -> Some test
       | _ -> None)
-  let dbs =
-    items
-    |> List.choose (function
-      | PDB(path, db) -> Some(path, db)
-      | _ -> None)
   let errors =
     items
     |> List.choose (function
@@ -242,8 +266,7 @@ let private packageDecls
      values = values
      traits = traits
      impls = impls
-     tests = tests
-     dbs = dbs },
+     tests = tests },
    errors)
 
 /// Parse + lower a package file: the nested module tree gives module-qualified

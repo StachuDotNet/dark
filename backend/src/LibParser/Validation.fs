@@ -399,12 +399,12 @@ let rec private declarationStructureIssues
   | WT.DExpr expr -> exprIssues false expr
   | WT.DTypeDB typ ->
     match typ.definition with
-    | WT.TDAlias _ -> []
-    | WT.TDRecord _ when List.isEmpty typ.typeParams -> []
-    | WT.TDRecord _ ->
-      [ issue typ.range DBShape "[<DB>] inline record cannot have type parameters" ]
-    | WT.TDEnum _ ->
-      [ issue typ.range DBShape "[<DB>] type must be a type alias or record" ]
+    | WT.TDAlias _ when List.isEmpty typ.typeParams -> []
+    | _ ->
+      [ issue
+          typ.range
+          DBShape
+          "[<DB>] names its row type: `[<DB>] type Signups = Signup`" ]
   | WT.DAssertion test ->
     let expectedIssues =
       match test.expected with

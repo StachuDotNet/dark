@@ -635,7 +635,7 @@ module Dval =
       RuntimeTypes.typeName(branchId, typeName) + typeArgsPart
     | DApplicable(AppNamedFn(_)) -> "Function"
     | DApplicable(AppLambda(_)) -> "Lambda"
-    | DDB(_) -> "DB"
+    | DDB(_, _) -> "DB"
     | DBytes(_) -> "Bytes"
     | DStreamStub(vt) -> $"Stream<{valueType(branchId, vt)}>"
 
@@ -813,7 +813,7 @@ module Dval =
               txt($"<Bytes: {size} {hex}{more}>")
           | None -> txt($"<Bytes: {size}>")
         | DStreamStub(_) -> txt("<stream: stub>")
-        | DDB(name) -> txt($"<DB: {name}>")
+        | DDB(name, _) -> txt($"<DB: {name}>")
         | DEnum(_, typeName, typeArgs, caseName, fields) ->
           let typeArgsPart =
             if Stdlib.Bool.not(opts.showTypeArgs) then

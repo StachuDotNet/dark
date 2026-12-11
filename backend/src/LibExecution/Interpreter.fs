@@ -339,6 +339,10 @@ let rec private inferTVarsFromArg
     match vt with
     | ValueType.Known(KTStream vt') -> inferTVarsFromArg acc tr' vt'
     | _ -> acc
+  | TDB tr' ->
+    match vt with
+    | ValueType.Known(KTDB vt') -> inferTVarsFromArg acc tr' vt'
+    | _ -> acc
   | TDict(keyT, valueT) ->
     match vt with
     | ValueType.Known(KTDict(keyV, valueV)) ->

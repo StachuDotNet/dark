@@ -70,6 +70,8 @@ type Request =
   /// per-resource scoping, so these are ambient effects like `Stdout`.
   | Package of access : AccessKind
   | Trace of access : AccessKind
+  /// This instance's user datastores, as one whole. Ambient.
+  | Db of access : AccessKind
   /// The runtime's own in-memory state (`Effect.Runtime`). Ambient.
   | Runtime
   | Native of operation : string
@@ -145,6 +147,8 @@ module Request =
     | Request.Package AccessKind.Write -> Effect.Effect.PackageWrite
     | Request.Trace AccessKind.Read -> Effect.Effect.TraceRead
     | Request.Trace AccessKind.Write -> Effect.Effect.TraceWrite
+    | Request.Db AccessKind.Read -> Effect.Effect.DbRead
+    | Request.Db AccessKind.Write -> Effect.Effect.DbWrite
     | Request.Runtime -> Effect.Effect.Runtime
     | Request.Native _ -> Effect.Effect.Native
 
@@ -175,6 +179,8 @@ module Request =
     | Request.Package AccessKind.Write -> Some "package-write"
     | Request.Trace AccessKind.Read -> Some "trace-read"
     | Request.Trace AccessKind.Write -> Some "trace-write"
+    | Request.Db AccessKind.Read -> Some "db-read"
+    | Request.Db AccessKind.Write -> Some "db-write"
     | Request.Runtime -> Some "runtime"
     // Their narrowest rule covers more than the request; `suggestRule` says why.
     | Request.Process _
@@ -323,6 +329,8 @@ module Request =
     | Effect.Effect.PackageWrite -> Request.Package AccessKind.Write
     | Effect.Effect.TraceRead -> Request.Trace AccessKind.Read
     | Effect.Effect.TraceWrite -> Request.Trace AccessKind.Write
+    | Effect.Effect.DbRead -> Request.Db AccessKind.Read
+    | Effect.Effect.DbWrite -> Request.Db AccessKind.Write
     | Effect.Effect.Runtime -> Request.Runtime
     | Effect.Effect.Native -> Request.Native builtinName
     | scoped ->

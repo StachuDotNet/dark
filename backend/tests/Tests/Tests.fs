@@ -153,6 +153,7 @@ let main (args : string array) : int =
         Tests.Normalization.tests
         Tests.ProgramTypesToRuntimeTypes.tests
         Tests.Interpreter.tests
+        Tests.RTQueryCompiler.tests
         Tests.Scheduler.tests
         Tests.Spread.tests
         Tests.Lists.tests

@@ -1035,7 +1035,7 @@ let interestingDvals () : List<string * RT.Dval * RT.TypeReference> =
     ("true", DBool true, TBool)
     ("false", DBool false, TBool)
     ("unit", DUnit, TUnit)
-    ("datastore", DDB "Visitors", TDB TInt64)
+    ("datastore", DDB("Visitors", ValueType.Known KTInt64), TDB TInt64)
     // Ephemeral blobs are intentionally excluded here — the Dval
     // binary serializer raises on them; promote to Persistent first.
     ("blob_persistent",
