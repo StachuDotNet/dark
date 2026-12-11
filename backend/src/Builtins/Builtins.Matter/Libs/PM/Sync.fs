@@ -14,6 +14,8 @@ module S = LibDB.SyncStore
 module Detect = LibDB.ScmDetect
 module Refs = LibExecution.PackageRefs.Type.Sync
 module ScmRefs = LibExecution.PackageRefs.Type.SCM
+module PT = LibExecution.ProgramTypes
+module Hashing = LibSerialization.Hashing.Hashing
 
 
 /// Only the trusted CLI may send the store away or rewrite it from what arrived. Answers this
@@ -416,8 +418,39 @@ let private contactFromDT (d : Dval) : S.Contact =
   | other -> Exception.raiseInternal "expected a Contact" [ "got", other ]
 
 
+/// What this build writes ops in and how it hashes content. Two stores exchange ops only when both
+/// agree. `hashes` is a fingerprint: the hashes of one fixed value and one fixed op, so any change to
+/// how content or ops hash changes it.
+let private formats () : Dval =
+  let value : PT.PackageValue.PackageValue =
+    { hash = PT.Hash ""; description = ""; typ = Some PT.TInt64; body = PT.EInt64(0UL, 7L) }
+  let op =
+    PT.PackageOp.Unbind({ owner = "Sync"; modules = []; name = "probe" }, None)
+  let (PT.Hash v) = Hashing.computeValueHash Hashing.Normal value
+  let (PT.Hash o) = Hashing.computeOpHash op
+  let (PT.Hash both) = Hashing.hashText (v + o)
+  record
+    Refs.formats
+    [ "ops", DInt64(int64 LibSerialization.Binary.BaseFormat.CurrentVersion)
+      "oldestOps", DInt64(int64 LibSerialization.Binary.BaseFormat.OldestReadableVersion)
+      "hashes", DString(both.Substring(0, 16)) ]
+
+
 let fns () : List<BuiltInFn> =
-  [ { name = fn "syncCursor" 0
+  [ { name = fn "syncFormats" 0
+      typeParams = []
+      parameters = [ Param.make "unit" TUnit "" ]
+      returnType = tref Refs.formats
+      description = "What this build writes ops in, and a fingerprint of how it hashes content."
+      fn =
+        (function
+        | _, _, _, [| DUnit |] -> formats ()
+        | _ -> incorrectArgs ())
+      previewable = Pure
+      callEffects = Set.empty
+      deprecated = NotDeprecated }
+
+    { name = fn "syncCursor" 0
       typeParams = []
       parameters = [ Param.make "unit" TUnit "" ]
       returnType = tref Refs.cursor

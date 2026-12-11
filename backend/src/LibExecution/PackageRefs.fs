@@ -695,6 +695,7 @@ module Type =
     let contact = p [] "Contact"
     let applied = p [] "Applied"
     let applyError = p [] "ApplyError"
+    let formats = p [] "Formats"
 
 
 /// Traits are their own item kind.

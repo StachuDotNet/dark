@@ -179,8 +179,20 @@ let portFor(h: Instance.T): Int64 =
   20000 + n % 10000
 
 
-let startHub(h: Instance.T): Hub =
-  let port = portFor(h)
+let startHub(h: Instance.T): Hub = startHubAt(h, portFor(h), 20)
+
+
+/// The hub on <param port>, or the next free one: another test's hub can hold a port first.
+let startHubAt(h: Instance.T, port: Int64, attempts: Int64): Hub =
+  let hub = spawnHub(h, port, ">")
+  if listening(hub, 0, 240) || attempts <= 0 then
+    hub
+  else
+    let _ = stopHub(hub)
+    startHubAt(h, port + 1, attempts - 1)
+
+
+let spawnHub(h: Instance.T, port: Int64, redirect: String): Hub =
   let env =
     Instance.env(h)
     |> Stdlib.List.map(fun((k, v)) -> Stdlib.Cli.Process.shellQuote($"{k}={v}"))
@@ -188,12 +200,26 @@ let startHub(h: Instance.T): Hub =
 
   let cli = Stdlib.Cli.Process.shellQuote(h.cli)
   let command =
-    $"exec /usr/bin/env {env} {cli} sync serve --port {Stdlib.display(port)} > {h.dir}/hub.log 2>&1"
+    $"exec /usr/bin/env {env} {cli} sync serve --port {Stdlib.display(port)} {redirect} {h.dir}/hub.log 2>&1"
 
   Hub
     { instance = h
       url = $"http://127.0.0.1:{Stdlib.display(port)}"
       process = Stdlib.Cli.Process.spawn(command) }
+
+
+/// Whether this hub said it listens (more than <param before> times in its log), rather than
+/// another process answering on its port. False once it says the port is taken.
+let listening(hub: Hub, before: Int64, tries: Int64): Bool =
+  let log = hubLog(hub)
+  let said = (Stdlib.String.split(log, "syncing through") |> Stdlib.List.length) - 1
+  if said > before then
+    true
+  else if Stdlib.String.contains(log, "already in use") || tries <= 0 then
+    false
+  else
+    let _ = Stdlib.Cli.Posix.sleep(500.0)
+    listening(hub, before, tries - 1)
 
 
 let stopHub(hub: Hub): Unit =
@@ -235,7 +261,6 @@ let joinWith(
   i: Instance.T,
   secret: String)
   : Stdlib.Cli.Process.Output =
-  let _ = waitForHub(hub.url, 60)
   // The hub is on this machine, as a tailnet hub needs `http.private`.
   let _ = Instance.run(i, [ "config", "set", "http.loopback", "on" ])
   let out = client(i, [ "sync", "add", hub.url ], Some(secret))
@@ -276,9 +301,9 @@ let withHub(
       let joinedB = join(hub, b, pb)
       let result =
         if joinedA.exitCode != 0 then
-          Stdlib.Test.fail($"a couldn't join: {said(joinedA)}")
+          Stdlib.Test.fail($"a couldn't join: {said(joinedA)}\nhub: {hubLog(hub)}")
         else if joinedB.exitCode != 0 then
-          Stdlib.Test.fail($"b couldn't join: {said(joinedB)}")
+          Stdlib.Test.fail($"b couldn't join: {said(joinedB)}\nhub: {hubLog(hub)}")
         else
           f(hub, a, b)
 
@@ -294,8 +319,8 @@ test aSaveReachesTheOtherStoreThroughTheHub = withHub(
     let took = now(b)
     let again = now(b)
     Stdlib.Test.all(
-      [ Instance.says(sent, "sent 2 ops", "a sends the fn and its name")
-        Instance.says(took, "took 2 ops", "b takes them")
+      [ Instance.says(sent, "sent Me.Synced.viaHub", "a names what it sent")
+        Instance.says(took, "took Me.Synced.viaHub", "b names what it took")
         Stdlib.Test.equal(value(b, "Me.Synced.viaHub()"), "through the hub")
         Instance.says(again, "up to date", "nothing more the second time") ]))
 
@@ -353,7 +378,112 @@ test aTokenTheHubDoesNotKnowIsRefused = Instance.withInstance(fun h ->
           "doesn't take this machine's token",
           "it says why")
 
-        Instance.says(status, "refused", "status says so") ])))
+        Instance.says(status, "sync is off", "nothing was kept")
+        Instance.says(hubLog(hub), "\"refused\":\"token\"", "the hub logs why")
+        Instance.doesNotSay(said(out), "in the background", "no watcher started")
+        Stdlib.Test.expect(
+          Stdlib.Bool.not(Stdlib.Cli.File.exists($"{a.dir}/sync/watch.pid")),
+          "no watcher started") ])))
+
+
+/// An `add` the hub turns away keeps the link that works.
+test aRefusedAddKeepsTheWorkingLink = withHub(("me", "me"), fun(hub, a, _) ->
+  let out = client(a, [ "sync", "add", hub.url ], Some(token(hub, "someone-else", [])))
+  let status = said(client(a, [ "sync" ], None))
+  let again = client(a, [ "sync", "now" ], None)
+  Stdlib.Test.all(
+    [ Instance.exitedWith(out.exitCode, 1, "the add fails")
+      Instance.says(said(out), "already syncs as me", "it says why")
+      Instance.says(said(out), "still syncs with", "and that nothing changed")
+      Instance.says(status, "up to date with", "the old link stands")
+      Instance.exitedWith(again.exitCode, 0, "and still syncs") ]))
+
+
+/// A watcher whose token is revoked stops asking.
+test aWatcherStopsOnARevokedToken = withHub(("me", "me"), fun(hub, a, _) ->
+  let _ = client(a, [ "sync", "add", hub.url ], Some(token(hub, "me", [])))
+  let _ = Instance.run(hub.instance, [ "sync", "token", "revoke", "me" ])
+  let status = refusedSettles(a, 40)
+  let before = hubRequests(hub)
+  let _ = Stdlib.Cli.Posix.sleep(2500.0)
+  let after = hubRequests(hub)
+  let _ = Instance.run(a, [ "sync", "off" ])
+  Stdlib.Test.all(
+    [ Instance.says(status, "refused this machine's token", "status says so")
+      Stdlib.Test.equal(after, before) ]))
+
+
+let hubLog(hub: Hub): String =
+  Stdlib.Cli.File.readText($"{hub.instance.dir}/hub.log") |> Stdlib.Result.withDefault("")
+
+
+/// What arrives, and losing the hub, are logged; the hub lists who syncs with it.
+test whatSyncDidIsLogged = withHub(("me", "me"), fun(hub, a, b) ->
+  let _ = define(a, "let logged(): Int64 = 5\n")
+  let _ = now(a)
+  let _ = now(b)
+  let stores = said(client(hub.instance, [ "sync", "stores" ], None))
+  let _ = stopHub(hub)
+  let _ = now(a)
+  Stdlib.Test.all(
+    [ Instance.says(said(client(b, [ "sync", "log" ], None)), "took Me.Synced.logged", "b logs what it took")
+      Instance.says(said(client(a, [ "sync", "log" ], None)), "can't reach", "a logs losing the hub")
+      Instance.says(stores, "me", "the hub lists the stores")
+      Instance.says(stores, "up to date", "and how far behind each is")
+      Instance.says(hubLog(hub), "\"person\":\"me\"", "the hub logs whose store asked") ]))
+
+
+/// Background conflicts, a refusal and a long outage are each told once.
+test aNoticeIsToldOnce =
+  let s =
+    Sync.Client.State
+      { state = "up"
+        hub = "h"
+        since = 0
+        lastContact = None
+        readOnly = false
+        detail = ""
+        refusal = None
+        unseenConflicts = 2
+        noticed = "" }
+
+  let told = Sync.Client.noticeFor(s, "h", 100)
+  let afterConflicts = told |> Stdlib.Option.map(fun((t, _)) -> t) |> Stdlib.Option.withDefault(s)
+  let offline = { afterConflicts with state = "offline", since = 0 }
+  let early = Sync.Client.noticeFor(offline, "h", 300)
+  let late = Sync.Client.noticeFor(offline, "h", 700)
+  let again =
+    late
+    |> Stdlib.Option.andThen(fun((t, _)) -> Sync.Client.noticeFor(t, "h", 900))
+
+  Stdlib.Test.all(
+    [ Instance.says(
+        told |> Stdlib.Option.map(fun((_, text)) -> text) |> Stdlib.Option.withDefault(""),
+        "2 names changed",
+        "conflicts are told")
+      Stdlib.Test.equal(Sync.Client.noticeFor(afterConflicts, "h", 100), None)
+      Stdlib.Test.equal(early, None)
+      Instance.says(
+        late |> Stdlib.Option.map(fun((_, text)) -> text) |> Stdlib.Option.withDefault(""),
+        "out of reach",
+        "ten minutes away is told")
+      Stdlib.Test.equal(again, None) ])
+
+
+let hubRequests(hub: Hub): Int64 =
+  Stdlib.Cli.File.readText($"{hub.instance.dir}/hub.log")
+  |> Stdlib.Result.withDefault("")
+  |> Stdlib.String.split("\n")
+  |> Stdlib.List.length
+
+
+let refusedSettles(i: Instance.T, tries: Int64): String =
+  let status = said(client(i, [ "sync" ], None))
+  if Stdlib.String.contains(status, "refused") || tries <= 0 then
+    status
+  else
+    let _ = Stdlib.Cli.Posix.sleep(500.0)
+    refusedSettles(i, tries - 1)
 
 
 test aRevokedTokenStopsWorking = withHub(("me", "me"), fun(hub, a, _) ->
@@ -400,38 +530,16 @@ test aDeadHubLeavesBothStoresWhole = withHub(("me", "me"), fun(hub, a, b) ->
 
 /// The same hub again, on the same port.
 let startHubOn(hub: Hub): Hub =
-  let h = hub.instance
   let port =
     Stdlib.String.split(hub.url, ":")
     |> Stdlib.List.last
-    |> Stdlib.Option.withDefault("")
+    |> Stdlib.Option.andThen(fun p -> Stdlib.Int64.parse(p) |> Stdlib.Result.toOption)
+    |> Stdlib.Option.withDefault(0)
 
-  let env =
-    Instance.env(h)
-    |> Stdlib.List.map(fun((k, v)) -> Stdlib.Cli.Process.shellQuote($"{k}={v}"))
-    |> Stdlib.String.join(" ")
-
-  let cli = Stdlib.Cli.Process.shellQuote(h.cli)
-  let started =
-    { hub with
-        process =
-          Stdlib.Cli.Process.spawn(
-            $"exec /usr/bin/env {env} {cli} sync serve --port {port} >> {h.dir}/hub.log 2>&1") }
-
-  let _ = waitForHub(started.url, 60)
+  let before = (Stdlib.String.split(hubLog(hub), "syncing through") |> Stdlib.List.length) - 1
+  let started = spawnHub(hub.instance, port, ">>")
+  let _ = listening(started, before, 240)
   started
-
-
-let waitForHub(url: String, tries: Int64): Unit =
-  let out = Stdlib.Cli.Process.run("curl", [ "-sf", $"{url}/health" ])
-  match out with
-  | Ok(o) when o.exitCode == 0 -> ()
-  | _ ->
-    if tries <= 0 then
-      ()
-    else
-      let _ = Stdlib.Cli.Posix.sleep(500.0)
-      waitForHub(url, tries - 1)
 
 
 /// With the watcher on both sides, a save arrives without anyone asking.
@@ -541,3 +649,29 @@ test aStorePutBackFromABackupTakesAgainWhatItLost = withHub(
       [ Stdlib.Test.equal(took, "3")
         Stdlib.Test.expect(lost != "3", "the restore took it away")
         Stdlib.Test.equal(value(a, "Me.Synced.fromB()"), "3") ]))
+
+
+/// A build the hub can't sync with is told the hub's versions, and which side to update.
+test aVersionRefusalNamesTheSideToUpdate =
+  let mine = Sync.Session.versions()
+  let newer = { mine with wire = "99" }
+  let older = { mine with ops = mine.ops - 1 }
+  let h = Sync.Session.Hello { versions = newer, id = "ab", name = "x", now = Sync.Session.now() }
+  let caller = Sync.Session.Caller { person = "me", readOnly = false }
+  match Sync.Session.welcome(h, caller, None) with
+  | Error(r) ->
+    Stdlib.Test.all(
+      [ Stdlib.Test.equal(r, Sync.Session.Refusal.Versions(mine))
+        Instance.says(
+          Sync.Client.refusalText(Sync.Session.Refusal.Versions(newer)),
+          "update dark on this machine",
+          "behind a newer hub, this machine updates")
+        Instance.says(
+          Sync.Client.refusalText(Sync.Session.Refusal.Versions(older)),
+          "update the hub",
+          "ahead of an older hub, the hub updates")
+        Instance.says(
+          Sync.Client.refusalText(Sync.Session.Refusal.Versions({ mine with hashes = "x" })),
+          "hashes differently",
+          "a hash change says so") ])
+  | Ok(_) -> Stdlib.Test.fail("wire 99 was welcomed")

@@ -10,7 +10,7 @@
 module Darklang.Sync.Session
 
 /// The shape of what two stores say to each other. Each side refuses another.
-val format = "1"
+val format = "2"
 
 
 /// The furthest two clocks may disagree. A name both stores moved goes to the later stamp, so a
@@ -22,9 +22,39 @@ val maxSkewSeconds = 300
 val pageSize = 2000
 
 
+/// What a build speaks: the sync wire, the ops it writes, how it hashes content, and the commit it
+/// was built from, which names a side to a person.
+type Versions =
+  { wire: String
+    ops: Int64
+    hashes: String
+    build: String }
+
+
+let versions(): Versions =
+  let f = Store.formats()
+  Versions
+    { wire = format
+      ops = f.ops
+      hashes = f.hashes
+      build = Cli.Installation.Helpers.buildHash() }
+
+
+/// Why two builds can't sync, or None when they can. Both sides ask it of the other.
+let mismatch(here: Versions, there: Versions): Option<String> =
+  if here.wire != there.wire then
+    Some($"sync format {there.wire} there, {here.wire} here")
+  else if here.ops != there.ops then
+    Some($"ops written in format {Stdlib.display(there.ops)} there, {Stdlib.display(here.ops)} here")
+  else if here.hashes != there.hashes then
+    Some("code hashes differently there")
+  else
+    None
+
+
 /// What a store says first.
 type Hello =
-  { format: String
+  { versions: Versions
 
     /// Its instance id, and the name a person reads.
     id: String
@@ -37,7 +67,7 @@ type Hello =
 
 /// What the hub answers.
 type Welcome =
-  { format: String
+  { versions: Versions
 
     id: String
 
@@ -57,8 +87,8 @@ type Welcome =
 
 /// Why the hub turned a store away.
 type Refusal =
-  /// It speaks another format.
-  | Format(theirs: String)
+  /// It is a build the hub can't sync with; <param hub> is what the hub speaks.
+  | Versions(hub: Versions)
 
   /// Its clock is this far off the hub's, in seconds.
   | Clock(skewSeconds: Int64)
@@ -77,6 +107,15 @@ type Refusal =
 
   /// What it sent did not apply.
   | Apply(Store.ApplyError)
+
+
+/// A refusal that holds until a person acts: a new token, another build, a clock set right. The
+/// others clear by themselves on a later exchange.
+let lasting(r: Refusal): Bool =
+  match r with
+  | NoHello -> false
+  | Apply(_) -> false
+  | _ -> true
 
 
 type PushRequest =
@@ -117,6 +156,9 @@ type Peer =
     /// How far into the hub's journal it said it holds everything.
     acked: Int64
 
+    /// How far into the hub's journal the last answer to its pull reached.
+    sent: Int64
+
     /// When it last said hello, in seconds.
     seenAt: Int64 }
 
@@ -147,7 +189,7 @@ let name(): String =
 
 
 let hello(): Hello =
-  Hello { format = format, id = id(), name = name(), now = now() }
+  Hello { versions = versions(), id = id(), name = name(), now = now() }
 
 
 /// Apply <param changes> here, recording the conflicts in them: names this store moved while the
@@ -178,8 +220,9 @@ let isEmpty(c: Store.Changes): Bool =
 let welcome(h: Hello, caller: Caller, known: Option<Peer>): Result<(Welcome * Peer), Refusal> =
   let here = now()
   let skew = Stdlib.abs(h.now - here)
-  if h.format != format then
-    Error(Refusal.Format(h.format))
+  let mine = versions()
+  if Stdlib.Option.isSome(mismatch(mine, h.versions)) then
+    Error(Refusal.Versions(mine))
   else if skew > maxSkewSeconds then
     Error(Refusal.Clock(skew))
   else
@@ -193,6 +236,7 @@ let welcome(h: Hello, caller: Caller, known: Option<Peer>): Result<(Welcome * Pe
             person = caller.person
             received = None
             acked = 0
+            sent = 0
             seenAt = here }
 
     if peer.person != caller.person then
@@ -201,7 +245,7 @@ let welcome(h: Hello, caller: Caller, known: Option<Peer>): Result<(Welcome * Pe
       let peer = { peer with name = h.name, seenAt = here }
       let w =
         Welcome
-          { format = format
+          { versions = mine
             id = id()
             name = name()
             now = here
@@ -261,14 +305,16 @@ let pulled(
       match req.since with
       | Some(since) ->
         let changes = Store.changesSince(since, peer.id, skip, pageSize)
-        Ok((changes, { peer with acked = Stdlib.max(peer.acked, since.journal) }))
+        let acked = Stdlib.max(peer.acked, since.journal)
+        Ok((changes, { peer with acked = acked, sent = changes.upTo.journal }))
       | None ->
         let have =
           req.have
           |> Stdlib.Option.withDefault(
             Store.Holdings { ops = [], commits = [], branches = [], blobs = [], entries = [] })
 
-        Ok((Store.changesFor(have, skip), peer))
+        let changes = Store.changesFor(have, skip)
+        Ok((changes, { peer with sent = changes.upTo.journal }))
 
 
 /// How far into this store's journal every store that still syncs holds everything: a store not
@@ -341,14 +387,67 @@ type Problem =
   | NotApplied(Store.ApplyError)
 
 
+/// What went one way in an exchange.
+type Moved =
+  { ops: Int64
+
+    /// The names those ops bind or unbind, each once.
+    names: List<String>
+
+    /// Ops that went away (discards), commits, and conflicts settled.
+    dropped: Int64
+
+    commits: Int64
+
+    settled: Int64 }
+
+
+let nothingMoved(): Moved =
+  Moved { ops = 0, names = [], dropped = 0, commits = 0, settled = 0 }
+
+
+/// The names <param c>'s ops bind or unbind, each once.
+let namesIn(c: Store.Changes): List<String> =
+  c.ops
+  |> Stdlib.List.map(fun o ->
+    o.namings
+    |> Stdlib.List.map(fun n ->
+      if n.modules == "" then $"{n.owner}.{n.name}" else $"{n.owner}.{n.modules}.{n.name}"))
+  |> Stdlib.List.flatten
+  |> Stdlib.List.unique
+
+
+/// <param m> and one more page of <param c>, of which <param applied> took hold.
+let more(m: Moved, c: Store.Changes, applied: Option<Store.Applied>): Moved =
+  match applied with
+  | Some(a) ->
+    Moved
+      { ops = m.ops + a.ops
+        names =
+          if a.ops == 0 then
+            m.names
+          else
+            Stdlib.List.unique(Stdlib.List.concat(m.names, namesIn(c)))
+        dropped = m.dropped + a.dropped
+        commits = m.commits + a.commits
+        settled = m.settled + a.settled }
+  | None ->
+    Moved
+      { ops = m.ops + Stdlib.List.length(c.ops)
+        names = Stdlib.List.unique(Stdlib.List.concat(m.names, namesIn(c)))
+        dropped = m.dropped
+        commits = m.commits + Stdlib.List.length(c.commits)
+        settled = m.settled }
+
+
 /// What one exchange did.
 type Outcome =
   { link: Link
 
-    /// Ops the hub took from here, and ops this store took from the hub.
-    sent: Int64
+    /// What the hub took from here, and what this store took from the hub.
+    sent: Moved
 
-    took: Int64
+    took: Moved
 
     /// Conflicts recorded here for the first time.
     conflicts: List<SCM.Conflicts.Conflict>
@@ -369,11 +468,11 @@ let __unexpected(r: Reply): Problem =
 
 
 /// Send everything here the hub lacks, a page at a time. Answers how far the hub now holds this
-/// store, and how many ops it took.
+/// store, and what went.
 let __push(
   w: Welcome,
   send: Call -> Result<Reply, Problem>)
-  : Result<(Store.Cursor * Int64), Problem> =
+  : Result<(Store.Cursor * Moved), Problem> =
   let me = id()
   let here = Store.cursor()
   // A cursor past where this store stands was handed out by a copy of it (a restored backup).
@@ -392,18 +491,18 @@ let __push(
               Call.Push(
                 PushRequest { id = me, contact = Store.Contact.First, changes = changes })) with
       | Error(e) -> Error(e)
-      | Ok(Took(p)) -> Ok((p.received, Stdlib.List.length(changes.ops)))
+      | Ok(Took(p)) -> Ok((p.received, more(nothingMoved(), changes, None)))
       | Ok(other) -> Error(__unexpected(other))
     | Ok(other) -> Error(__unexpected(other))
-  | Some(since) -> __pushSince(since, w.id, send, 0)
+  | Some(since) -> __pushSince(since, w.id, send, nothingMoved())
 
 
 let __pushSince(
   since: Store.Cursor,
   hubId: String,
   send: Call -> Result<Reply, Problem>,
-  sent: Int64)
-  : Result<(Store.Cursor * Int64), Problem> =
+  sent: Moved)
+  : Result<(Store.Cursor * Moved), Problem> =
   let changes = Store.changesSince(since, hubId, [], pageSize)
   if changes.upTo == since then
     Ok((since, sent))
@@ -412,7 +511,7 @@ let __pushSince(
     match send(Call.Push(req)) with
     | Error(e) -> Error(e)
     | Ok(Took(p)) ->
-      let sent = sent + Stdlib.List.length(changes.ops)
+      let sent = more(sent, changes, None)
       if changes.more then
         __pushSince(p.received, hubId, send, sent)
       else
@@ -426,9 +525,9 @@ let __pull(
   link: Link,
   send: Call -> Result<Reply, Problem>,
   save: Link -> Unit,
-  took: Int64,
+  took: Moved,
   conflicts: List<SCM.Conflicts.Conflict>)
-  : Result<(Link * Int64 * List<SCM.Conflicts.Conflict>), Problem> =
+  : Result<(Link * Moved * List<SCM.Conflicts.Conflict>), Problem> =
   let (contact, have) =
     match link.received with
     | Some(_) -> (Store.Contact.Again, None)
@@ -443,7 +542,7 @@ let __pull(
     | Ok(applied) ->
       let link = { link with received = Some(changes.upTo) }
       let _ = save(link)
-      let took = took + applied.ops
+      let took = more(took, changes, Some(applied))
       let conflicts = Stdlib.List.concat(conflicts, applied.conflicts)
       if changes.more then
         __pull(link, send, save, took, conflicts)
@@ -462,6 +561,8 @@ let exchange(
   let link = if link.store == id() then link else newLink(link.hub)
   match send(Call.Hello(hello())) with
   | Error(e) -> Error(e)
+  | Ok(Welcomed(w)) when Stdlib.Option.isSome(mismatch(versions(), w.versions)) ->
+    Error(Problem.Refused(Refusal.Versions(w.versions)))
   | Ok(Welcomed(w)) ->
     let sameHub =
       match link.received with
@@ -491,7 +592,7 @@ let exchange(
         | None -> link
 
       let _ = save(link)
-      match __pull(link, send, save, 0, []) with
+      match __pull(link, send, save, nothingMoved(), []) with
       | Error(e) -> Error(e)
       | Ok((link, took, conflicts)) ->
         // What just arrived is in this store's journal too, and the hub has to hear it holds that
@@ -508,7 +609,7 @@ let exchange(
           let (link, sent) =
             match finished with
             | Some((c, sent)) -> ({ link with acked = c.journal }, sent)
-            | None -> (link, 0)
+            | None -> (link, nothingMoved())
 
           // Trimming walks the journal, so only once a fair amount is held on the hub.
           let link =

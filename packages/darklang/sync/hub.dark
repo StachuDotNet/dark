@@ -145,20 +145,25 @@ let peers(): List<Session.Peer> =
       | Ok(text) -> Stdlib.Json.parse<Session.Peer>(text) |> Stdlib.Result.toOption)
 
 
+let trimmedPath(): String =
+  dir() + "/trimmed"
+
+
+/// Where the hub's journal was last trimmed to.
+let trimmedTo(): Int64 =
+  Stdlib.Cli.File.readText(trimmedPath())
+  |> Stdlib.Result.toOption
+  |> Stdlib.Option.andThen(fun t ->
+    Stdlib.Int64.parse(Stdlib.String.trim(t)) |> Stdlib.Result.toOption)
+  |> Stdlib.Option.withDefault(0)
+
+
 /// Trim the hub's journal once every store still syncing holds a fair amount more of it.
 let trimIfDue(): Unit =
   let held = Session.heldByAll(peers())
-  let marker = dir() + "/trimmed"
-  let last =
-    Stdlib.Cli.File.readText(marker)
-    |> Stdlib.Result.toOption
-    |> Stdlib.Option.andThen(fun t ->
-      Stdlib.Int64.parse(Stdlib.String.trim(t)) |> Stdlib.Result.toOption)
-    |> Stdlib.Option.withDefault(0)
-
-  if held - last >= 1000 then
+  if held - trimmedTo() >= 1000 then
     let _ = Store.trim(held)
-    let _ = writePrivate(marker, Stdlib.display(held))
+    let _ = writePrivate(trimmedPath(), Stdlib.display(held))
     ()
   else
     ()
@@ -232,17 +237,59 @@ type LogLine =
   { at: String
     route: String
     peer: String
+
+    /// The store's name and person, as the hub knows them.
+    name: String
+
+    person: String
+
     status: Int64
+
+    /// Why the hub turned the request away; "" when it didn't.
+    refused: String
+
+    /// How many of the hub's journal entries the store doesn't hold yet.
+    behind: Int64
+
     ms: Int64 }
 
 
-let log(route: String, peerId: String, status: Int64, startedMs: Int64): Unit =
+/// The refusal in <param response>'s body, by name; "" for an answer.
+let refusalIn(response: Stdlib.Http.Response): String =
+  if response.statusCode == 200 then
+    ""
+  else
+    match Stdlib.Utf8.decode(response.body) with
+    | Ok(text) ->
+      match Stdlib.Json.parse<Session.Refusal>(text) with
+      | Ok(r) ->
+        match r with
+        | Versions(_) -> "versions"
+        | Clock(_) -> "clock"
+        | Token -> "token"
+        | ReadOnly -> "read-only"
+        | Owner(_) -> "owner"
+        | NoHello -> "no-hello"
+        | Apply(_) -> "apply"
+      | Error(_) -> Stdlib.String.first(text, 80)
+    | Error(_) -> ""
+
+
+let log(route: String, peerId: String, response: Stdlib.Http.Response, startedMs: Int64): Unit =
+  let known = if validId(peerId) then peer(peerId) else None
   let line =
     LogLine
       { at = Stdlib.DateTime.toStringISO8601BasicDateTime(Stdlib.DateTime.now())
         route = route
         peer = peerId
-        status = status
+        name = known |> Stdlib.Option.map(fun p -> p.name) |> Stdlib.Option.withDefault("")
+        person = known |> Stdlib.Option.map(fun p -> p.person) |> Stdlib.Option.withDefault("")
+        status = response.statusCode
+        refused = refusalIn(response)
+        behind =
+          match known with
+          | Some(p) when route == "pull" -> Stdlib.max(0, (Store.cursor()).journal - p.sent)
+          | _ -> 0
         ms = nowMs() - startedMs }
 
   Stdlib.printLine(Stdlib.Json.serialize<LogLine>(line))
@@ -315,7 +362,7 @@ let handle(req: Stdlib.Http.Request): Stdlib.Http.Response =
         (route, peerId, response)
     | _ -> (path, "", Stdlib.Http.notFound())
 
-  let _ = log(route, peerId, response.statusCode, started)
+  let _ = log(route, peerId, response, started)
   response
 
 

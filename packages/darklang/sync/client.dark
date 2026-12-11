@@ -112,6 +112,17 @@ let reply(c: Session.Call, text: String): Result<Session.Reply, Session.Problem>
     |> Stdlib.Result.mapError(garbled)
 
 
+/// Why the hub didn't answer, said about the hub: the address is named elsewhere.
+let unreachableText(e: Stdlib.HttpClient.RequestError): String =
+  match e with
+  | NetworkError(ConnectionFailure(_, Some(reason))) -> reason
+  | NetworkError(ConnectionFailure(_, None)) -> "no connection"
+  | NetworkError(DnsFailure(_)) -> "its name doesn't resolve"
+  | NetworkError(IoFailure(_, _)) -> "the connection broke off midway"
+  | Timeout -> "no answer in time"
+  | _ -> Stdlib.HttpClient.toString(e)
+
+
 /// Deliver <param c> to the hub at <param hub>, with <param secret> as the bearer token.
 let call(hub: String, secret: String, c: Session.Call): Result<Session.Reply, Session.Problem> =
   let (path, body) = route(c)
@@ -123,7 +134,7 @@ let call(hub: String, secret: String, c: Session.Call): Result<Session.Reply, Se
       Stdlib.Utf8.encode(body))
 
   match Stdlib.HttpClient.sendRaw(req) with
-  | Error(e) -> Error(Session.Problem.Unreachable(Stdlib.HttpClient.toString(e)))
+  | Error(e) -> Error(Session.Problem.Unreachable(unreachableText(e)))
   | Ok(response) ->
     let text = Stdlib.Utf8.decode(response.body) |> Stdlib.Result.withDefault("")
     if response.statusCode == 200 then
@@ -140,6 +151,22 @@ let syncOnce(): Result<Session.Outcome, Session.Problem> =
   match link(), token() with
   | Some(l), Some(secret) -> Session.exchange(l, (fun c -> call(l.hub, secret, c)), saveLink)
   | _ -> Error(Session.Problem.Unreachable("sync is off"))
+
+
+/// A first exchange with the hub at <param hub>, keeping nothing until it has gone through: a hub
+/// that turns this store away leaves whatever link it had as it was.
+let join(hub: String, secret: String): Result<Session.Outcome, Session.Problem> =
+  let unsaved = fun _ -> ()
+  match Session.exchange(Session.newLink(hub), (fun c -> call(hub, secret, c)), unsaved) with
+  | Error(p) -> Error(p)
+  | Ok(o) ->
+    let _ = off()
+    match Hub.writePrivate(tokenPath(), secret) with
+    | Error(e) -> Error(Session.Problem.Unreachable($"couldn't keep the token: {e}"))
+    | Ok(_) ->
+      let _ = saveLink(o.link)
+      let _ = record(Ok(o), true)
+      Ok(o)
 
 
 // What the watcher saw
@@ -160,7 +187,16 @@ type State =
     readOnly: Bool
 
     /// What stopped the last exchange, as a person reads it; "" when it went through.
-    detail: String }
+    detail: String
+
+    /// Why the hub turned this store away, when it did.
+    refusal: Option<Session.Refusal>
+
+    /// Conflicts the background sync recorded that no one has been told of.
+    unseenConflicts: Int64
+
+    /// The last thing `notice` told, so it is told once.
+    noticed: String }
 
 
 let state(): Option<State> =
@@ -169,9 +205,25 @@ let state(): Option<State> =
   | Ok(text) -> Stdlib.Json.parse<State>(text) |> Stdlib.Result.toOption
 
 
+/// Which side has to move for two builds to sync: the older one, where the numbers say which.
+let updateSide(here: Session.Versions, hub: Session.Versions): String =
+  let byNumber =
+    match Stdlib.Int64.parse(hub.wire), Stdlib.Int64.parse(here.wire) with
+    | Ok(h), Ok(m) when h != m -> Some(h > m)
+    | _ -> if hub.ops != here.ops then Some(hub.ops > here.ops) else None
+
+  match byNumber with
+  | Some(true) -> $"update dark on this machine to the hub's build ({hub.build})"
+  | Some(false) -> $"update the hub to this machine's build ({here.build})"
+  | None -> $"run one build on both: the hub runs {hub.build}, this machine {here.build}"
+
+
 let refusalText(r: Session.Refusal): String =
   match r with
-  | Format(theirs) -> $"the hub speaks sync format {theirs}; this build speaks {Session.format}"
+  | Versions(hub) ->
+    let here = Session.versions()
+    let why = Session.mismatch(here, hub) |> Stdlib.Option.withDefault("another build")
+    $"the hub can't sync with this build ({why}): {updateSide(here, hub)}"
   | Clock(skew) -> $"this machine's clock is {Stdlib.display(skew)}s off the hub's"
   | Token -> "the hub doesn't take this machine's token"
   | ReadOnly -> "the token only reads"
@@ -190,8 +242,9 @@ let problemText(p: Session.Problem): String =
   | NotApplied(Failed(m)) -> $"what arrived didn't apply here: {m}"
 
 
-/// Record how <param result> left things.
-let record(result: Result<Session.Outcome, Session.Problem>): State =
+/// Record how <param result> left things, and log what changed. <param shown> says the conflicts it
+/// recorded were already shown to a person.
+let record(result: Result<Session.Outcome, Session.Problem>, shown: Bool): State =
   let now = Session.now()
   let before = state()
   let hub =
@@ -199,23 +252,26 @@ let record(result: Result<Session.Outcome, Session.Problem>): State =
     |> Stdlib.Option.map(fun l -> l.hub)
     |> Stdlib.Option.withDefault("")
 
-  let (name, contact, readOnly, detail) =
+  let lastContact = before |> Stdlib.Option.andThen(fun s -> s.lastContact)
+  let (name, contact, readOnly, detail, refusal) =
     match result with
-    | Ok(o) -> ("up", Some(now), o.readOnly, "")
-    | Error(Refused(Token)) ->
-      (
-        "refused",
-        before |> Stdlib.Option.andThen(fun s -> s.lastContact),
-        false,
-        problemText(Session.Problem.Refused(Session.Refusal.Token)))
-    | Error(Unreachable(m)) ->
-      ("offline", before |> Stdlib.Option.andThen(fun s -> s.lastContact), false, m)
-    | Error(p) -> ("offline", Some(now), false, problemText(p))
+    | Ok(o) -> ("up", Some(now), o.readOnly, "", None)
+    | Error(Refused(r)) when Session.lasting(r) ->
+      ("refused", lastContact, false, refusalText(r), Some(r))
+    | Error(Unreachable(m)) -> ("offline", lastContact, false, m, None)
+    | Error(p) -> ("offline", Some(now), false, problemText(p), None)
 
   let since =
     match before with
     | Some(s) when s.state == name -> s.since
     | _ -> now
+
+  let arrived =
+    match result with
+    | Ok(o) when Stdlib.Bool.not(shown) -> Stdlib.List.length(o.conflicts)
+    | _ -> 0
+
+  let _ = logChange(before, name, detail, hub, result)
 
   let s =
     State
@@ -224,10 +280,149 @@ let record(result: Result<Session.Outcome, Session.Problem>): State =
         since = since
         lastContact = contact
         readOnly = readOnly
-        detail = detail }
+        detail = detail
+        refusal = refusal
+        unseenConflicts =
+          (before |> Stdlib.Option.map(fun s -> s.unseenConflicts) |> Stdlib.Option.withDefault(0))
+          + arrived
+        noticed = before |> Stdlib.Option.map(fun s -> s.noticed) |> Stdlib.Option.withDefault("") }
 
   let _ = Hub.writePrivate(statePath(), Stdlib.Json.serialize<State>(s))
   s
+
+
+// What happened, for `dark sync log`
+
+let logPath(): String =
+  Hub.dir() + "/log"
+
+
+/// The names that moved, a few by name; or how many changes, when none carries a name.
+let namesText(m: Session.Moved): Option<String> =
+  let n = Stdlib.List.length(m.names)
+  match m.names with
+  | [] -> if m.ops == 0 then None else Some(count(m.ops, "change"))
+  | _ ->
+    let shown = Stdlib.String.join(Stdlib.List.take(m.names, 3), ", ")
+    if n > 3 then Some($"{shown} and {Stdlib.display(n - 3)} more") else Some(shown)
+
+
+let count(n: Int64, what: String): String =
+  if n == 1 then $"1 {what}" else $"{Stdlib.display(n)} {what}s"
+
+
+/// What went one way, after <param verb>; None when nothing did.
+let movedText(verb: String, m: Session.Moved): Option<String> =
+  let parts =
+    [ namesText(m)
+      (if m.dropped == 0 then None else Some(count(m.dropped, "removal")))
+      (if m.commits == 0 then None else Some(count(m.commits, "commit")))
+      (if m.settled == 0 then None else Some(count(m.settled, "resolution"))) ]
+    |> Stdlib.List.filterMap(fun p -> p)
+
+  match parts with
+  | [] -> None
+  | _ -> Some($"""{verb} {Stdlib.String.join(parts, ", ")}""")
+
+
+/// What one exchange did, or None when nothing went either way.
+let outcomeText(o: Session.Outcome): Option<String> =
+  match [ movedText("sent", o.sent), movedText("took", o.took) ]
+        |> Stdlib.List.filterMap(fun p -> p) with
+  | [] -> None
+  | parts -> Some(Stdlib.String.join(parts, "; "))
+
+
+/// The newest <param n> lines of the log, oldest first: when, then what.
+let logLines(n: Int64): List<(Int64 * String)> =
+  match Stdlib.Cli.File.readText(logPath()) with
+  | Error(_) -> []
+  | Ok(text) ->
+    let lines = Stdlib.String.split(text, "\n") |> Stdlib.List.filter(fun l -> l != "")
+    lines
+    |> Stdlib.List.drop(Stdlib.max(0, Stdlib.List.length(lines) - n))
+    |> Stdlib.List.filterMap(fun line ->
+      match Stdlib.String.splitFirst(line, "\t") with
+      | Some((at, what)) ->
+        Stdlib.Int64.parse(at) |> Stdlib.Result.toOption |> Stdlib.Option.map(fun t -> (t, what))
+      | None -> None)
+
+
+/// Add <param what> to the log, keeping the newest thousand lines.
+let log(what: String): Unit =
+  let kept =
+    logLines(999)
+    |> Stdlib.List.map(fun((at, w)) -> $"{Stdlib.display(at)}\t{w}\n")
+    |> Stdlib.String.join("")
+
+  let _ = Hub.writePrivate(logPath(), kept + $"{Stdlib.display(Session.now())}\t{what}\n")
+  ()
+
+
+/// Log what <param result> changed: what moved, conflicts, losing or regaining the hub.
+let logChange(
+  before: Option<State>,
+  name: String,
+  detail: String,
+  hub: String,
+  result: Result<Session.Outcome, Session.Problem>)
+  : Unit =
+  let was = before |> Stdlib.Option.map(fun s -> s.state) |> Stdlib.Option.withDefault("")
+  match result with
+  | Ok(o) ->
+    let _ = if was != "" && was != "up" then log($"back in touch with {hub}") else ()
+    let _ =
+      match outcomeText(o) with
+      | Some(t) -> log(t)
+      | None -> ()
+
+    match o.conflicts with
+    | [] -> ()
+    | cs ->
+      let names =
+        cs
+        |> Stdlib.List.map(fun c -> SCM.Conflicts.fqn(c.owner, c.modules, c.name))
+        |> Stdlib.String.join(", ")
+
+      log($"changed here and there, kept the newer: {names}")
+  | Error(_) ->
+    if was == name then ()
+    else if name == "refused" then log($"turned away by {hub}: {detail}")
+    else log($"can't reach {hub}: {detail}")
+
+
+/// Something sync did in the background that a person should hear once: conflicts it recorded,
+/// the hub turning this store away, or the hub out of reach for ten minutes. The text, and the
+/// state that remembers it was told; None when there is nothing new.
+let noticeFor(s: State, hub: String, now: Int64): Option<(State * String)> =
+  let refusedKey = $"refused {Stdlib.display(s.since)}"
+  let offlineKey = $"offline {Stdlib.display(s.since)}"
+  if s.unseenConflicts > 0 then
+    Some(
+      (
+        { s with unseenConflicts = 0 },
+        $"sync: {count(s.unseenConflicts, "name")} changed here and on another machine; `dark conflicts` shows both sides."))
+  else if s.state == "refused" && s.noticed != refusedKey then
+    Some(({ s with noticed = refusedKey }, $"sync: {hub} turned this store away: {s.detail}."))
+  else if s.state == "offline" && now - s.since >= 600 && s.noticed != offlineKey then
+    Some(
+      (
+        { s with noticed = offlineKey },
+        $"sync: {hub} has been out of reach for {span(now - s.since)}; what you change waits here."))
+  else
+    None
+
+
+/// The notice due now, if any, remembered as told.
+let notice(): Option<String> =
+  match link(), state() with
+  | Some(l), Some(s) ->
+    match noticeFor(s, l.hub, Session.now()) with
+    | Some((told, text)) ->
+      let _ = Hub.writePrivate(statePath(), Stdlib.Json.serialize<State>(told))
+      Some(text)
+    | None -> None
+  | _ -> None
 
 
 /// Changes made here the hub hasn't said it holds yet.
@@ -251,14 +446,18 @@ let watcherPid(): Option<Stdlib.Cli.Posix.Pid> =
 val pollMs = 1000
 
 
-/// Sync, then again every `pollMs`, for as long as sync is on. Recording each outcome.
+/// Sync, then again every `pollMs`, for as long as sync is on, recording each outcome. A hub that
+/// turns this store away for good stops it: asking again every second changes nothing.
 let watchLoop(): Unit =
   match link() with
   | None -> ()
   | Some(_) ->
-    let _ = record(syncOnce())
-    let _ = Stdlib.Cli.Posix.sleep(Stdlib.Int64.toFloat64(pollMs))
-    watchLoop()
+    let s = record(syncOnce(), false)
+    if s.state == "refused" then
+      ()
+    else
+      let _ = Stdlib.Cli.Posix.sleep(Stdlib.Int64.toFloat64(pollMs))
+      watchLoop()
 
 
 /// Run the watcher here, unless another already runs. One per store: the lock is held for as long
@@ -322,7 +521,6 @@ let line(): Option<String> =
   | Some(l) ->
     let now = Session.now()
     let n = behind()
-    let changes = if n == 1 then "1 change" else $"{Stdlib.display(n)} changes"
     let running = Stdlib.Option.isSome(watcherPid())
     match state() with
     | None -> Some($"sync: connecting to {l.hub}.")
@@ -337,30 +535,26 @@ let line(): Option<String> =
         | None -> "no contact yet"
 
       let stopped =
-        if running then
+        if running || s.state == "refused" then
           ""
         else
           " The background sync isn't running: `dark sync now` syncs once."
 
       let text =
-        match s.state with
-        | "refused" ->
+        match s.state, s.refusal with
+        | "refused", Some(Token) ->
           $"sync: {l.hub} refused this machine's token. `dark sync add {l.hub}` with a new one."
-        | "up" ->
+        | "refused", _ -> $"sync: {l.hub} turned this store away: {s.detail}."
+        | "up", _ ->
           if s.readOnly then
             $"sync: up to date with {l.hub}, read-only: what you change stays here ({contact})."
           else if n == 0 then
             $"sync: up to date with {l.hub} ({contact})."
           else
-            $"sync: {changes} on their way to {l.hub} ({contact})."
+            $"sync: changes on their way to {l.hub} ({contact})."
         | _ ->
-          let held =
-            if n == 0 then
-              $"nothing here that {l.hub} lacks"
-            else
-              $"{changes} not on {l.hub} yet"
-
+          let held = if n == 0 then "nothing here waits to go" else "changes here wait to go"
           let lasting = if now - s.since < 60 then "" else $" for {span(now - s.since)}"
-          $"sync: can't reach {l.hub}{lasting}: {s.detail}; {held} ({contact})."
+          $"sync: can't reach {l.hub}{lasting} ({s.detail}); {held} ({contact})."
 
       Some(text + stopped)

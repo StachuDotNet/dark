@@ -23,7 +23,7 @@ let printConflicts(conflicts: List<SCM.Conflicts.Conflict>): Unit =
       Stdlib.Cli.UI.Colors.warning(
         $"""{Text.plural(Stdlib.List.length(conflicts), "name")} changed here and there; kept the newer of each:"""))
 
-    conflicts |> Stdlib.List.iter(fun c -> Stdlib.printLine(SCM.Conflicts.summaryLine(c)))
+    conflicts |> Stdlib.List.iter(fun c -> Stderr.line(SCM.Conflicts.summaryLine(c)))
     printHint("  `dark conflicts` to see both sides and choose.")
 
 
@@ -202,14 +202,15 @@ let executeTokenRevoke(state: AppState, which: String): AppState =
 
 /// What one exchange did, as a person reads it.
 let printOutcome(o: Sync.Session.Outcome): Unit =
-  let parts =
-    [ (o.sent, "sent"), (o.took, "took") ]
-    |> Stdlib.List.filterMap(fun((n, what)) ->
-      if n == 0 then None else Some($"""{what} {Text.plural(n, "op")}"""))
+  let readOnly =
+    if o.readOnly && Sync.Client.behind() > 0 then
+      "; read-only: what you change stays here"
+    else
+      ""
 
-  match parts with
-  | [] -> Stderr.ok($"up to date with {o.link.hub}")
-  | _ -> printOk($"""{Stdlib.String.join(parts, ", ")}; up to date with {o.link.hub}""")
+  match Sync.Client.outcomeText(o) with
+  | None -> Stderr.ok($"up to date with {o.link.hub}{readOnly}")
+  | Some(t) -> printOk($"{t}; up to date with {o.link.hub}{readOnly}")
 
   printConflicts(o.conflicts)
 
@@ -217,7 +218,7 @@ let printOutcome(o: Sync.Session.Outcome): Unit =
 /// One exchange now, recorded for `dark status`. Ok when it went through.
 let syncNow(state: AppState): AppState =
   let result = Sync.Client.syncOnce()
-  let _ = Sync.Client.record(result)
+  let _ = Sync.Client.record(result, true)
   match result with
   | Ok(o) ->
     printOutcome(o)
@@ -239,19 +240,21 @@ let executeAdd(state: AppState, url: String): AppState =
       printErr("pipe the hub's token in: `dark sync token new <you>` on the hub prints one.")
       failed(state)
     | Some(secret) ->
-      let _ = Sync.Client.off()
-      match Sync.Hub.writePrivate(Sync.Client.tokenPath(), secret) with
-      | Error(e) ->
-        printErr($"couldn't keep the token: {e}")
+      match Sync.Client.join(hub, secret) with
+      | Error(p) ->
+        printErr($"couldn't sync with {hub}: {Sync.Client.problemText(p)}")
+        match Sync.Client.link() with
+        | Some(l) -> printHint($"  nothing changed: this store still syncs with {l.hub}.")
+        | None -> printHint("  nothing changed: sync is still off.")
+
         failed(state)
-      | Ok(_) ->
-        let _ = Sync.Client.saveLink(Sync.Session.newLink(hub))
-        let synced = syncNow(state)
+      | Ok(o) ->
+        printOutcome(o)
         match Sync.Client.startWatcher() with
         | Ok(_) -> printHint("  syncing in the background from now on; `dark sync off` stops.")
         | Error(e) -> printErr($"couldn't start syncing in the background: {e}")
 
-        synced
+        state
 
 
 /// `dark sync` and `dark sync status`
@@ -263,6 +266,43 @@ let executeStatus(state: AppState): AppState =
   | None ->
     Stdlib.printLine("sync is off.")
     printHint("  `dark sync add <url>` syncs with a hub; `dark help sync` says more.")
+    state
+
+
+/// `dark sync log`: what sync did lately, newest last.
+let executeLog(state: AppState): AppState =
+  match Sync.Client.logLines(30) with
+  | [] ->
+    Stderr.ok("nothing logged yet: sync logs what arrives, what goes, and losing the hub.")
+    state
+  | lines ->
+    lines
+    |> Stdlib.List.iter(fun((at, what)) ->
+      let stamp = Stdlib.DateTime.toStringISO8601BasicDateTime(Stdlib.DateTime.fromSeconds(at))
+      Stdlib.printLine($"{stamp}  {what}"))
+
+    state
+
+
+/// `dark sync stores`, on the hub: each store that syncs here, how far behind it is and when it
+/// was last heard from.
+let executeStores(state: AppState): AppState =
+  let here = (Sync.Store.cursor()).journal
+  let now = Sync.Session.now()
+  match Sync.Hub.peers() with
+  | [] ->
+    Stderr.ok("no store syncs here yet.")
+    state
+  | peers ->
+    Stderr.line(Stdlib.Cli.UI.Colors.hint($"journal at {Stdlib.display(here)}; trimmed to {Stdlib.display(Sync.Hub.trimmedTo())}"))
+    peers
+    |> Stdlib.List.sortBy(fun p -> 0 - p.seenAt)
+    |> Stdlib.List.iter(fun p ->
+      let behind = Stdlib.max(0, here - p.sent)
+      let lag = if behind == 0 then "up to date" else $"{Stdlib.display(behind)} behind"
+      let seen = if now - p.seenAt < 60 then "just now" else $"{Sync.Client.span(now - p.seenAt)} ago"
+      Stdlib.printLine($"{p.name}\t{p.person}\t{Stdlib.String.first(p.id, 8)}\t{lag}\t{seen}"))
+
     state
 
 
@@ -303,6 +343,8 @@ let execute(state: AppState, args: List<String>): AppState =
       failed(state)
   | ["off"] -> executeOff(state)
   | ["watch"] -> executeWatch(state)
+  | ["log"] -> executeLog(state)
+  | ["stores"] -> executeStores(state)
   | ["have", path] -> executeHave(state, path)
   | ["export", have, path] -> executeExport(state, have, path)
   | ["import", path] -> executeImport(state, path)
@@ -325,6 +367,7 @@ let help(_state: AppState): String =
     "  dark sync now                sync once, now"
     "  dark sync off                stop; what was synced stays"
     "  dark sync watch              what `add` starts in the background"
+    "  dark sync log                what sync did lately"
     ""
     "  Every machine syncs through one hub, never with each other. Your drafts go"
     "  only to your own machines; what you commit goes to everyone. A name changed"
@@ -340,6 +383,7 @@ let help(_state: AppState): String =
     "  dark sync serve [--bind <a>] [--port <n>]   be the hub (port 7750 unless told)"
     "  dark sync token new <person> [--read-only]  a token for the hub, printed once"
     "  dark sync token list | revoke <id or person>"
+    "  dark sync stores                            on the hub: each store, how far behind"
     ""
     "  Carrying changes on a file: `have` on the store that is behind, `export`"
     "  against that file on the store that is ahead, `import` on the first again."
@@ -352,7 +396,7 @@ let help(_state: AppState): String =
 let complete(_state: AppState, args: List<String>): List<Completion.CompletionItem> =
   match args with
   | [] ->
-    [ "status", "add", "now", "off", "watch", "have", "export", "import", "serve", "token" ]
+    [ "status", "add", "now", "off", "watch", "log", "have", "export", "import", "serve", "stores", "token" ]
     |> Stdlib.List.map(Completion.simple)
   | ["token"] -> [ "new", "list", "revoke" ] |> Stdlib.List.map(Completion.simple)
   | _ -> []

@@ -250,6 +250,8 @@ module Registry =
         ("now", Accepts.nothing())
         ("off", Accepts.nothing())
         ("watch", Accepts.nothing())
+        ("log", Accepts.nothing())
+        ("stores", Accepts.nothing())
         ("have", Accepts.between(1, 1, []))
         ("export", Accepts.between(2, 2, []))
         ("import", Accepts.between(1, 1, []))

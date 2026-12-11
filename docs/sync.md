@@ -10,8 +10,9 @@ commits go to everyone.
 On the machine that is the hub:
 
 ```bash
-dark sync serve --bind 0.0.0.0          # port 7750; one JSON line per request on stdout
+dark sync serve --bind 100.101.102.103  # its tailnet address; port 7750
 dark sync token new me                  # prints a token, once
+dark sync stores                        # each store that syncs here, how far behind, when last seen
 ```
 
 On each other machine:
@@ -22,9 +23,12 @@ echo "$TOKEN" | dark sync add http://hub.tailnet-name.ts.net:7750
 dark sync                               # how it stands; `dark status` says it in one line
 ```
 
-`add` syncs once, then leaves a background `dark sync watch` that syncs about once a second.
-`dark sync now` syncs once in the foreground, and `dark sync off` stops. Plain `http://` is taken
-only for a tailnet (`*.ts.net`, 100.64.0.0/10) or this machine; anything else needs `https://`.
+`add` syncs once and keeps the token and link only if the hub took them, then leaves a background
+`dark sync watch` that syncs about once a second. A hub that turns the store away (a revoked
+token, another build) stops the watcher. `dark sync now` syncs once in the foreground, `dark sync
+log` says what arrived, what went and when the hub was out of reach, and `dark sync off` stops.
+Plain `http://` is taken only for a tailnet (`*.ts.net`, 100.64.0.0/10) or this machine; anything
+else needs `https://`.
 
 ## What travels
 
@@ -38,6 +42,13 @@ A name both stores changed while apart is a conflict. Each store finds it when t
 arrives (`Darklang.Sync.Conflicts`), records it under the same id with the same winner (the later
 stamp), and keeps both versions. `dark conflicts` shows both; settling one (override, ack) settles
 the same record on every store.
+
+## Versions
+
+`hello` carries what each side speaks: the sync wire, the format ops are written in, a fingerprint
+of how content hashes, and the build. Two stores that differ in any of the first three would
+misread each other's ops, so the hub refuses and the store refuses the hub, and the message names
+the side to update. Builds that differ only in their commit sync.
 
 ## Backups
 
@@ -58,5 +69,5 @@ from after the copy was taken.
 | `packages/darklang/cli/sync.dark` | `dark sync` |
 
 Beside the store, in `~/.darklang/sync/`: `link.json` and `token` on a store that syncs,
-`tokens.json` and `peers/` on a hub, `state.json` and `watch.log` from the watcher. Only a token's
-SHA-256 is kept on the hub.
+`tokens.json` and `peers/` on a hub, `state.json`, `log` and `watch.log` from the watcher. Only a
+token's SHA-256 is kept on the hub.

@@ -200,6 +200,18 @@ type ApplyError =
 
 
 /// Where this store stands now.
+/// What a build writes ops in (`ops`, reading back to `oldestOps`), and a fingerprint of how it
+/// hashes content. Two stores exchange ops only when both agree.
+type Formats =
+  { ops: Int64
+    oldestOps: Int64
+    hashes: String }
+
+
+let formats(): Formats =
+  Builtin.syncFormats()
+
+
 let cursor(): Cursor =
   Builtin.syncCursor()
 
