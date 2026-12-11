@@ -253,7 +253,8 @@ let fromList(lst: List<Char>): String =
 
 /// Converts a <type Char> to a <type String>
 let fromChar(c: Char): String =
-  display(c)
+  // interpolation turns a Char into text directly; `display` dispatches through the trait
+  $"{c}"
 
 
 /// Generate a random alphanumeric <type String> of length <param length>.
