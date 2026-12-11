@@ -35,6 +35,7 @@ textarea.dirty{background:#22202a}
 .out.err{color:#f88}
 .trace{font:11px ui-monospace,monospace;padding:4px 8px;background:#202027;border-top:1px solid #3a3a44;white-space:pre-wrap}
 .live{color:#9fd;white-space:pre;overflow:auto;max-height:300px}
+.live .unrun{opacity:.35}
 button{background:#3d3c47;color:#ddd;border:1px solid #555;border-radius:3px;cursor:pointer}
 button:hover{background:#4a4955}
 input,select{background:#1c1b22;color:#ddd;border:1px solid #555;border-radius:3px;padding:2px 4px}
@@ -136,7 +137,7 @@ function renderDots(){
 function traceHtml(t, r){
   return '<div class="trace"><span class="muted">'+esc(new Date(r.at).toLocaleTimeString())+' · '+r.ms+' ms · trace '+r.traceId.slice(0,8)+'</span>\n'+
     '<b>input</b> '+esc(r.input)+'\n<b>'+(r.ok?'result':'error')+'</b> '+esc(r.result)+
-    (live[r.traceId]?'\n<div class="live">'+esc(live[r.traceId])+'</div>':'\n<span class="muted">live values…</span>')+'</div>';
+    (live[r.traceId]?'\n<div class="live">'+liveHtml(live[r.traceId])+'</div>':'\n<span class="muted">live values…</span>')+'</div>';
 }
 function headerHtml(t){
   let spec = "";
@@ -209,6 +210,18 @@ function focusTl(id){
   document.querySelectorAll(".tl").forEach(e=>e.classList.remove("sel")); document.getElementById("tl-"+id).classList.add("sel");
 }
 function pickTrace(id, tr){ selTrace[id] = tr; renderDots() }
+// Classic faded code a trace did not run: an `if`/`match` arm with no value in it did not run
+function liveHtml(text){
+  const lines = text.split("\n"), ind = l => l.length - l.trimStart().length, dim = new Array(lines.length).fill(false);
+  for(let i=0;i<lines.length;i++){
+    const t = lines[i].trim();
+    if(!(t.startsWith("| ") || t==="else" || t.startsWith("else ") || t==="then")) continue;
+    let j=i+1; while(j<lines.length && (lines[j].trim()==="" || ind(lines[j])>ind(lines[i]))) j++;
+    const arm = lines.slice(i, j);
+    if(!arm.some(l => l.includes("// = ")) && arm.length>0){ for(let k=i;k<j;k++) dim[k]=true }
+  }
+  return lines.map((l,i)=> dim[i] ? '<span class="unrun">'+esc(l)+'</span>' : esc(l)).join("\n")
+}
 async function showLive(id, tr){
   const r = await api("live",{id, traceId:tr});
   live[tr] = r.output.trim() || "(no live values: is trace recording on? dark traces record on)"; renderDots();
