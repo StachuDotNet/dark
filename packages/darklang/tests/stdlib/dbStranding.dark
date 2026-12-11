@@ -1,0 +1,26 @@
+module Tests.DbStranding
+
+// The rows a datastore holds stay guarded after the save that retagged them is undone.
+
+type Row = { name: String }
+
+[<DB>]
+type Rows = Row
+
+
+let plant(): Unit =
+  let _ = Darklang.Stdlib.DB.set(Rows, "a", Row { name = "Ada" })
+  Darklang.Stdlib.DB.set(Rows, "b", Row { name = "Bob" })
+
+let change(source: String): Darklang.Stdlib.Result.Result<Unit, String> =
+  Darklang.SCM.Tests.Authoring.author("DbStranding", source)
+
+
+test aDiscardedChangeStillGuardsTheRows =
+  let _ = plant()
+  let _ = change("type Row = { name: String, age: Darklang.Stdlib.Option.Option<Int64> }")
+  let _ = Darklang.SCM.PackageOps.discardDraftName("Tests", [ "DbStranding" ], "Row")
+
+  change("type Row = { name: String, team: String }")
+  |> Darklang.Stdlib.Result.isError
+  |> Darklang.Stdlib.Test.equal(true)
