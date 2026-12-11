@@ -315,7 +315,7 @@ let key(state: AppState, id: String, k: Key): Result<View, String> =
           let result = Darklang.Cli.Classic.Model.saveCode(state, s.canvas, source)
           let s2 = { fromState(s, st2) with saved = root }
           store(id, s2)
-          Ok(view(id, s2, st2, result.ok, result.output))
+          Ok(view(id, s2, st2, result.ok, Darklang.Cli.Classic.Server.stripAnsi(result.output)))
         | Error(e) ->
           let s2 = fromState(s, st2)
           store(id, s2)
