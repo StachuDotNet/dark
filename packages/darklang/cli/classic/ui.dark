@@ -17,7 +17,7 @@ body{margin:0;font:13px/1.4 -apple-system,system-ui,sans-serif;background:#1c1b2
 .sec h4 button{font-size:11px;padding:0 6px}
 .item{padding:2px 4px;border-radius:3px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .item:hover{background:#34333d}
-.tl{position:absolute;min-width:380px;background:#2b2a33;border:1px solid #555;border-radius:6px;box-shadow:0 2px 8px #0008}
+.tl{position:absolute;width:470px;background:#2b2a33;border:1px solid #555;border-radius:6px;box-shadow:0 2px 8px #0008}
 .tl.sel{border-color:#c9a0ff}
 .hd{padding:5px 8px;background:#34333d;border-radius:6px 6px 0 0;cursor:move;display:flex;gap:6px;align-items:center}
 .kind{font-size:10px;font-weight:bold;padding:1px 5px;border-radius:3px;background:#555;color:#fff}
@@ -28,7 +28,7 @@ body{margin:0;font:13px/1.4 -apple-system,system-ui,sans-serif;background:#1c1b2
 .dots{width:14px;padding:6px 2px;display:flex;flex-direction:column;gap:3px}
 .dot{width:9px;height:9px;border-radius:50%;background:#666;cursor:pointer}
 .dot.ok{background:#4b8}.dot.err{background:#d54}.dot.on{outline:2px solid #fff}
-textarea{width:100%;min-height:60px;background:#1c1b22;color:#e8e8e8;border:0;border-top:1px solid #444;font:12px/1.45 ui-monospace,Menlo,monospace;padding:6px;resize:vertical;outline:none;white-space:pre;tab-size:2}
+textarea{width:100%;overflow:auto;min-height:60px;background:#1c1b22;color:#e8e8e8;border:0;border-top:1px solid #444;font:12px/1.45 ui-monospace,Menlo,monospace;padding:6px;resize:vertical;outline:none;white-space:pre;tab-size:2}
 textarea.dirty{background:#22202a}
 .main{flex:1;min-width:0}
 .out{font:11px/1.4 ui-monospace,monospace;white-space:pre-wrap;padding:4px 8px;color:#aaa;max-height:260px;overflow:auto;border-top:1px solid #3a3a44}

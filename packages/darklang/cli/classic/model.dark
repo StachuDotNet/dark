@@ -197,6 +197,10 @@ let add(state: AppState, canvas: String, spec: Spec, x: Int64, y: Int64, code: O
   | None -> Error($"No canvas {canvas}")
   | Some(c) ->
     let name = uniqueName(c, baseName(spec))
+    // a negative position places it on the next free spot of a grid, as for toplevels added from the CLI
+    let n = Stdlib.List.length(c.toplevels)
+    let x = if x < 0 then 40 + (n % 3) * 500 else x
+    let y = if y < 0 then 40 + (n / 3) * 420 else y
     let t =
       Darklang.Classic.Toplevel
         { id = newId()

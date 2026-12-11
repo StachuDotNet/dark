@@ -253,7 +253,16 @@ let message(ok: Bool, output: String): Stdlib.Http.Response =
 
 
 let stripAnsi(s: String): String =
-  Stdlib.Regex.replace(s, "\e\\[[0-9;]*[A-Za-z]", "") |> Stdlib.Result.withDefault(s)
+  // each escape is ESC [ digits/; then one letter
+  match Stdlib.String.split(s, "\e[") with
+  | [] -> s
+  | [first, ...rest] ->
+    let dropCode = fun part ->
+      let chars = Stdlib.String.toList(part)
+      let code = Stdlib.List.takeWhile(chars, fun c -> Stdlib.Char.isDigit(c) || c == ';')
+      Stdlib.String.dropFirst(part, Stdlib.List.length(code) + 1)
+
+    first + Stdlib.String.join(Stdlib.List.map(rest, dropCode), "")
 
 
 /// what a toplevel's run looked like: `traces show` of its fn at that trace, values beside the code

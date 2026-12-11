@@ -181,7 +181,7 @@ let execute(state: AppState, args: List<String>): AppState =
       printErr(e)
       failed(state)
     | Ok(spec) ->
-      match Darklang.Cli.Classic.Model.add(state, canvas, spec, 40, 40, None) with
+      match Darklang.Cli.Classic.Model.add(state, canvas, spec, -1, -1, None) with
       | Ok(added) ->
         let full = Darklang.Cli.Classic.Model.fullName(canvas, added.toplevel.fnName)
         say([ $"added {describe(added.toplevel)}", $"  code: dark view {full} --raw; dark edit {full}" ])
