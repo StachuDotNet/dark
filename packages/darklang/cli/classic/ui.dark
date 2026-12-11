@@ -445,7 +445,10 @@ function paint(id, v){
         const ks = shown==r.text ? k : (k>0 ? shown.length : 0);
         // Classic's ▶ on a call: run it with the picked trace's values (the `v` key does the same)
         const exec = focused && cls.includes("fluid-fn-name") ? '<div class="execution-button execution-button-needed" title="Execute this call" onmousedown="event.stopPropagation();event.preventDefault();send(\''+id+'\',\'key\',{key:\'\',char:\'eval\',ctrl:true,alt:false,shift:false})"><i class="fa fa-play "></i></div>' : "";
-        line += '<span class="'+cls+' cursor-on" data-r="'+i+'" data-c="'+col+'" data-t="'+esc(r.text)+'">'+esc(shown.slice(0,ks))+'<span class="fl-caret"></span>'+esc(shown.slice(ks))+exec+(focused?menuHtml:"")+'</span>';
+        const top = v.menu[v.menuIndex >= 0 ? v.menuIndex : 0];
+        const ghost = focused && cls.includes("fluid-partial") && ks==shown.length && top && top.label.toLowerCase().startsWith(r.text.toLowerCase()) ? top.label.slice(r.text.length) : "";
+        line += '<span class="'+cls+' cursor-on" data-r="'+i+'" data-c="'+col+'" data-t="'+esc(r.text)+'">'+esc(shown.slice(0,ks))+'<span class="fl-caret"></span>'+esc(shown.slice(ks))+exec+(focused?menuHtml:"")+'</span>'
+          + (ghost ? '<span class="fluid-entry fluid-partial-ghost">'+esc(ghost)+'</span>' : "");
       } else line += '<span class="'+cls+'" data-r="'+i+'" data-c="'+col+'" data-t="'+esc(r.text)+'">'+esc(shown)+'</span>';
       col += r.text.length;
     });
@@ -453,6 +456,12 @@ function paint(id, v){
     html += line + (i<rows.length-1 ? '<span class="fluid-entry fluid-newline" data-r="'+i+'" data-c="'+col+'" data-t="">\n</span>' : '');
   }
   el.querySelector(".fluid-tokens").innerHTML = html;
+  // Classic's error rail: a mark beside each line with a call that goes on the rail (`?`)
+  let rail = el.querySelector(".fluid-error-rail");
+  if(!rail){ rail = document.createElement("div"); rail.className = "fluid-error-rail"; el.appendChild(rail) }
+  const marks = [...el.querySelectorAll(".fluid-unwrap")];
+  rail.classList.toggle("show", marks.length > 0);
+  rail.innerHTML = marks.map(m => '<div class="error-indicator" style="top:'+m.offsetTop+'px" title="on the error rail: an Error or None here returns from the handler"><i class="di di-result-ok"></i></div>').join("");
   el.classList.toggle("fl-nav", v.mode=="NAV");
   el.title = v.mode=="NAV" ? "NAV: arrows pick a node, Enter or a letter edits, : for actions" : "";
   // Classic's live value: a box to the left of the code, level with the caret

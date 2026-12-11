@@ -443,6 +443,7 @@ let tokenClass(case: String, part: String, parent: String, before: String, inArm
     | "->" when inArm -> tok("match-branch-arrow", "match")
     | "->" -> tok("lambda-arrow", "lambda")
     | "|>" -> tok("pipe-symbol", "pipe")
+    | "?" when case == "EUnwrap" -> tok("unwrap", "rail")
     | "(" -> tok("paren-open", "paren")
     | ")" -> tok("paren-close", "paren")
     | "[" -> tok("list-open", "list")

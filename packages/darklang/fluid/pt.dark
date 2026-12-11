@@ -2074,38 +2074,94 @@ let searchRoots(modules: List<String>): List<List<String>> =
     [ [], [ "Darklang" ], [ "Darklang", "Stdlib" ] ]
 
 
-let searchFor(typed: String): LanguageTools.ProgramTypes.Search.SearchResults =
+/// Matching fns and values, names and hashes only: (fns, values). A short prefix like `Std`
+/// matches thousands of names, and converting each one's whole definition took seconds a key.
+let searchNamesFor(typed: String): (List<(String * LanguageTools.ProgramTypes.Hash)> * List<(String * LanguageTools.ProgramTypes.Hash)>) =
   let segments = Stdlib.String.split(typed, ".")
   let lastSegment = Stdlib.List.last(segments) |> Stdlib.Option.withDefault(typed)
   let modules = Stdlib.List.dropLast(segments)
-  let one(root: List<String>): LanguageTools.ProgramTypes.Search.SearchResults =
-    let query =
-      LanguageTools.ProgramTypes.Search.SearchQuery
-        { currentModule = Stdlib.List.concat(root, modules)
-          text = lastSegment
-          searchDepth = LanguageTools.ProgramTypes.Search.SearchDepth.AllDescendants
-          entityTypes =
-            [ LanguageTools.ProgramTypes.Search.EntityType.Fn
-              LanguageTools.ProgramTypes.Search.EntityType.Value ]
-          exactMatch = false }
+  let all =
+    searchRoots(modules)
+    |> Stdlib.List.map(fun root ->
+      let query =
+        LanguageTools.ProgramTypes.Search.SearchQuery
+          { currentModule = Stdlib.List.concat(root, modules)
+            text = lastSegment
+            searchDepth = LanguageTools.ProgramTypes.Search.SearchDepth.AllDescendants
+            entityTypes =
+              [ LanguageTools.ProgramTypes.Search.EntityType.Fn
+                LanguageTools.ProgramTypes.Search.EntityType.Value ]
+            exactMatch = false }
 
-    LanguageTools.PackageManager.Search.search(SCM.Branch.mainBranchId, query)
+      let (_, _, values, fns, _, _, _) =
+        LanguageTools.PackageManager.Search.searchNamesAndHashes(SCM.Branch.mainBranchId, query)
 
-  let all = searchRoots(modules) |> Stdlib.List.map(fun root -> one(root))
-  LanguageTools.ProgramTypes.Search.SearchResults
-    { submodules = []
-      types = []
-      values =
-        all
-        |> Stdlib.List.map(fun r -> r.values)
-        |> Stdlib.List.flatten
-      fns =
-        all
-        |> Stdlib.List.map(fun r -> r.fns)
-        |> Stdlib.List.flatten
-      traits = []
-      impls = []
-      tests = [] }
+      (fns, values))
+
+  (all |> Stdlib.List.map(fun r -> Stdlib.Tuple2.first(r)) |> Stdlib.List.flatten,
+   all |> Stdlib.List.map(fun r -> Stdlib.Tuple2.second(r)) |> Stdlib.List.flatten)
+
+
+/// `ranked` over the (bare name, hash) pairs a names search gives: a pool of the best by bare name, each
+/// hash once (the roots overlap), then their full names from `locate`, ranked again as `ranked` does, so
+/// `Option` still offers `Stdlib.Option.Option` before `LanguageTools.RuntimeTypes.Option`. The best `n`.
+let rankedNames(
+  typed: String,
+  n: Int64,
+  items: List<(String * LanguageTools.ProgramTypes.Hash)>,
+  locate: LanguageTools.ProgramTypes.Hash -> List<LanguageTools.ProgramTypes.PackageLocation>)
+  : List<(String * LanguageTools.ProgramTypes.Hash)> =
+  let best(xs: List<('k * 'x)>): List<'x> =
+    xs
+    |> Stdlib.List.sortBy(fun pair -> Stdlib.Tuple2.first(pair))
+    |> Stdlib.List.map(fun pair -> Stdlib.Tuple2.second(pair))
+
+  let sorted =
+    items
+    |> Stdlib.List.filterMap(fun item ->
+      let (name, _) = item
+      rankFor(typed, name) |> Stdlib.Option.map(fun r -> ((r, Stdlib.String.length(name)), item)))
+    |> best
+
+  let pool = if n * 4 > 20 then n * 4 else 20
+  let (_, kept) = Stdlib.List.fold(sorted, (Stdlib.Dict.empty, []), fun(acc, item) ->
+    let (seen, out) = acc
+    let key = LanguageTools.ProgramTypes.hashToString(Stdlib.Tuple2.second(item))
+    if Stdlib.Dict.containsKey(seen, key) || Stdlib.List.length(out) >= pool then
+      (seen, out)
+    else
+      (Stdlib.Dict.set(seen, key, ()), Stdlib.List.prepend(out, item)))
+
+  Stdlib.List.reverse(kept)
+  |> Stdlib.List.filterMap(fun item ->
+    let (bare, hash) = item
+    match locate(hash) with
+    | [ loc, ..._ ] ->
+      let full = locationName(loc)
+      let shown = displayName(full)
+      let r = rankFor(typed, shown) |> Stdlib.Option.withDefault(Stdlib.Option.withDefault(rankFor(typed, bare), 9))
+      Some(((r, Stdlib.String.length(shown)), (full, hash)))
+    | [] -> None)
+  |> best
+  |> Stdlib.List.take(n)
+
+
+/// The best few functions for what was typed: full name and signature.
+let fnHits(typed: String, fns: List<(String * LanguageTools.ProgramTypes.Hash)>): List<(String * LanguageTools.ProgramTypes.PackageFn.PackageFn)> =
+  rankedNames(typed, maxSearchCandidates, fns, fun h -> LanguageTools.PackageManager.Function.locations(SCM.Branch.mainBranchId, h))
+  |> Stdlib.List.filterMap(fun item ->
+    let (name, hash) = item
+    LanguageTools.PackageManager.Function.getSignature(hash) |> Stdlib.Option.map(fun fn -> (name, fn)))
+
+
+/// The best few values for what was typed: full name and hash.
+let valueHits(typed: String, values: List<(String * LanguageTools.ProgramTypes.Hash)>): List<(String * LanguageTools.ProgramTypes.Hash)> =
+  rankedNames(typed, 3, values, fun h -> LanguageTools.PackageManager.Value.locations(SCM.Branch.mainBranchId, h))
+
+
+/// The best few types for what was typed: full name and hash.
+let typeHits(typed: String, n: Int64, types: List<(String * LanguageTools.ProgramTypes.Hash)>): List<(String * LanguageTools.ProgramTypes.Hash)> =
+  rankedNames(typed, n, types, fun h -> LanguageTools.PackageManager.Type.locations(SCM.Branch.mainBranchId, h))
 
 
 /// Drop duplicates (the same hash under two roots), keeping the first.
@@ -2174,14 +2230,19 @@ let recordCandidates(typed: String): List<Candidate> =
           exactMatch = false }
 
     // Ranked the same way function candidates are, so `Size` offers Size before it offers Stamp.
-    ranked(
-      typed,
-      (LanguageTools.PackageManager.Search.search(SCM.Branch.mainBranchId, query)).types)
-    |> Stdlib.List.filterMap(fun item ->
-      match item.entity.declaration.definition with
+    // Names first; only the best few are read whole.
+    let (_, types, _, _, _, _, _) =
+      LanguageTools.PackageManager.Search.searchNamesAndHashes(SCM.Branch.mainBranchId, query)
+
+    typeHits(typed, 10, types)
+    |> Stdlib.List.filterMap(fun pair ->
+      let (name, h) = pair
+      LanguageTools.PackageManager.Type.get(h) |> Stdlib.Option.map(fun pt -> (name, pt)))
+    |> Stdlib.List.filterMap(fun found ->
+      let (name, pt) = found
+      match pt.declaration.definition with
       | Record(fields) ->
-        let name = locationName(item.location)
-        let hash = LanguageTools.ProgramTypes.hashToString(item.entity.hash)
+        let hash = LanguageTools.ProgramTypes.hashToString(pt.hash)
         let fieldSlots =
           fields
           |> Stdlib.List.map(fun f ->
@@ -2510,20 +2571,18 @@ let completeExpr(e: Expect, typed: String): List<Candidate> =
   if Stdlib.Bool.not(shouldSearch(typed)) || (typeish && namesAModule(typed)) then
     typeCandidates
   else
-    let results = searchFor(typed)
+    let (fnNames, valueNames) = searchNamesFor(typed)
     let fns =
-      ranked(typed, results.fns)
-      |> Stdlib.List.take(maxSearchCandidates)
-      |> Stdlib.List.map(fun item ->
-        let name = locationName(item.location)
-        Spec.candidate(displayName(name), paramSummary(item.entity), applyNode(item.entity, name)))
+      fnHits(typed, fnNames)
+      |> Stdlib.List.map(fun hit ->
+        let (name, fn) = hit
+        Spec.candidate(displayName(name), paramSummary(fn), applyNode(fn, name)))
 
     let values =
-      ranked(typed, results.values)
-      |> Stdlib.List.take(3)
+      valueHits(typed, valueNames)
       |> Stdlib.List.map(fun item ->
-        let name = locationName(item.location)
-        let hash = LanguageTools.ProgramTypes.hashToString(item.entity.hash)
+        let (name, h) = item
+        let hash = LanguageTools.ProgramTypes.hashToString(h)
         Spec.candidate(
           displayName(name),
           "value",
@@ -2560,11 +2619,10 @@ let completePipeStep(e: Expect, typed: String): List<Candidate> =
   if Stdlib.Bool.not(shouldSearch(typed)) || (looksLikeATypeName(typed) && namesAModule(typed)) then
     []
   else
-    ranked(typed, (searchFor(typed)).fns)
-    |> Stdlib.List.take(maxSearchCandidates)
-    |> Stdlib.List.map(fun item ->
-      let name = locationName(item.location)
-      Spec.candidate(displayName(name), paramSummary(item.entity), pipeCallNode(item.entity, name)))
+    fnHits(typed, Stdlib.Tuple2.first(searchNamesFor(typed)))
+    |> Stdlib.List.map(fun hit ->
+      let (name, fn) = hit
+      Spec.candidate(displayName(name), paramSummary(fn), pipeCallNode(fn, name)))
 
 
 /// An identifier typed into an expression hole is a variable once the user types past it.
@@ -4795,13 +4853,13 @@ module Types =
       // RANKED, like function and record candidates already are. The store's order is the store's, so
       // typing `Colour` offered `Darklang.Fluid.Layout.Style` above `Stachu.Scratch.Colour` -- the exact
       // name, second. Same shape as the fix that stopped `Size` offering `Stdlib.Dict.size` first.
-      ranked(
-        typed,
-        (LanguageTools.PackageManager.Search.search(SCM.Branch.mainBranchId, query)).types)
-      |> Stdlib.List.take(5)
-      |> Stdlib.List.map(fun item ->
-        let name = locationName(item.location)
-        let hash = LanguageTools.ProgramTypes.hashToString(item.entity.hash)
+      let (_, types, _, _, _, _, _) =
+        LanguageTools.PackageManager.Search.searchNamesAndHashes(SCM.Branch.mainBranchId, query)
+
+      typeHits(typed, 5, types)
+      |> Stdlib.List.map(fun found ->
+        let (name, h) = found
+        let hash = LanguageTools.ProgramTypes.hashToString(h)
         Spec.candidate(
           displayName(name),
           "type",
