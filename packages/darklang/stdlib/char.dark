@@ -125,7 +125,8 @@ let fromCodepoint(codepoint: UInt32): Option<Char> =
     None
 
 
-/// Return the codepoint when <param c> contains exactly one Unicode scalar.
+/// Return the codepoint when <param c> contains exactly one Unicode scalar, and {{None}} for a
+/// Char of several, such as {{'\r\n'}}, which is one Char, or an emoji with a skin tone.
 /// This undoes <fn Char.fromCodepoint>, except for the few codepoints NFC replaces.
 let toCodepoint(c: Char): Option<UInt32> =
   match String.toCodepoints(display(c)) with

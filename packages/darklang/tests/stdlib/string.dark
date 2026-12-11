@@ -131,6 +131,20 @@ test toList =
       |> Stdlib.Test.equal("👩‍👩‍👧‍👦🏳️‍⚧️‍️👱🏾Z̤͔ͧ̑̓") ])
 
 
+test all =
+  Stdlib.Test.all(
+    [ Stdlib.String.all("aaa", fun c -> c == 'a') |> Stdlib.Test.equal(true)
+      Stdlib.String.all("aba", fun c -> c == 'a') |> Stdlib.Test.equal(false)
+      Stdlib.String.all("", fun c -> c == 'a') |> Stdlib.Test.equal(true) ])
+
+
+test any =
+  Stdlib.Test.all(
+    [ Stdlib.String.any("xyz", fun c -> c == 'z') |> Stdlib.Test.equal(true)
+      Stdlib.String.any("xyz", fun c -> c == 'a') |> Stdlib.Test.equal(false)
+      Stdlib.String.any("", fun c -> c == 'a') |> Stdlib.Test.equal(false) ])
+
+
 test mapPreservesCharacters =
   Stdlib.Test.all(
     [ Stdlib.String.map("a string", fun x -> x) |> Stdlib.Test.equal("a string")

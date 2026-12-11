@@ -61,6 +61,16 @@ let toList(s: String): List<Char> =
   Builtin.stringToList(s)
 
 
+/// Returns {{true}} if <param fn> returns {{true}} for every Char in <param s>, and for the empty string.
+let all(s: String, fn: Char -> Bool): Bool =
+  List.all(toList(s), fn)
+
+
+/// Returns {{true}} if <param fn> returns {{true}} for any Char in <param s>.
+let any(s: String, fn: Char -> Bool): Bool =
+  List.any(toList(s), fn)
+
+
 /// Replace every <param searchFor> in <param s> with <param replaceWith>. Matches
 /// whole Chars (EGC, not byte) only: replacing {{"👍"}} leaves {{"👍🏽"}} alone.
 let replaceAll(s: String, searchFor: String, replaceWith: String): String =
@@ -490,7 +500,8 @@ let charAt(str: String, index: Int64): Option<Char> =
 /// Orders two strings by code point: negative when <param a> sorts first, 0 when they
 /// are equal, positive when <param b> does. Only the sign is meaningful. Code point
 /// order is also UTF-8 byte order. It is not language-aware, so two machines order the
-/// same pair the same way.
+/// same pair the same way. <fn Stdlib.compare> gives the same order as an {{Ordering}}, the
+/// comparer <fn List.sortWith> takes.
 let compare(a: String, b: String): Int64 =
   Builtin.stringCompare(a, b)
 
