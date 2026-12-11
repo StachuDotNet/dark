@@ -49,6 +49,8 @@ type Run =
     style: String
     /// Classic's token classes for this run (client/src/fluid/FluidToken.res), for its stylesheet
     cls: String
+    /// part of the node(s) NAV has selected
+    sel: Bool
     hole: Bool }
 
 
@@ -72,6 +74,8 @@ type View =
     /// where a function's body starts, so the page can draw a handler's body alone, as Classic did
     bodyRow: Int64
     bodyCol: Int64
+    /// the source text of what Ctrl-C or Ctrl-X just took, for the system clipboard
+    copied: String
     live: String
     liveFrom: String
     message: String
@@ -525,6 +529,11 @@ let view(id: String, s: Session, st: Darklang.Fluid.Editor.State, saved: Bool, o
       k)
 
   let faded = if ran == [] then [] else notRun([], st.root, ran)
+  let selected =
+    match st.mode with
+    | Nav -> Darklang.Fluid.Editor.selectedPaths(st)
+    | Insert -> []
+
   let rows = Darklang.Fluid.Editor.layout(st)
   let runs =
     rows
@@ -558,7 +567,11 @@ let view(id: String, s: Session, st: Darklang.Fluid.Editor.State, saved: Bool, o
                   | Hole -> true
                   | _ -> false
                 cls = tokenClass(case, part, parent, before, inArm, c) + (if isFaded then " fluid-not-executed" else "")
-                faded = isFaded }
+                faded = isFaded
+                sel =
+                  match c.tag with
+                  | Some(t) -> Stdlib.List.any(selected, fun p -> Darklang.Fluid.Path.isPrefixOf(p, t.node))
+                  | None -> false }
 
           (col + c.width, before, Stdlib.List.prepend(out, run)))
 
@@ -591,6 +604,7 @@ let view(id: String, s: Session, st: Darklang.Fluid.Editor.State, saved: Bool, o
       paletteFilter = st.paletteFilter
       bodyRow = bodyRow
       bodyCol = bodyCol
+      copied = ""
       live = liveAt(s, st)
       liveFrom = Stdlib.String.first(s.valuesFrom, 8)
       message = st.message
@@ -901,7 +915,34 @@ let keyPress(state: AppState, id: String, k: Stdlib.Cli.UI.Widget.KeyPress): Res
       let s2 = fromState(s, st2)
       store(id, s2)
       Ok(view(id, s2, st2, false, ""))
-    else if k.char == Some("v") && nav then
+    else if k.modifiers.ctrl && (k.char == Some("copy") || k.char == Some("cut")) then
+      // the browser's Ctrl-C and Ctrl-X: Fluid's yank (a whole node, or a run of siblings), and its
+      // source text for the system clipboard
+      let yanked = Darklang.Fluid.Editor.yankNode(st)
+      let text =
+        yanked.clipboard
+        |> Stdlib.List.map(fun n ->
+          Darklang.Fluid.Layout.toText(Darklang.Fluid.Project.render(st.reg, 100, Darklang.Fluid.Slot.Filled(n))))
+        |> Stdlib.String.join("\n")
+
+      let st2 =
+        if k.char == Some("cut") then
+          { Darklang.Fluid.Editor.clearNode(st) with
+              clipboard = yanked.clipboard
+              message = Stdlib.String.replaceAll(yanked.message, "yanked", "cut") }
+        else
+          yanked
+
+      let s2 = fromState(s, st2)
+      store(id, s2)
+      Ok({ view(id, s2, st2, false, "") with copied = text })
+    else if k.modifiers.ctrl && k.char == Some("put") then
+      // a paste of what was copied from Fluid goes back in as the node it was
+      let st2 = Darklang.Fluid.Editor.putNode(st)
+      let s2 = fromState(s, st2)
+      store(id, s2)
+      Ok(view(id, s2, st2, false, ""))
+    else if (k.char == Some("v") && nav) || (k.modifiers.ctrl && k.char == Some("eval")) then
       let result = evaluateHere(s, st)
       // as Classic's execute-function did, the new value replaces the trace's at that expression
       let node = Darklang.Fluid.nodeAtPath(st.root, evalPath(st))

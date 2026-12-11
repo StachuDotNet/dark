@@ -382,8 +382,13 @@ async function attachFluid(t){
   }
   el.addEventListener("keydown", e => { pendingFocus = null; onFluidKey(t.id, e) });
   // a paste is typed as one run of characters, as Fluid does in a terminal
-  el.addEventListener("paste", e => { e.preventDefault(); const text = (e.clipboardData||window.clipboardData).getData("text"); if(text) send(t.id, "key", {key: "", char: text, ctrl: false, alt: false, shift: false}) });
-  el.addEventListener("copy", e => { const s = window.getSelection().toString(); if(s){ e.preventDefault(); e.clipboardData.setData("text/plain", s) } });
+  // what was copied from Fluid goes back in as the node it was
+  el.addEventListener("paste", e => {
+    e.preventDefault(); const text = (e.clipboardData||window.clipboardData).getData("text"); if(!text) return;
+    // a yank lives in its own box; anywhere else the text is typed
+    if(lastCopied && lastCopied.id==t.id && text===lastCopied.text) send(t.id, "key", {key: "", char: "put", ctrl: true, alt: false, shift: false});
+    else send(t.id, "key", {key: "", char: text, ctrl: false, alt: false, shift: false})
+  });
   el.addEventListener("mousedown", e => {
     pendingFocus = null;
     if(e.target.closest("#fluid-dropdown, .command-palette")) return;
@@ -431,14 +436,16 @@ function paint(id, v){
     let col = lead, line = "";
     runs.forEach(r => {
       if(r.col > col){ line += '<span class="fluid-entry fluid-sep" data-r="'+i+'" data-c="'+col+'" data-t="'+" ".repeat(r.col-col)+'">'+" ".repeat(r.col-col)+'</span>'; col = r.col }
-      const cls = "fluid-entry "+(r.cls||"");
+      const cls = "fluid-entry "+(r.cls||"")+(r.sel && focused?" selected":"");
       // Classic drew a lambda as `\x -> ...`; with the toggle on, `fun` is drawn that way (display only)
       const shown = glyphs && r.text=="fun" && cls.includes("fluid-lambda-symbol") ? "\\" : r.text;
       const here = i==v.caretRow && v.caretCol>=col && v.caretCol<=col+r.text.length && !line.includes('fl-caret') && !(v.caretCol==col+r.text.length && runs.some(o=>o.col==v.caretCol && o.text.length));
       if(here){
         const k = v.caretCol-col;
         const ks = shown==r.text ? k : (k>0 ? shown.length : 0);
-        line += '<span class="'+cls+' cursor-on" data-r="'+i+'" data-c="'+col+'" data-t="'+esc(r.text)+'">'+esc(shown.slice(0,ks))+'<span class="fl-caret"></span>'+esc(shown.slice(ks))+(focused?menuHtml:"")+'</span>';
+        // Classic's ▶ on a call: run it with the picked trace's values (the `v` key does the same)
+        const exec = focused && cls.includes("fluid-fn-name") ? '<div class="execution-button execution-button-needed" title="Execute this call" onmousedown="event.stopPropagation();event.preventDefault();send(\''+id+'\',\'key\',{key:\'\',char:\'eval\',ctrl:true,alt:false,shift:false})"><i class="fa fa-play "></i></div>' : "";
+        line += '<span class="'+cls+' cursor-on" data-r="'+i+'" data-c="'+col+'" data-t="'+esc(r.text)+'">'+esc(shown.slice(0,ks))+'<span class="fl-caret"></span>'+esc(shown.slice(ks))+exec+(focused?menuHtml:"")+'</span>';
       } else line += '<span class="'+cls+'" data-r="'+i+'" data-c="'+col+'" data-t="'+esc(r.text)+'">'+esc(shown)+'</span>';
       col += r.text.length;
     });
@@ -460,6 +467,15 @@ function paint(id, v){
     lv.style.top = (caret.getBoundingClientRect().top - el.closest(".handler-body, .function-body").getBoundingClientRect().top - 2)+"px";
   } else lv.style.display = "none";
   if(v.message) toast(v.message);
+  if(v.copied){ lastCopied = {id: id, text: v.copied}; copyText(v.copied) }
+  // Classic's documentation box above the box: the highlighted completion or action
+  const tl = el.closest(".toplevel");
+  let doc = tl.querySelector(".documentation-box");
+  const item = focused && v.menu[v.menuIndex];
+  if(item && item.detail){
+    if(!doc){ doc = document.createElement("div"); doc.className = "documentation-box absolute bottom-full left-0 w-[calc(100%-1.25rem)] py-1.5 px-2.5 bg-sidebar-bg text-xs text-white1 break-words font-text"; tl.prepend(doc) }
+    doc.innerHTML = '<div class="flex justify-between items-center mb-2"><span class="text-grey3 text-xs text-ellipsis w-max overflow-hidden whitespace-nowrap">'+esc(item.label)+'</span></div>'+esc(item.detail);
+  } else if(doc) doc.remove();
   if(v.output && !isValue) showOut(id, v.saved, v.output.trim());
 }
 // Classic's autocomplete list, or with `:`/Ctrl-\ its command palette, under the caret
@@ -480,10 +496,16 @@ function send(id, kind, body){
   });
 }
 const PASS = ["Shift","Control","Alt","Meta","CapsLock"];
+let lastCopied = null;
+function copyText(text){
+  const old = () => { const a = document.activeElement, ta = document.createElement("textarea"); ta.value = text; document.body.appendChild(ta); ta.select(); document.execCommand("copy"); ta.remove(); a && a.focus() };
+  if(navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).catch(old); else old();
+}
 function onFluidKey(id, e){
   if(PASS.includes(e.key)) return;
   if((e.ctrlKey||e.metaKey) && e.key=="k") return; // the omnibox
-  if((e.ctrlKey||e.metaKey) && e.key=="c") return; // copy what the mouse selected
+  if((e.ctrlKey||e.metaKey) && e.key=="v") return; // the paste event types it, or puts back what was copied
+  if((e.ctrlKey||e.metaKey) && (e.key=="c" || e.key=="x")){ e.preventDefault(); send(id, "key", {key: "", char: e.key=="c" ? "copy" : "cut", ctrl: true, alt: false, shift: false}); return }
   e.preventDefault(); e.stopPropagation();
   // Classic's Ctrl-\ opened the command palette, from either mode
   if((e.ctrlKey||e.metaKey) && e.code=="Backslash"){ send(id, "key", {key: "palette", char: "palette", ctrl: true, alt: false, shift: false}); return }
