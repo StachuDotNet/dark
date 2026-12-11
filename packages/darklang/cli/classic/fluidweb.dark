@@ -184,21 +184,55 @@ let refreshValues(s: Session): Session =
 /// The value of the innermost call around the caret, from the trace.
 let liveAt(s: Session, st: Darklang.Fluid.Editor.State): String =
   let path = st.caret.node
+  let valueOf(n: Darklang.Fluid.Node): Option<String> =
+    Darklang.Fluid.Node.text(n, "_id")
+    |> Stdlib.Option.andThen(fun callId ->
+      s.values
+      |> Stdlib.List.findFirst(fun kv -> Stdlib.Tuple2.first(kv) == callId)
+      |> Stdlib.Option.map(fun kv -> Stdlib.Tuple2.second(kv)))
+
+  let nodeAt(p: Darklang.Fluid.Path): Option<Darklang.Fluid.Node> = Darklang.Fluid.nodeAtPath(st.root, p)
   let prefixes =
     Stdlib.List.range(0, Stdlib.List.length(path))
     |> Stdlib.List.reverse
     |> Stdlib.List.map(fun n -> Stdlib.List.take(path, n))
 
-  prefixes
-  |> Stdlib.List.filterMap(fun p ->
-    Darklang.Fluid.nodeAtPath(st.root, p)
-    |> Stdlib.Option.andThen(fun n -> Darklang.Fluid.Node.text(n, "_id"))
-    |> Stdlib.Option.andThen(fun callId ->
-      s.values
-      |> Stdlib.List.findFirst(fun kv -> Stdlib.Tuple2.first(kv) == callId)
-      |> Stdlib.Option.map(fun kv -> Stdlib.Tuple2.second(kv))))
-  |> Stdlib.List.head
-  |> Stdlib.Option.withDefault("")
+  // a name bound by `let x = <call>`: its value is the call's, on the `x` itself or where it is used
+  let boundValue(): Option<String> =
+    let named =
+      nodeAt(path)
+      |> Stdlib.Option.andThen(fun n ->
+        if n.kind.case == Some("EVariable") || n.kind.case == Some("LPVariable") then
+          Darklang.Fluid.Node.text(n, "name")
+        else
+          None)
+
+    match named with
+    | None -> None
+    | Some(name) ->
+      prefixes
+      |> Stdlib.List.filterMap(fun p ->
+        nodeAt(p)
+        |> Stdlib.Option.andThen(fun n ->
+          let binds =
+            n.kind.case == Some("ELet")
+            && (Darklang.Fluid.Node.slot(n, "pat")
+                |> Stdlib.Option.andThen(fun sl -> Darklang.Fluid.Slot.node(sl))
+                |> Stdlib.Option.andThen(fun pat -> Darklang.Fluid.Node.text(pat, "name")))
+               == Some(name)
+
+          if binds then
+            Darklang.Fluid.Node.slot(n, "value")
+            |> Stdlib.Option.andThen(fun sl -> Darklang.Fluid.Slot.node(sl))
+            |> Stdlib.Option.andThen(fun v -> valueOf(v))
+          else
+            None))
+      |> Stdlib.List.head
+
+  let fromCalls = prefixes |> Stdlib.List.filterMap(fun p -> nodeAt(p) |> Stdlib.Option.andThen(fun n -> valueOf(n))) |> Stdlib.List.head
+  match boundValue() with
+  | Some(v) -> v
+  | None -> fromCalls |> Stdlib.Option.withDefault("")
 
 
 /// Each child slot of a node with its step.
