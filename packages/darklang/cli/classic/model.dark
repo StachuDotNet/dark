@@ -198,7 +198,37 @@ let redo(state: AppState, canvas: String, t: Toplevel): Saved =
       saved
 
 
-let saveCode(state: AppState, canvas: String, code: String): Saved =
+/// A datastore knows its row type, so a read or write on it need not spell it: `DB.get(signups, k)`
+/// is saved as `DB.get<SignupsRow>(signups, k)`.
+let fillRowTypes(canvas: String, code: String): String =
+  match load(canvas) with
+  | None -> code
+  | Some(c) ->
+    c.toplevels
+    |> Stdlib.List.fold(code, fun(acc, t) ->
+      match t.spec with
+      | Datastore(_) ->
+        let row = Darklang.Classic.pascal(t.fnName) + "Row"
+        let pattern =
+          "Darklang\\.Classic\\.DB\\.(get|getAll|getAllWithKeys|getMany|set|add|query|queryWithKey|queryOne|queryCount)\\((\\s*(?:Canvases\\.[A-Za-z0-9_]+\\.)?"
+          + t.fnName
+          + "\\s*[,)])"
+
+        Stdlib.Regex.replaceAllWith(acc, pattern, fun m ->
+          let group(i: Int64): String =
+            Stdlib.List.getAt(m.captures, i)
+            |> Stdlib.Option.andThen(fun c -> c)
+            |> Stdlib.Option.map(fun c -> c.text)
+            |> Stdlib.Option.withDefault("")
+
+          "Darklang.Classic.DB." + group(0) + "<" + row + ">(" + group(1))
+        |> Stdlib.Result.withDefault(acc)
+      | _ -> acc)
+
+
+let saveCode(state: AppState, canvas: String, code0: String): Saved =
+  let code = fillRowTypes(canvas, code0)
+  let before = rowTypesIn(canvas, code)
   let (after, output) =
     captured(fun () ->
       Darklang.Cli.Packages.ModuleCommand.save(
@@ -216,47 +246,74 @@ let saveCode(state: AppState, canvas: String, code: String): Saved =
         Stdlib.String.contains(l, "from an earlier save")
         || Stdlib.String.contains(l, "takes one out")))
 
-  let ok = after.exitCode == 0
-  let warnings = if ok then unreadableRows(canvas) else []
-  Saved { ok = ok, output = Stdlib.String.join(Stdlib.List.concat(lines, warnings), "\n") }
+  let saved = after.exitCode == 0
+  let refused = if saved then refuseUnreadable(state, canvas, before) else []
+  Saved { ok = saved && refused == [], output = Stdlib.String.join(Stdlib.List.concat(lines, refused), "\n") }
 
 
-/// Classic locked a datastore's schema once it had rows. Here the row type can change, so after a
-/// save each datastore is read back with its row type, and rows that no longer read are named.
-let unreadableRows(canvas: String): List<String> =
+/// How many of a datastore's rows there are, and how many read as its row type now.
+let readableRows(canvas: String, t: Toplevel): (Int64 * Int64) =
+  let dbName =
+    match t.spec with
+    | Datastore(name) -> name
+    | _ -> t.fnName
+
+  let total = Darklang.Classic.DB.count(Darklang.Classic.db(canvas, dbName))
+  if total == 0 then
+    (0, 0)
+  else
+    let rowType = fullName(canvas, Darklang.Classic.pascal(t.fnName) + "Row")
+    let expr =
+      "Stdlib.List.length(Darklang.Classic.DB.getAll<" + rowType + ">(" + fullName(canvas, t.fnName) + "))"
+
+    match Darklang.Cli.Eval.evaluateRaw(None, SCM.Branch.mainBranchId, expr, [], Darklang.Cli.Eval.Harmful.Halt) with
+    | Ok(Some(printed)) ->
+      match Stdlib.Int64.parse(Stdlib.String.trim(printed)) with
+      | Ok(readable) -> (total, readable)
+      | Error(_) -> (total, total)
+    | _ -> (total, total)
+
+
+/// The datastores whose row type this code declares, with how many rows read before it is saved.
+let rowTypesIn(canvas: String, code: String): List<(Toplevel * Int64)> =
   match load(canvas) with
   | None -> []
   | Some(c) ->
     c.toplevels
     |> Stdlib.List.filterMap(fun t ->
       match t.spec with
-      | Datastore(dbName) ->
-        let total = Darklang.Classic.DB.count(Darklang.Classic.db(canvas, dbName))
-        if total == 0 then
-          None
+      | Datastore(_) ->
+        let row = Darklang.Classic.pascal(t.fnName) + "Row"
+        if Stdlib.String.contains(code, "type " + row + " ") || Stdlib.String.contains(code, "type " + row + "\n") then
+          let (total, readable) = readableRows(canvas, t)
+          if total == 0 then None else Some((t, readable))
         else
-          let rowType = fullName(canvas, Darklang.Classic.pascal(t.fnName) + "Row")
-          let expr =
-            "Stdlib.List.length(Darklang.Classic.DB.getAll<" + rowType + ">(" + fullName(canvas, t.fnName) + "))"
-
-          match Darklang.Cli.Eval.evaluateRaw(None, SCM.Branch.mainBranchId, expr, [], Darklang.Cli.Eval.Harmful.Halt) with
-          | Ok(Some(printed)) ->
-            match Stdlib.Int64.parse(Stdlib.String.trim(printed)) with
-            | Ok(readable) ->
-              if readable < total then
-                Some(
-                  "⚠ "
-                  + dbName
-                  + ": "
-                  + Stdlib.display(total - readable)
-                  + " of its "
-                  + Stdlib.display(total)
-                  + " rows no longer read as its row type and are skipped (Classic locked a datastore's schema once it had rows)")
-              else
-                None
-            | Error(_) -> None
-          | _ -> None
+          None
       | _ -> None)
+
+
+/// Classic locked a datastore's schema once it had rows. A save that changes a row type so that
+/// rows which read before no longer do is put back, and says which datastore and how many.
+let refuseUnreadable(state: AppState, canvas: String, before: List<(Toplevel * Int64)>): List<String> =
+  before
+  |> Stdlib.List.filterMap(fun pair ->
+    let (t, readableBefore) = pair
+    let (total, readable) = readableRows(canvas, t)
+    if readable < readableBefore then
+      let row = Darklang.Classic.pascal(t.fnName) + "Row"
+      let _ = runCommand(state, "undo", [ fullName(canvas, row) ])
+      Some(
+        "✗ "
+        + row
+        + " put back: "
+        + Stdlib.display(readableBefore - readable)
+        + " of the "
+        + Stdlib.display(total)
+        + " rows in "
+        + t.fnName
+        + " would no longer read as it. A datastore with rows keeps its schema, as in Classic; delete the rows first, or add the field to a new datastore.")
+    else
+      None)
 
 
 let runCommand(state: AppState, name: String, args: List<String>): Saved =
