@@ -16,8 +16,19 @@ type Session =
     /// what `let <name> = ...` bound, the latest first
     bindings: List<(String * Dval)>
 
-    /// fns saved this session: name and what was typed
-    saved: List<(String * String)> }
+    /// what `fn`, `type` and `val` defined, in order
+    saved: List<Def>
+
+    /// how many items this session defined; a new one's hash takes the count
+    defs: Int64 }
+
+
+/// A line that defined an item: `fn Me.Hi.greet '<rest>'`.
+type Def =
+  { /// fn, type or value, as the store says it
+    kind: String
+    name: String
+    rest: String }
 
 
 /// What the intro and the commands that need no store read: the store is opened at the first
@@ -41,10 +52,7 @@ val firstSteps =
 
 /// Commands of the kernel or an extension that this build doesn't have.
 val notHere =
-  [ "run-script"
-    "val"
-    "type"
-    "trait"
+  [ "trait"
     "impl"
     "import"
     "search"
@@ -92,6 +100,10 @@ let resolver(
 
 /// A line's expression, its names resolved from the REPL's root (where `List.map` is Stdlib's).
 let toPT(s: Session, e: LanguageTools.WrittenTypes.Expr): PT =
+  toPTIn(s, "Darklang", [ "Stdlib" ], e)
+
+
+let toPTIn(s: Session, owner: String, modules: List<String>, e: LanguageTools.WrittenTypes.Expr): PT =
   let ctx =
     LanguageTools.WrittenTypesToProgramTypes.Context
       { currentFnName = None
@@ -100,7 +112,7 @@ let toPT(s: Session, e: LanguageTools.WrittenTypes.Expr): PT =
 
   let (pt, _) =
     LanguageTools.WrittenTypesToProgramTypes.Expr.toPT(
-      resolver(s, "Darklang", [ "Stdlib" ]),
+      resolver(s, owner, modules),
       ctx,
       e)
 
@@ -238,51 +250,199 @@ let bind(s: Session, name: String, rhs: String): Session =
       s
 
 
-/// `fn Me.Hi.greet '(name: String): String = "hi " + name'`, as the kernel's `fn` takes it.
-let defineFn(s: Session, name: String, rest: String, replay: Bool): Session =
+/// The command that defines a <param kind>, and an example.
+let usage(kind: String): String =
+  match kind with
+  | "fn" -> "fn Me.Hi.greet '(name: String): String = \"hi \" + name'"
+  | "type" -> "type Me.Demo.User '{ name: String, age: Int64 }'"
+  | _ -> "val Me.Demo.answer '42'"
+
+
+let commandFor(kind: String): String = if kind == "value" then "val" else kind
+
+
+/// A definition's line as Dark source, as the kernel's `fn`, `type` and `val` take it.
+let source(kind: String, name: String, rest: String): String =
+  match kind with
+  | "fn" -> $"let {name}{rest}"
+  | "type" -> $"type {name} = {rest}"
+  | _ -> $"val {name} = {rest}"
+
+
+let declName(d: LanguageTools.WrittenTypes.SourceFile.SourceFileDeclaration): Option<(String * String)> =
+  match d with
+  | Function(f) -> Some(("fn", f.name.name))
+  | Type(t) -> Some(("type", t.name.name))
+  | Value(v) -> Some(("value", v.name.name))
+  | _ -> None
+
+
+let isKind(d: LanguageTools.WrittenTypes.SourceFile.SourceFileDeclaration, kind: String): Bool =
+  match declName(d) with
+  | Some((k, _)) -> k == kind
+  | None -> false
+
+
+/// Declaration <param d>, named <param hash> and resolved in <param owner>.<param modules>,
+/// into the session's store.
+let lower(
+  s: Session,
+  owner: String,
+  modules: List<String>,
+  hash: String,
+  d: LanguageTools.WrittenTypes.SourceFile.SourceFileDeclaration)
+  : Store.Store =
+  let ctx = resolver(s, owner, modules)
+  let h = LanguageTools.ProgramTypes.Hash.Hash(hash)
+  match d with
+  | Function(f) ->
+    let (f, _) = LanguageTools.WrittenTypesToProgramTypes.FunctionDeclaration.toPackageFnPT(ctx, f)
+    Store.defineFn(s.store, hash, { f with hash = h })
+  | Type(t) ->
+    let (t, _) = LanguageTools.WrittenTypesToProgramTypes.TypeDeclaration.toPackageTypePT(ctx, t)
+    Store.defineType(s.store, hash, { t with hash = h })
+  | Value(v) ->
+    let (v, _) = LanguageTools.WrittenTypesToProgramTypes.ValueDeclaration.toPackageValuePT(ctx, v)
+    Store.defineValue(s.store, hash, { v with hash = h })
+  | _ -> s.store
+
+
+/// Name <param kind> <param name> with a fresh hash: named before its body resolves, so a fn
+/// can call itself and a type can hold itself.
+let fresh(s: Session, kind: String, name: String): (Session * String) =
+  let hash = $"{name}#{Stdlib.display(s.defs)}"
+  ({ s with store = Store.setName(s.store, kind, name, hash), defs = s.defs + 1 }, hash)
+
+
+/// `fn`, `type` or `val` <param name> <param rest>, as the kernel takes them:
+/// `fn Me.Hi.greet '(name: String): String = "hi " + name'`, `type Me.Demo.Size '| Small | Large'`,
+/// `val Me.Demo.answer '42'`.
+let define(s: Session, kind: String, name: String, rest: String, replay: Bool): Session =
   match Store.locationOf(name) with
   | None ->
-    error($"`{name}` isn't a full name: give it a module, like Me.Hi.greet")
+    error($"`{name}` isn't a full name: give it a module, like {usage(kind)}")
     s
   | Some(loc) ->
-    match parse($"let {loc.name}{rest}") with
+    match parse(source(kind, loc.name, rest)) with
     | Error(e) ->
       error(e)
       s
     | Ok(file) ->
-      let fns =
-        Stdlib.List.filterMap(file.declarations, fun d ->
-          match d with
-          | Function(f) -> Some(f)
-          | _ -> None)
-
-      match fns with
-      | [ decl ] ->
-        let version = Stdlib.List.length(Stdlib.List.filter(s.saved, fun((n, _)) -> n == name))
-        let hash = $"{name}#{version}"
-        // named before its body resolves, so the body can call it
-        let named =
-          { s with store = { s.store with byName = Stdlib.Dict.set(s.store.byName, "fn " + name, hash) } }
-
-        let (f, _) =
-          LanguageTools.WrittenTypesToProgramTypes.FunctionDeclaration.toPackageFnPT(
-            resolver(named, loc.owner, loc.modules),
-            decl)
-
-        let f = { f with hash = LanguageTools.ProgramTypes.Hash.Hash(hash) }
-        let verb = if version == 0 then "created" else "updated"
+      match file.declarations with
+      | [ d ] when isKind(d, kind) ->
+        let existed = Stdlib.Option.isSome(Store.hashOfName(s.store, kind, name))
+        let (s, hash) = fresh(s, kind, name)
+        let s = { s with store = lower(s, loc.owner, loc.modules, hash, d) }
         if Stdlib.Bool.not(replay) then
-          Stdlib.printLine($"{verb} {name}")
+          Stdlib.printLine((if existed then "updated " else "created ") + name)
           // kept for the next session, which replays it
-          let _ = Stdlib.Cli.File.appendText(mineFile(s), name + "\t" + rest + "\n")
+          let _ = Stdlib.Cli.File.appendText(mineFile(s), $"{kind}\t{name}\t{rest}\n")
           ()
 
-        { s with
-            store = Store.define(s.store, name, hash, f)
-            saved = Stdlib.List.append(s.saved, (name, rest)) }
+        { s with saved = Stdlib.List.append(s.saved, Def { kind = kind, name = name, rest = rest }) }
       | _ ->
-        error("that isn't one function: `fn Me.Hi.greet '(name: String): String = \"hi \" + name'`")
+        error($"that isn't one {commandFor(kind)}: `{usage(kind)}`")
         s
+
+
+// -- run file.dark --
+
+/// A file's fns, types and values, with the modules they're in; anything else, by kind.
+let declarations(
+  modules: List<String>,
+  ds: List<LanguageTools.WrittenTypes.ModuleDeclaration.Declaration>)
+  : List<(List<String> * LanguageTools.WrittenTypes.SourceFile.SourceFileDeclaration)> =
+  ds
+  |> Stdlib.List.map(fun d ->
+    match d with
+    | Type(t) -> [ (modules, LanguageTools.WrittenTypes.SourceFile.SourceFileDeclaration.Type(t)) ]
+    | Function(f) ->
+      [ (modules, LanguageTools.WrittenTypes.SourceFile.SourceFileDeclaration.Function(f)) ]
+    | Value(v) -> [ (modules, LanguageTools.WrittenTypes.SourceFile.SourceFileDeclaration.Value(v)) ]
+    | SubModule(m) -> declarations(Stdlib.List.append(modules, Stdlib.Tuple2.second(m.name)), m.declarations)
+    | Trait(t) -> [ (modules, LanguageTools.WrittenTypes.SourceFile.SourceFileDeclaration.Trait(t)) ]
+    | Impl(i) -> [ (modules, LanguageTools.WrittenTypes.SourceFile.SourceFileDeclaration.Impl(i)) ]
+    | Test(t) -> [ (modules, LanguageTools.WrittenTypes.SourceFile.SourceFileDeclaration.Test(t)) ]
+    | Expr(_) -> [])
+  |> Stdlib.List.flatten
+
+
+let topDeclarations(
+  ds: List<LanguageTools.WrittenTypes.SourceFile.SourceFileDeclaration>)
+  : List<(List<String> * LanguageTools.WrittenTypes.SourceFile.SourceFileDeclaration)> =
+  ds
+  |> Stdlib.List.map(fun d ->
+    match d with
+    | Module(m) -> declarations([ Stdlib.Tuple2.second(m.name) ], m.declarations)
+    | _ -> [ ([], d) ])
+  |> Stdlib.List.flatten
+
+
+/// Where a script's declarations go, as in `dark run`.
+val scriptOwner = "CliScript"
+
+
+/// `run file.dark [args...]`: the file's declarations, then its expressions with `args` bound;
+/// the last one's value is shown unless it's () or 0. The declarations stay for this session.
+let runFile(s: Session, path: String, args: List<String>): Session =
+  match Stdlib.Cli.File.readText(path) with
+  | Error(_) ->
+    error($"can't read {path}")
+    s
+  | Ok(code) ->
+    match parse(code) with
+    | Error(e) ->
+      error(e)
+      s
+    | Ok(file) ->
+      let ds = topDeclarations(file.declarations)
+      let others = Stdlib.List.filter(ds, fun((_, d)) -> Stdlib.Option.isNone(declName(d)))
+      match (others, file.exprsToEval) with
+      | ([ _, ..._ ], _) ->
+        error("traits, impls and tests aren't in this compiled build; the full dark runs them")
+        s
+      | (_, []) ->
+        error("nothing to run: end the file with an expression, like `main(args)` or `0`")
+        s
+      | ([], exprs) ->
+        // every declaration named first, so they can use each other
+        let (s, named) =
+          Stdlib.List.fold(ds, (s, []), fun((s, acc), (modules, d)) ->
+            match declName(d) with
+            | Some((kind, n)) ->
+              let full = Stdlib.String.join(Stdlib.List.flatten([ [ scriptOwner ], modules, [ n ] ]), ".")
+              let (s, hash) = fresh(s, kind, full)
+              (s, [ (modules, hash, d), ...acc ])
+            | None -> (s, acc))
+
+        let s =
+          Stdlib.List.fold(Stdlib.List.reverse(named), s, fun(s, (modules, hash, d)) ->
+            { s with store = lower(s, scriptOwner, modules, hash, d) })
+
+        let outer = s.bindings
+        let argv = Interpreter.Dval.DList(Stdlib.List.map(args, fun a -> Interpreter.Dval.DString(a)))
+        let s = { s with bindings = [ ("args", argv), ...outer ] }
+        let (s, last) =
+          Stdlib.List.fold(exprs, (s, Ok(None)), fun((s, last), wt) ->
+            match last with
+            | Error(_) -> (s, last)
+            | Ok(_) ->
+              let (s, ctx, r) = eval(s, code, toPTIn(s, scriptOwner, [], wt))
+              let shownUnlessExit =
+                fun v ->
+                  match v with
+                  | DUnit -> None
+                  | DInt64(0) -> None
+                  | _ -> Some(shown(ctx, v))
+
+              (s, answer(ctx, r) |> Stdlib.Result.map(shownUnlessExit)))
+
+        match last with
+        | Ok(Some(text)) -> Stdlib.printLine(text)
+        | Ok(None) -> ()
+        | Error(e) -> error(e)
+
+        { s with bindings = outer }
 
 
 // -- the kernel's words --
@@ -313,14 +473,13 @@ let lsLines(s: Session): List<String> =
   | [] -> [ "Nothing of yours yet. `fn Me.Hi.greet '(name: String): String = \"hi \" + name'`" ]
   | saved ->
     saved
-    |> Stdlib.List.map(fun((n, _)) -> n)
+    |> Stdlib.List.map(fun d -> $"  {commandFor(d.kind)} {d.name}")
     |> Stdlib.List.unique
-    |> Stdlib.List.map(fun n -> "  " + n)
 
 
 let view(s: Session, name: String): Unit =
-  match Stdlib.List.findFirst(Stdlib.List.reverse(s.saved), fun((n, _)) -> n == name) with
-  | Some((n, rest)) -> Stdlib.printLine($"fn {n} '{rest}'")
+  match Stdlib.List.findFirst(Stdlib.List.reverse(s.saved), fun d -> d.name == name) with
+  | Some(d) -> Stdlib.printLine($"{commandFor(d.kind)} {d.name} '{d.rest}'")
   | None ->
     let full = if Stdlib.String.startsWith(name, "Stdlib.") then "Darklang." + name else name
     match Store.hashOfName(s.store, "fn", full) with
@@ -403,7 +562,16 @@ let command(i: Intro, words: List<String>): Option<Bool> =
     Stdlib.printLine("dark, compiled by darkc (rm2-compiled): kernel intro + REPL")
     Some(true)
   | [ "fn" ] | [ "fn", _ ] ->
-    error("usage: fn Me.Hi.greet '(name: String): String = \"hi \" + name'")
+    error("usage: " + usage("fn"))
+    Some(true)
+  | [ "type" ] | [ "type", _ ] ->
+    error("usage: " + usage("type"))
+    Some(true)
+  | [ "val" ] | [ "val", _ ] ->
+    error("usage: " + usage("value"))
+    Some(true)
+  | [ "run" ] | [ "run-script" ] ->
+    error("usage: run file.dark [args...]")
     Some(true)
   | [ cmd, ..._ ] when Stdlib.List.contains(notHere, cmd) ->
     error($"`{cmd}` isn't in this compiled build (it needs the store); the full dark has it.")
@@ -420,7 +588,11 @@ let run(s: Session, line: String, words: List<String>): Session =
   | [ "view", name ] ->
     view(s, name)
     s
-  | [ "fn", name, rest ] -> defineFn(s, name, rest, false)
+  | [ "fn", name, rest ] -> define(s, "fn", name, rest, false)
+  | [ "type", name, ...rest ] when rest != [] -> define(s, "type", name, Stdlib.String.join(rest, " "), false)
+  | [ "val", name, ...rest ] when rest != [] -> define(s, "value", name, Stdlib.String.join(rest, " "), false)
+  | [ "run", path, ...args ] -> runFile(s, path, args)
+  | [ "run-script", path, ...args ] -> runFile(s, path, args)
   | [ "eval", ..._ ] -> evalLine(s, unquoted(Stdlib.String.dropFirst(line, 5)))
   | _ ->
     match binding(line) with
@@ -441,14 +613,17 @@ let openStore(dir: String): Result<Session, String> =
           loaded = Store.rootsOf(store)
           ctx = None
           bindings = []
-          saved = [] }
+          saved = []
+          defs = 0 }
 
     match Stdlib.Cli.File.readText(mineFile(s)) with
     | Ok(text) ->
       Stdlib.String.splitOnNewline(text)
       |> Stdlib.List.fold(s, fun(s, l) ->
         match Stdlib.String.split(l, "\t") with
-        | [ name, ...rest ] when name != "" -> defineFn(s, name, Stdlib.String.join(rest, "\t"), true)
+        | [ kind, name, ...rest ] when Stdlib.List.contains([ "fn", "type", "value" ], kind) ->
+          define(s, kind, name, Stdlib.String.join(rest, "\t"), true)
+        | [ name, ...rest ] when name != "" -> define(s, "fn", name, Stdlib.String.join(rest, "\t"), true)
         | _ -> s)
     | Error(_) -> s)
 
@@ -473,20 +648,105 @@ let line(i: Intro, s: Option<Session>, typed: String): Option<Option<Session>> =
       Some(None)
 
 
-let prompt(): Unit = Stdlib.print(Stdlib.Cli.UI.Colors.dimText("dark") + " > ")
+val promptText = Stdlib.Cli.UI.Colors.dimText("dark") + " > "
+
+
+let prompt(): Unit = Stdlib.print(promptText)
+
+
+// -- the line editor --
+
+type Prompt = Cli.Prompt.State
+
+
+/// The prompt and <param p>'s text, the cursor where <param p> has it.
+let draw(p: Prompt): Unit =
+  let back = Stdlib.String.length(p.text) - p.cursorPosition
+  let move = if back > 0 then $"\e[{Stdlib.display(back)}D" else ""
+  Stdlib.print("\r" + promptText + p.text + "\e[K" + move)
+
+
+/// Keys until enter: left/right, home/end and Ctrl-A/E move, backspace and delete delete, up/down
+/// walk <param p>'s history, Ctrl-C drops the line. A paste with newlines gives several lines.
+/// None at Ctrl-D on an empty line.
+let edit(p: Prompt): Option<List<String>> =
+  draw(p)
+  let k = Stdlib.Cli.Stdin.readKey()
+  let ctrl = k.modifiers.ctrl
+  match k.key with
+  | Enter ->
+    Stdlib.printLine("")
+    Some([ p.text ])
+  | Backspace -> edit(Cli.Prompt.Editing.deleteBeforeCursor(p))
+  | Delete -> edit(Cli.Prompt.Editing.deleteAtCursor(p))
+  | LeftArrow -> edit(Cli.Prompt.Editing.moveCursorLeft(p))
+  | RightArrow -> edit(Cli.Prompt.Editing.moveCursorRight(p))
+  | Home -> edit(Cli.Prompt.Editing.moveCursorHome(p))
+  | End -> edit(Cli.Prompt.Editing.moveCursorEnd(p))
+  | UpArrow -> edit(Cli.Prompt.History.navigatePrevious(p))
+  | DownArrow -> edit(Cli.Prompt.History.navigateNext(p))
+  | A when ctrl -> edit(Cli.Prompt.Editing.moveCursorHome(p))
+  | E when ctrl -> edit(Cli.Prompt.Editing.moveCursorEnd(p))
+  | C when ctrl ->
+    Stdlib.printLine("")
+    edit(Cli.Prompt.Editing.clear(p))
+  | D when ctrl ->
+    if p.text == "" then
+      Stdlib.printLine("")
+      None
+    else
+      edit(Cli.Prompt.Editing.deleteAtCursor(p))
+  | _ when ctrl -> edit(p)
+  | _ ->
+    let typed = Stdlib.String.repeat(k.keyChar, Stdlib.max(1, k.repeat))
+    match Stdlib.String.split(typed, "\n") with
+    | [ one ] -> edit(Cli.Prompt.Editing.insertAtCursor(p, one))
+    | [ first, ...rest ] ->
+      let p = Cli.Prompt.Editing.insertAtCursor(p, first)
+      draw(p)
+      Stdlib.printLine("")
+      Some([ p.text, ...Stdlib.List.filter(rest, fun l -> l != "") ])
+    | [] -> edit(p)
+
+
+/// The next lines typed, the latest of <param history> first: edited at a terminal, read whole
+/// from a pipe. None at the end of input.
+let readLines(history: List<String>): Option<List<String>> =
+  if Stdlib.Cli.Sys.isTerminal(0) then
+    edit({ Cli.Prompt.initState() with commandHistory = history })
+  else
+    Stdlib.Cli.Stdin.readLineOrEnd() |> Stdlib.Option.map(fun l -> [ l ])
 
 
 /// The REPL. With <param cold>, the store opens once the first prompt is up, while the line is
-/// typed.
-let loop(i: Intro, s: Option<Session>, steps: List<String>, cold: Bool): Int64 =
-  offer(steps)
-  prompt()
-  let s = if cold then warm(i) else s
-  match Stdlib.Cli.Stdin.readLineOrEnd() with
+/// typed. <param queued> holds the rest of a pasted block.
+let loop(
+  i: Intro,
+  s: Option<Session>,
+  steps: List<String>,
+  cold: Bool,
+  history: List<String>,
+  queued: List<String>)
+  : Int64 =
+  let (s, next) =
+    match queued with
+    | [ l, ...rest ] ->
+      prompt()
+      Stdlib.printLine(l)
+      (s, Some(([ l ], rest)))
+    | [] ->
+      offer(steps)
+      prompt()
+      let s = if cold then warm(i) else s
+      (s, readLines(history) |> Stdlib.Option.map(fun ls -> (ls, [])))
+
+  match next with
   | None ->
     Stdlib.printLine("")
     0
-  | Some(typed) ->
+  | Some(([], _)) -> loop(i, s, steps, false, history, queued)
+  | Some(([ typed, ...more ], rest)) ->
+    let queued = Stdlib.List.concat(more, rest)
     let typed =
       match (Stdlib.String.trim(typed), steps) with
       | ("", [ next, ..._ ]) ->
@@ -495,8 +755,14 @@ let loop(i: Intro, s: Option<Session>, steps: List<String>, cold: Bool): Int64 =
       | _ -> typed
 
     let steps = Stdlib.List.filter(steps, fun l -> l != Stdlib.String.trim(typed))
+    let history =
+      match (Stdlib.String.trim(typed), history) with
+      | ("", _) -> history
+      | (t, [ last, ..._ ]) when t == last -> history
+      | (t, _) -> [ t, ...history ]
+
     match line(i, s, typed) with
-    | Some(s) -> loop(i, s, steps, false)
+    | Some(s) -> loop(i, s, steps, false, history, queued)
     | None -> 0
 
 
@@ -530,7 +796,7 @@ let main(args: List<String>): Int64 =
       Stdlib.Cli.UI.Colors.dimText(
         "Type an expression or a command. Enter on an empty line runs the suggestion; quit leaves."))
 
-    loop(i, None, firstSteps, true)
+    loop(i, None, firstSteps, true, [], [])
 
 
 /// The store opened and the interpreter set up, with `+`; None if there's no store (the first

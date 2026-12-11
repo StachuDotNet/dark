@@ -28,16 +28,18 @@ type Meta =
 type Store =
   { dir: String
 
-    /// `fn Me.Hi.greet` -> hash, for this session's fns; the store's are in `name/`
+    /// `fn Me.Hi.greet` -> hash, for this session's items; the store's are in `name/`
     byName: Dict<String, String>
 
-    /// `fn <hash>` -> its names, for this session's fns; the store's are in `loc/`
+    /// `fn <hash>` -> its names, for this session's items; the store's are in `loc/`
     locations: Dict<String, List<Location>>
 
     meta: Meta
 
-    /// fns defined in this session, by hash
-    mine: Dict<String, PackageFn> }
+    /// items defined in this session, by hash
+    fns: Dict<String, PackageFn>
+    types: Dict<String, PackageType>
+    values: Dict<String, PackageValue> }
 
 
 let fullName(l: Location): String =
@@ -66,7 +68,9 @@ let load(dir: String): Result<Store, String> =
             byName = Dict {}
             locations = Dict {}
             meta = meta
-            mine = Dict {} })
+            fns = Dict {}
+            types = Dict {}
+            values = Dict {} })
 
 
 /// The hash of <param kind> <param name>: `name/<kind>.<name>` holds it.
@@ -101,7 +105,7 @@ let text(s: Store, kind: String, hash: String): Option<String> =
 
 
 let fn(s: Store, hash: String): Option<PackageFn> =
-  match Stdlib.Dict.get(s.mine, hash) with
+  match Stdlib.Dict.get(s.fns, hash) with
   | Some(f) -> Some(f)
   | None ->
     text(s, "fn", hash)
@@ -109,13 +113,19 @@ let fn(s: Store, hash: String): Option<PackageFn> =
 
 
 let typ(s: Store, hash: String): Option<PackageType> =
-  text(s, "type", hash)
-  |> Stdlib.Option.andThen(fun t -> Stdlib.Json.parse<PackageType>(t) |> Stdlib.Result.toOption)
+  match Stdlib.Dict.get(s.types, hash) with
+  | Some(t) -> Some(t)
+  | None ->
+    text(s, "type", hash)
+    |> Stdlib.Option.andThen(fun t -> Stdlib.Json.parse<PackageType>(t) |> Stdlib.Result.toOption)
 
 
 let value(s: Store, hash: String): Option<PackageValue> =
-  text(s, "value", hash)
-  |> Stdlib.Option.andThen(fun t -> Stdlib.Json.parse<PackageValue>(t) |> Stdlib.Result.toOption)
+  match Stdlib.Dict.get(s.values, hash) with
+  | Some(v) -> Some(v)
+  | None ->
+    text(s, "value", hash)
+    |> Stdlib.Option.andThen(fun t -> Stdlib.Json.parse<PackageValue>(t) |> Stdlib.Result.toOption)
 
 
 let trait_(s: Store, hash: String): Option<Trait> =
@@ -146,20 +156,30 @@ let pm(s: Store): LanguageTools.ProgramTypes.PackageManager.PackageManager =
               tests = [] }) }
 
 
-/// Fn <param f> saved in this session under <param name>; a new definition gets a new hash, so
-/// what was built from the old one keeps it.
-let define(s: Store, name: String, hash: String, f: PackageFn): Store =
-  let key = "fn " + hash
+/// <param kind> <param name> is <param hash> from here on in this session. A new definition gets
+/// a new hash, so what was built from the old one keeps it.
+let setName(s: Store, kind: String, name: String, hash: String): Store =
+  let key = kind + " " + hash
   let known = Stdlib.Dict.get(s.locations, key) |> Stdlib.Option.withDefault([])
   let locs =
     match locationOf(name) with
-    | Some(l) -> Stdlib.Dict.set(s.locations, key, Stdlib.List.append(known, l))
-    | None -> s.locations
+    | Some(l) when Stdlib.Bool.not(Stdlib.List.contains(known, l)) ->
+      Stdlib.Dict.set(s.locations, key, Stdlib.List.append(known, l))
+    | _ -> s.locations
 
-  { s with
-      byName = Stdlib.Dict.set(s.byName, "fn " + name, hash)
-      locations = locs
-      mine = Stdlib.Dict.set(s.mine, hash, f) }
+  { s with byName = Stdlib.Dict.set(s.byName, kind + " " + name, hash), locations = locs }
+
+
+let defineFn(s: Store, hash: String, f: PackageFn): Store =
+  { s with fns = Stdlib.Dict.set(s.fns, hash, f) }
+
+
+let defineType(s: Store, hash: String, t: PackageType): Store =
+  { s with types = Stdlib.Dict.set(s.types, hash, t) }
+
+
+let defineValue(s: Store, hash: String, v: PackageValue): Store =
+  { s with values = Stdlib.Dict.set(s.values, hash, v) }
 
 
 // -- what a line reaches, read as it is needed --

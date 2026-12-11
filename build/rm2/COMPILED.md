@@ -12,10 +12,24 @@ repl                     # /home/root/dark-rm/compiled-repl/store
 repl <store dir>
 ```
 
-Lines: an expression, `let x = <expr>`, `fn Me.Hi.greet '(name: String): String = "hi " + name'`,
-`eval '<expr>'`, `help`, `ext`, `ext show <name>`, `ls`, `view <fn>`, `version`, `quit`.
+Lines: an expression, `let x = <expr>`, `eval '<expr>'`, `help`, `ext`, `ext show <name>`, `ls`,
+`view <name>`, `version`, `quit`, and:
+
+```fsharp
+fn Me.Hi.greet '(name: String): String = "hi " + name'
+type Me.Demo.User '{ name: String, age: Int64 }'
+val Me.Demo.answer '42'
+run hello.dark Ada        // its fns, types and vals, then its expressions with `args`
+```
+
 Enter on an empty line runs the dim suggestion (the kernel's first steps). Ctrl-D leaves.
-`fn` lines are kept in `mine.txt` beside the store and replayed at start.
+`fn`, `type` and `val` lines are kept in `mine.txt` beside the store and replayed at start. A
+script's declarations go under `CliScript`, as with `dark run`, and last for the session.
+
+At a terminal the line is edited: left/right, home/end and Ctrl-A/E move, backspace and delete
+delete, up/down walk the session's history, Ctrl-C drops the line. Keys go raw only while the
+editor reads them, so keys typed while a line runs are echoed by the terminal first; an arrow
+then backspace typed that early can come out wrong. Piped input is read a line at a time.
 
 `Darklang.Rm2.batch <store dir> <line>...` runs lines with no intro or prompt (for tests).
 
@@ -66,12 +80,12 @@ match the ones the converter reads.
 | cut | why | to restore |
 |---|---|---|
 | SQLite store, branches, SCM | the store builtins (`pmFind*`, `scmCurrentBranch`, `configGet`) aren't in darkc | a folder baked from the store stands in (`Darklang.Rm2.Store`): read-only, main branch only. Restoring needs darkc externs over SQLite or the store engine in Dark (W777) |
-| saving (`fn` writes) | no package writes | `fn` lines go to `mine.txt` and are replayed at start (a new hash per definition, so older closures keep theirs). Restoring = the store's package writes |
-| `val`, `type`, `trait`, `impl`, `import`, `commit`, `test`, `search`, `docs`, `config`, `permissions`, `install`… | each needs the store or the CLI's registry | refused with "isn't in this compiled build"; each comes back when its store read does |
+| saving (`fn`, `type`, `val` writes) | no package writes | the lines go to `mine.txt` and are replayed at start. Each definition gets a new hash and what was defined before keeps the old one: redefining `Me.Demo.answer` doesn't change a fn that already used it (the full dark updates dependents). Restoring = the store's package writes |
+| `trait`, `impl`, `import`, `commit`, `test`, `search`, `docs`, `config`, `permissions`, `install`… | each needs the store or the CLI's registry | refused with "isn't in this compiled build"; each comes back when its store read does. `run` refuses a file with traits, impls or tests |
 | extensions | found in the store by type and run via `applicableByHash` | the bake writes the extension list into extensions.json; `help` and `ext` show them, `ext on` refuses. `on.txt` beside the store says which are on (comma-separated) |
 | permissions | the gate reads the store's policy | the interpreter runs with `Gate.allowAll()`: a line may read files, start programs, use the network |
 | traces, telemetry, agent | store and HTTP-to-proxy plumbing | left out |
 | `Builtin.x` existence check | `Builtin.getBuiltinFn` / `getAllBuiltinValues` aren't in darkc | `NameResolver` resolves any `Builtin.x` name; an unknown one fails when it runs. Restore with a builtin table as data (the interpreter's `Builtins.entries()` names) |
 | `Darklang.Rm2.main`, `batch` are trusted compile entries | `dark compile` refuses an entry that reads files ("can't limit that access yet") | `Compiler.Access.trustedEntries`; goes away when compiled code enforces policy |
 | value display | `Terminal.renderValue` needs the pretty printer's store reads | `Interpreter.Print.repr` (strings print raw, as the kernel prints them) |
-| the REPL's line editor | the kernel's prompt reads keys | one line at a time from stdin (the tty's cooked mode edits) |
+| the kernel's prompt (completion, hints, wrapping) | its view needs the Tui stack | a small editor in `Darklang.Rm2.edit` over `Cli.Prompt`'s editing and history; one row, no wrapping, history not kept between sessions |
