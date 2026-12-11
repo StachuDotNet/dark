@@ -464,3 +464,24 @@ test signalDisplay =
 
       $"sent {Stdlib.Cli.Posix.Signal.SIGKILL}"
       |> Stdlib.Test.equal("sent SIGKILL") ])
+
+
+// stat gives the owner's uid, and userNames turns it into the name fileOwner gives
+test statUidNamesTheOwner =
+  Stdlib.Cli.Dir.withTemp(fun dir ->
+    let path = Stdlib.Cli.Path.join([ dir, "f" ])
+    let _ = Stdlib.Cli.File.writeText(path, "x")
+    let named =
+      Stdlib.Cli.Posix.stat(path)
+      |> Stdlib.Result.andThen(fun s ->
+        Stdlib.Cli.Posix.userNames()
+        |> Stdlib.Result.map(fun names ->
+          names
+          |> Stdlib.List.findFirst(fun((uid, _)) -> uid == s.uid)
+          |> Stdlib.Option.map(fun((_, name)) -> name)))
+
+    (
+      named,
+      Stdlib.Cli.Posix.fileOwner(path) |> Stdlib.Result.map(fun n -> Some(n))))
+  |> Stdlib.Result.map(fun((a, b)) -> a == b)
+  |> Stdlib.Test.equal(Ok(true))

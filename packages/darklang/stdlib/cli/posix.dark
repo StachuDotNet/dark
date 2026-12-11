@@ -123,8 +123,13 @@ impl Display for Error =
 /// Result of a stat() call.
 type StatResult =
   { mode: FileMode
+
     size: Int64
-    mtimeSec: Int64 }
+
+    mtimeSec: Int64
+
+    /// The owner's user ID; <fn userNames> gives the names
+    uid: Int64 }
 
 
 /// A process ID, 1 to 2147483647. Build one with <fn Pid.fromInt64>; the field is not for
@@ -352,7 +357,11 @@ let stat(path: String): Result<StatResult, Error> =
   |> Result.mapError(__fromErrno)
   |> Result.andThen(__kernelMetadata)
   |> Result.map(fun metadata ->
-    StatResult { mode = metadata.mode, size = metadata.size, mtimeSec = metadata.mtimeSec })
+    StatResult
+      { mode = metadata.mode
+        size = metadata.size
+        mtimeSec = metadata.mtimeSec
+        uid = metadata.uid })
 
 
 /// Get the current working directory
@@ -451,6 +460,22 @@ let flock(fd: Fd, lock: Lock): Result<Unit, Error> =
     | Unlock -> 8
 
   Builtin.syscallFlock(fd.__fd, operation) |> Result.mapError(__fromErrno)
+
+
+/// Every user ID in the account file, with its name. Read it once to name the owners of many
+/// files: {{stat(path)}} gives each one's {{uid}}, where <fn fileOwner> reads the file each time.
+let userNames(): Result<List<(Int64 * String)>, Error> =
+  File.readText("/etc/passwd")
+  |> Result.map(fun contents ->
+    contents
+    |> String.splitOnNewline
+    |> List.filterMap(fun line ->
+      match String.split(line, ":") with
+      | [name, _, uid, ..._rest] ->
+        Int64.parse(uid)
+        |> Result.toOption
+        |> Option.map(fun n -> (n, name))
+      | _ -> None))
 
 
 /// Get the owner username of a file.
