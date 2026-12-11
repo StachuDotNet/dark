@@ -18,15 +18,111 @@ let emptyCanvas(name: String): Canvas =
       createdAt = 0 }
 
 
+/// The canvas: which fn is which handler from the store (`classicToplevels` in its module), and
+/// what is one person's view of it or this machine's run state (positions, paused workers, the
+/// deleted stash) from `canvas.json`. A handler only the file knows is kept until it is stored.
 let load(canvas: String): Option<Canvas> =
   if Stdlib.Cli.File.exists(canvasPath(canvas)) then
-    Some(Darklang.Classic.readJson<Canvas>(canvasPath(canvas), emptyCanvas(canvas)))
+    Some(merged(canvas, Darklang.Classic.readJson<Canvas>(canvasPath(canvas), emptyCanvas(canvas))))
   else
     None
 
 
+let merged(canvas: String, c: Canvas): Canvas =
+  match Stored.read(canvas) with
+  | None -> c
+  | Some(handlers) ->
+    let placed =
+      handlers
+      |> Stdlib.List.indexedMap(fun(i, h) ->
+        match Stdlib.List.findFirst(c.toplevels, fun t -> t.id == h.id) with
+        | Some(t) -> { t with fnName = h.fnName, spec = h.spec }
+        | None ->
+          Darklang.Classic.Toplevel
+            { id = h.id, fnName = h.fnName, spec = h.spec, x = 40 + 40 * i, y = 40 + 40 * i })
+
+    { c with toplevels = placed }
+
+
+module Stored =
+  val valName = "classicToplevels"
+
+  let location(canvas: String): LanguageTools.ProgramTypes.PackageLocation =
+    LanguageTools.ProgramTypes.parsePackageLocation(Darklang.Classic.moduleName(canvas) + "." + valName)
+
+  let read(canvas: String): Option<List<Darklang.Classic.Handler>> =
+    LanguageTools.PackageManager.Value.find(SCM.Branch.mainBranchId, location(canvas))
+    |> Stdlib.Option.andThen(fun h -> LanguageTools.PackageManager.Value.evaluate<List<Darklang.Classic.Handler>>(h))
+
+  let interval(i: Darklang.Classic.CronInterval): String =
+    match i with
+    | EveryMinute -> "EveryMinute"
+    | EveryHour -> "EveryHour"
+    | Every12Hours -> "Every12Hours"
+    | Daily -> "Daily"
+    | Weekly -> "Weekly"
+    | Fortnightly -> "Fortnightly"
+
+  let specSource(spec: Darklang.Classic.Spec): String =
+    let q(s: String): String = Darklang.Cli.Classic.Exec.quote(s)
+    let ctor(name: String, args: List<String>): String =
+      "Darklang.Classic.Spec." + name + "(" + Stdlib.String.join(args, ", ") + ")"
+
+    match spec with
+    | Http(m, r) -> ctor("Http", [ q(m), q(r) ])
+    | Cron(n, i) -> ctor("Cron", [ q(n), "Darklang.Classic.CronInterval." + interval(i) ])
+    | Worker(n) -> ctor("Worker", [ q(n) ])
+    | Repl(n) -> ctor("Repl", [ q(n) ])
+    | Function(n) -> ctor("Function", [ q(n) ])
+    | UserType(n) -> ctor("UserType", [ q(n) ])
+    | Datastore(n) -> ctor("Datastore", [ q(n) ])
+
+  let source(handlers: List<Darklang.Classic.Handler>): String =
+    let items =
+      handlers
+      |> Stdlib.List.map(fun h ->
+        "Darklang.Classic.Handler { id = "
+        + Darklang.Cli.Classic.Exec.quote(h.id)
+        + ", fnName = "
+        + Darklang.Cli.Classic.Exec.quote(h.fnName)
+        + ", spec = "
+        + specSource(h.spec)
+        + " }")
+
+    let list = if items == [] then "[]" else "[ " + Stdlib.String.join(items, "\n    ") + " ]"
+    "/// which fn is which handler on this canvas (dark classic)\nval "
+    + valName
+    + ": List<Darklang.Classic.Handler> =\n  "
+    + list
+    + "\n"
+
+  let handlersOf(c: Canvas): List<Darklang.Classic.Handler> =
+    c.toplevels
+    |> Stdlib.List.map(fun t -> Darklang.Classic.Handler { id = t.id, fnName = t.fnName, spec = t.spec })
+
+  /// Put the file's handlers in the store when they differ from what it holds.
+  let sync(state: AppState, canvas: String): Unit =
+    if Stdlib.Cli.File.exists(canvasPath(canvas)) then
+      let c = Darklang.Classic.readJson<Canvas>(canvasPath(canvas), emptyCanvas(canvas))
+      let wanted = handlersOf(c)
+      if read(canvas) != Some(wanted) then
+        let _ =
+          captured(fun () ->
+            Darklang.Cli.Packages.ModuleCommand.save(
+              state,
+              Darklang.Classic.moduleName(canvas),
+              source(wanted),
+              Darklang.Cli.Packages.ModuleCommand.SaveMode.Import("classic")))
+
+        ()
+      else
+        ()
+    else
+      ()
+
+
 let change(canvas: String, f: Canvas -> Canvas): Canvas =
-  Darklang.Classic.update<Canvas>(canvasPath(canvas), emptyCanvas(canvas), f)
+  Darklang.Classic.update<Canvas>(canvasPath(canvas), emptyCanvas(canvas), fun c -> f(merged(canvas, c)))
 
 
 let list(): List<String> =
@@ -367,6 +463,7 @@ let add(state: AppState, canvas: String, spec: Spec, x: Int64, y: Int64, code: O
     let text = code |> Stdlib.Option.withDefault(template(canvas, spec, name))
     let saved = saveCode(state, canvas, text)
     let _ = change(canvas, fun c -> { c with toplevels = Stdlib.List.append(c.toplevels, t) })
+    Stored.sync(state, canvas)
     Ok(Added { toplevel = t, saved = saved })
 
 
@@ -401,19 +498,20 @@ let rename(state: AppState, canvas: String, t: Toplevel, spec: Spec): Saved =
                 Stdlib.List.map(c.toplevels, fun x ->
                   if x.id == t.id then { x with spec = spec, fnName = newName } else x) })
 
+      Stored.sync(state, canvas)
       ran
     else
       ran
 
 
-let setSpec(canvas: String, id: String, spec: Spec): Unit =
+let setSpec(state: AppState, canvas: String, id: String, spec: Spec): Unit =
   let _ =
     change(canvas, fun c ->
       { c with
           toplevels =
             Stdlib.List.map(c.toplevels, fun t -> if t.id == id then { t with spec = spec } else t) })
 
-  ()
+  Stored.sync(state, canvas)
 
 
 /// delete: the code leaves the store, the toplevel moves to Deleted with its source
@@ -430,7 +528,7 @@ let delete(state: AppState, canvas: String, id: String): Unit =
             toplevels = Stdlib.List.filter(c.toplevels, fun x -> x.id != id)
             deleted = Stdlib.List.append(c.deleted, t) })
 
-    ()
+    Stored.sync(state, canvas)
 
 
 let restore(state: AppState, canvas: String, id: String): Result<Saved, String> =
@@ -450,6 +548,7 @@ let restore(state: AppState, canvas: String, id: String): Result<Saved, String> 
               deleted = Stdlib.List.filter(c.deleted, fun x -> x.id != id)
               toplevels = Stdlib.List.append(c.toplevels, t) })
 
+      Stored.sync(state, canvas)
       Ok(saved)
 
 
@@ -484,4 +583,6 @@ let clone(state: AppState, from: String, to: String): Result<Canvas, String> =
           let _ = saveCode(state, to, text)
           ())
 
-      Ok(change(to, fun c -> { c with toplevels = src.toplevels }))
+      let made = change(to, fun c -> { c with toplevels = src.toplevels })
+      Stored.sync(state, to)
+      Ok(made)

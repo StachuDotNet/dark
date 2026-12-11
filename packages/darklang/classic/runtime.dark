@@ -23,6 +23,14 @@ type Spec =
   | Datastore(String)
 
 
+/// Which fn is which handler: the part of a canvas that is code, kept in the store as the canvas
+/// module's `classicToplevels`, so it versions, branches and syncs with the fns it names.
+type Handler =
+  { id: String
+    fnName: String
+    spec: Spec }
+
+
 type Toplevel =
   { id: String
     fnName: String

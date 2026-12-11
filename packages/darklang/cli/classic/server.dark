@@ -528,7 +528,7 @@ let api(state: AppState, req: Stdlib.Http.Request, segs: List<String>): Stdlib.H
       | Function(_), Some(t) -> renameTo(state, canvas, t, spec)
       | UserType(_), Some(t) -> renameTo(state, canvas, t, spec)
       | _, _ ->
-        Darklang.Cli.Classic.Model.setSpec(canvas, body.id, spec)
+        Darklang.Cli.Classic.Model.setSpec(state, canvas, body.id, spec)
         message(true, "")
     | Error(e) -> message(false, e)
   | "POST", ["c", canvas, "delete"] ->
@@ -612,6 +612,7 @@ let router(state: AppState, req: Stdlib.Http.Request): Stdlib.Http.Response =
       Stdlib.Http.responseWithHeaders(200, [ ("Content-Type", "text/javascript") ], Stdlib.Utf8.encode(Darklang.Cli.Classic.Ui.js))
     | [] -> Stdlib.Http.responseWithHtml(200, Darklang.Cli.Classic.Ui.page)
     | ["a", _] -> Stdlib.Http.responseWithHtml(200, Darklang.Cli.Classic.Ui.page)
+    | ["favicon.ico"] -> Stdlib.Http.responseWithHeaders(204, [], Stdlib.Bytes.empty)
     // without a Host to go by: /x/<canvas>/<path> reaches the canvas
     | ["x", canvas, ...rest] ->
       let query =
