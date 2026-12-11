@@ -58,6 +58,10 @@ let toplevels(v: Darklang.Cli.Classic.Server.CanvasView, kind: String): List<Std
       match t.kind with
       | "worker" -> [ Stdlib.Html.text(" "), muted("(" + Stdlib.display(t.pending) + (if t.paused then ", paused" else "") + ")") ]
       | "db" -> [ Stdlib.Html.text(" "), muted("(" + Stdlib.display(t.count) + ")") ]
+      // Classic's usage count: how many toplevels call it
+      | "function" ->
+        let n = Stdlib.List.length(t.usedBy)
+        [ Stdlib.Html.text(" "), muted("(" + Stdlib.display(n) + (if n == 1 then " use)" else " uses)")) ]
       | _ -> []
 
     item(call("focusTl", [ t.id ]), Stdlib.List.prepend(note, Stdlib.Html.text(label(t)))))
