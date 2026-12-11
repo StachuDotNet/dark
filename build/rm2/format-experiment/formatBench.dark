@@ -1,0 +1,113 @@
+/// Store-format experiment: how long a list of store items takes to read as JSON, as a binary
+/// tree (build/rm2/tobin.py), or from data compiled in. Not part of the REPL.
+module Darklang.Rm2.FormatBench
+
+type Tree =
+  | TNull
+  | TBool(Bool)
+  | TInt(Int64)
+  | TStr(String)
+  | TList(List<Tree>)
+  | TCase(Int64, List<Tree>)
+
+
+let byte(b: Bytes, i: Int64): Int64 =
+  match Builtin.bytesGetAt(b, i) with
+  | Some(x) -> Stdlib.Int64.fromUInt8(x)
+  | None -> 0
+
+
+/// An unsigned varint at <param i>: (value, next index).
+let varint(b: Bytes, i: Int64, scale: Int64, acc: Int64): (Int64 * Int64) =
+  let x = byte(b, i)
+  let acc = acc + (x % 128) * scale
+  if x >= 128 then varint(b, i + 1, scale * 128, acc) else (acc, i + 1)
+
+
+let items(b: Bytes, i: Int64, count: Int64, acc: List<Tree>): (List<Tree> * Int64) =
+  if count == 0 then
+    (Stdlib.List.reverse(acc), i)
+  else
+    let (t, i) = decode(b, i)
+    items(b, i, count - 1, [ t, ...acc ])
+
+
+let decode(b: Bytes, i: Int64): (Tree * Int64) =
+  match byte(b, i) with
+  | 0 -> (Tree.TNull, i + 1)
+  | 1 -> (Tree.TBool(false), i + 1)
+  | 2 -> (Tree.TBool(true), i + 1)
+  | 3 ->
+    let (z, i) = varint(b, i + 1, 1, 0)
+    let n = if z % 2 == 0 then z / 2 else 0 - (z / 2) - 1
+    (Tree.TInt(n), i)
+  | 4 ->
+    let (len, i) = varint(b, i + 1, 1, 0)
+    let s = Stdlib.Utf8.decode(Builtin.bytesSlice(b, i, len)) |> Stdlib.Result.withDefault("")
+    (Tree.TStr(s), i + len)
+  | 5 ->
+    let (count, i) = varint(b, i + 1, 1, 0)
+    let (ts, i) = items(b, i, count, [])
+    (Tree.TList(ts), i)
+  | _ ->
+    let (case_, i) = varint(b, i + 1, 1, 0)
+    let (count, i) = varint(b, i, 1, 0)
+    let (ts, i) = items(b, i, count, [])
+    (Tree.TCase(case_, ts), i)
+
+
+/// Whether item <param path> (`fn/<hash>.json`) decodes as JSON into its type.
+let json(dir: String, path: String): Bool =
+  match Stdlib.Cli.File.readText(dir + "/" + path) with
+  | Error(_) -> false
+  | Ok(t) ->
+    match Stdlib.List.head(Stdlib.String.split(path, "/")) with
+    | Some("fn") -> Stdlib.Result.isOk(Stdlib.Json.parse<LanguageTools.ProgramTypes.PackageFn.PackageFn>(t))
+    | Some("type") -> Stdlib.Result.isOk(Stdlib.Json.parse<LanguageTools.ProgramTypes.PackageType.PackageType>(t))
+    | Some("value") -> Stdlib.Result.isOk(Stdlib.Json.parse<LanguageTools.ProgramTypes.PackageValue.PackageValue>(t))
+    | Some("trait") -> Stdlib.Result.isOk(Stdlib.Json.parse<LanguageTools.ProgramTypes.Trait.Trait>(t))
+    | _ -> Stdlib.Result.isOk(Stdlib.Json.parse<List<Interpreter.Impl>>(t))
+
+
+let bin(dir: String, path: String): Bool =
+  match Stdlib.Cli.File.readBytes(dir + "/" + Stdlib.String.dropLast(path, 5) + ".bin") with
+  | Error(_) -> false
+  | Ok(b) ->
+    let (_, next) = decode(b, 0)
+    next == Builtin.bytesLength(b)
+
+
+let once(mode: String, dir: String, paths: List<String>): Int64 =
+  paths
+  |> Stdlib.List.filter(fun p ->
+    match mode with
+    | "read" -> Stdlib.Result.isOk(Stdlib.Cli.File.readText(dir + "/" + p))
+    | "readbytes" ->
+      Stdlib.Result.isOk(Stdlib.Cli.File.readBytes(dir + "/" + Stdlib.String.dropLast(p, 5) + ".bin"))
+    | "json" -> json(dir, p)
+    | "bin" -> bin(dir, p)
+    | _ -> Stdlib.List.length(Darklang.Rm2.FormatBenchBaked.items()) > 0)
+  |> Stdlib.List.length
+
+
+let repeat(mode: String, dir: String, paths: List<String>, reps: Int64, ok: Int64): Int64 =
+  if reps == 0 then ok else repeat(mode, dir, paths, reps - 1, once(mode, dir, paths))
+
+
+/// `main <mode> <store dir> <items list> <reps>`: mode read, readbytes, json, bin or baked.
+let main(args: List<String>): Int64 =
+  match args with
+  | [ mode, dir, list, reps ] ->
+    let paths =
+      Stdlib.Cli.File.readText(list)
+      |> Stdlib.Result.withDefault("")
+      |> Stdlib.String.splitOnNewline
+      |> Stdlib.List.filter(fun l -> l != "")
+
+    let n = Stdlib.Int64.parse(reps) |> Stdlib.Result.withDefault(1)
+    let ok = repeat(mode, dir, paths, n, 0)
+    Stdlib.printLine($"{mode}: {Stdlib.display(ok)} of {Stdlib.display(Stdlib.List.length(paths))} ok, {reps} times")
+    0
+  | _ ->
+    Stdlib.printLine("usage: main <read|readbytes|json|bin|baked> <store dir> <items list> <reps>")
+    2
