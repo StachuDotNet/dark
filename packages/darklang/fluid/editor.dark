@@ -1694,7 +1694,55 @@ let soloTupleAncestor(st: State, from: Path): Option<Path> =
 /// Deciding again once the operator is complete means rotating rather than re-wrapping, because the tree
 /// already exists: `a == (b && r)` becomes `(a == b) && r`. Standard left rotation, repeated while the
 /// parent still binds at least as tightly, which is the same test `reassocTarget` makes on the way in.
-let reassocGrown(st: State, opPath: Path): (State * Path) =
+let reassocGrown(st: State, opPath: Path): (State * Path) = reassocGrownLeft(st, opPath)
+
+
+/// `reassocGrown`, and first the mirror rotation when <param climbed> says the operator's first
+/// character was wrapped around an infix it climbed out of (rather than one closed with `)`).
+let reassocGrownTyped(st: State, opPath: Path, climbed: Bool): (State * Path) =
+  if climbed then
+    match rotateGrownRight(st, opPath) with
+    | Some((st1, path1)) -> reassocGrownTyped(st1, path1, true)
+    | None -> reassocGrownLeft(st, opPath)
+  else
+    reassocGrownLeft(st, opPath)
+
+
+/// The mirror case: the operator was wrapped AROUND an infix on its left because its first
+/// character bound looser, and the whole operator binds tighter, or as tightly and to the right.
+/// `2 ** 3 *` wrapped as `(2 ** 3) * _`; the second `*` makes it `2 ** (3 ** _)`.
+let rotateGrownRight(st: State, opPath: Path): Option<(State * Path)> =
+  match nodeAtPath(st.root, opPath) with
+  | Some(n) ->
+    match operandsOf(st.reg, n) with
+    | Some(ops) ->
+      match Node.slot(n, ops.left) |> Stdlib.Option.andThen(fun sl -> Slot.node(sl)) with
+      | Some(l) ->
+        match operandsOf(st.reg, l) with
+        | Some(lOps) ->
+          let (newPow, newRight) =
+            Project.infixPowerOf(Node.text(n, ops.op) |> Stdlib.Option.withDefault("+"))
+
+          let (lPow, _) =
+            Project.infixPowerOf(Node.text(l, lOps.op) |> Stdlib.Option.withDefault("+"))
+
+          if lPow < newPow || (lPow == newPow && newRight) then
+            match Node.slot(l, lOps.right) with
+            | Some(lRight) ->
+              let inner = Node.setField(n, ops.left, Field.One(lRight))
+              let rotated = Node.setField(l, lOps.right, Field.One(Slot.Filled(inner)))
+              let st1 = commit(st, [ Edit.Replace(opPath, Slot.Filled(rotated)) ], st.caret)
+              Some((st1, Path.child(opPath, lOps.right)))
+            | None -> None
+          else
+            None
+        | None -> None
+      | None -> None
+    | None -> None
+  | None -> None
+
+
+let reassocGrownLeft(st: State, opPath: Path): (State * Path) =
   match Path.parent(opPath), nodeAtPath(st.root, opPath) with
   | Some(parentPath), Some(n) ->
     match Path.last(opPath), nodeAtPath(st.root, parentPath) with
@@ -1719,7 +1767,7 @@ let reassocGrown(st: State, opPath: Path): (State * Path) =
             let newLeft = Node.setField(pn, pOps.right, Field.One(myLeft))
             let rotated = Node.setField(n, ops.left, Field.One(Slot.Filled(newLeft)))
             let st1 = commit(st, [ Edit.Replace(parentPath, Slot.Filled(rotated)) ], st.caret)
-            reassocGrown(st1, parentPath)
+            reassocGrownLeft(st1, parentPath)
           else
             (st, opPath)
         | _ -> (st, opPath)
@@ -3232,7 +3280,15 @@ let typeOneRaw(st: State, c: String): State =
                   { caret with offset = caret.offset + Stdlib.String.length(c) })
 
               // The operator is only now complete, so this is the first moment its real power is known.
-              let (settled, opPath) = reassocGrown(grown, caret.node)
+              // Before its first character, was the caret INSIDE what it wrapped (typing `2 ** 3 *`), or
+              // just after a closed group (`(2 ** 3) *`)? Only the first may regroup to the right.
+              let climbed =
+                match Stdlib.List.head(st.history) with
+                | Some(before) ->
+                  before.caret.node != caret.node && Path.isPrefixOf(caret.node, before.caret.node)
+                | None -> false
+
+              let (settled, opPath) = reassocGrownTyped(grown, caret.node, climbed)
               { settled with caret = Caret.inText(opPath, slot, Stdlib.String.length(updated)) }
           else if rule.opSlot == rule.nextSlot then
             // The op-slot IS the destination (a field name after `.`): type into it normally.

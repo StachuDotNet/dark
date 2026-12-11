@@ -686,10 +686,10 @@ module Precedence =
           Fixtures.program([ "1", "+", "2", "+", "3", "<Esc>" ]),
           "1 + 2 + 3")
 
-        // CLEANUP `**` is right-associative and the printer writes `2 ** 3 ** 2`; typing nests it left.
+        // `**` is right-associative, and typing it groups that way
         Stdlib.Test.equal(
           Fixtures.program([ "2", "*", "*", "3", "*", "*", "2", "<Esc>" ]),
-          "(2 ** 3) ** 2")
+          "2 ** 3 ** 2")
 
         // `^` is xor, and chains to the left like the other bitwise operators.
         Stdlib.Test.equal(

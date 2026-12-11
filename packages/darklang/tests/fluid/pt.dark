@@ -5345,6 +5345,14 @@ module APipeStageHasACharacterRule =
           APipeStageHasACharacterRule.typedAsWritten("Stdlib.List.fold(xs, 0, (+))"),
           "Stdlib.List.fold(xs, 0, fun(a, b) -> a + b)")
 
+        // `**` groups to the right; its first `*` wraps the way `*` would, and the second regroups
+        // it, unless what it wrapped was closed with `)`
+        Stdlib.Test.equal(APipeStageHasACharacterRule.typedAsWritten("2 ** 3 ** 2"), "2 ** 3 ** 2")
+
+        Stdlib.Test.equal(APipeStageHasACharacterRule.typedAsWritten("(2 ** 3) ** 2"), "(2 ** 3) ** 2")
+
+        Stdlib.Test.equal(APipeStageHasACharacterRule.typedAsWritten("(a + b) ** 2"), "(a + b) ** 2")
+
         Stdlib.Test.equal(
           APipeStageHasACharacterRule.typedAsWritten("\"say \\\"hi\\\"\""),
           "\"say \\\"hi\\\"\"")
