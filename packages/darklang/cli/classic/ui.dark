@@ -430,7 +430,7 @@ val page: String =
 <button onclick="$('#importFile').click()">Import Classic canvas</button><input type="file" id="importFile" accept=".json" style="display:none" onchange="importCanvas(this.files[0])">
 <span class="muted" id="hostinfo"></span>
 <span style="flex:1"></span>
-<span class="muted">Ctrl-K: new / goto · in code: Esc NAV, v value, : actions; saves as you type</span></div>
+<span class="muted">Ctrl-K: new / goto · in code: Esc NAV, v value, e extract, : actions; saves as you type</span></div>
 <div id="side"></div>
 <div id="canvas"><div id="world"></div></div>
 <div id="docs" onclick="this.style.display='none'"><pre id="docsOut"></pre></div>

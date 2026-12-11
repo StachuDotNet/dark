@@ -715,10 +715,124 @@ let keyPress(state: AppState, id: String, k: Stdlib.Cli.UI.Widget.KeyPress): Res
   | Some(s0) ->
     let s = refreshValues(s0)
     let st = toState(s)
-    if k.char == Some("v") && Stdlib.Bool.not(k.modifiers.ctrl) && st.mode == Darklang.Fluid.Editor.Mode.Nav && Stdlib.Bool.not(st.paletteOpen) then
+    let nav = Stdlib.Bool.not(k.modifiers.ctrl) && st.mode == Darklang.Fluid.Editor.Mode.Nav && Stdlib.Bool.not(st.paletteOpen)
+    if k.char == Some("v") && nav then
       Ok(view(id, s, st, true, evaluateHere(s, st)))
+    else if k.char == Some("e") && nav then
+      let st2 = extractVariable(st)
+      let s2 = fromState(s, st2)
+      store(id, s2)
+      Ok(view(id, s2, st2, false, ""))
     else
       applyKey(state, id, s, st, k)
+
+
+/// Classic's "extract variable": the expression at the caret becomes `let <name> = <expr>` at the
+/// nearest place a statement can go above it, and the expression becomes `<name>`.
+let extractVariable(st: Darklang.Fluid.Editor.State): Darklang.Fluid.Editor.State =
+  let isExpr(n: Darklang.Fluid.Node): Bool = n.kind.typ == (Darklang.Fluid.PT.exprKind("EUnit")).typ
+  let ofCase(n: Darklang.Fluid.Node, c: String): Bool = n.kind == Darklang.Fluid.PT.exprKind(c)
+
+  let names(n: Darklang.Fluid.Node): List<String> =
+    n.fields
+    |> Stdlib.List.map(fun f ->
+      match Stdlib.Tuple2.second(f) with
+      | Text(t) -> if Stdlib.Tuple2.first(f) == "name" then [ t ] else []
+      | One(Filled(c)) -> names(c)
+      | Many(slots, _) ->
+        slots
+        |> Stdlib.List.map(fun sl ->
+          match sl with
+          | Filled(c) -> names(c)
+          | _ -> [])
+        |> Stdlib.List.flatten
+      | _ -> [])
+    |> Stdlib.List.flatten
+
+  // a statement can go where an expression is a body: of a let, lambda, arm, branch, or the fn
+  let isBodyStep(parent: Darklang.Fluid.Node, step: Darklang.Fluid.Step): Bool =
+    match step with
+    | Into(slot) ->
+      (ofCase(parent, "ELet") && slot == "body")
+      || (ofCase(parent, "ELambda") && slot == "body")
+      || (ofCase(parent, "EStatement") && slot == "next")
+      || (ofCase(parent, "EIf") && slot == "then")
+      || slot == "rhs"
+      || slot == "expr"
+      || Stdlib.Bool.not(isExpr(parent))
+    | Item(_, _) -> false
+
+  let path = st.caret.node
+  match Darklang.Fluid.nodeAtPath(st.root, path) with
+  | Some(target) when isExpr(target) ->
+    let used = match st.root with
+               | Filled(r) -> names(r)
+               | _ -> []
+
+    // named after what it is: `s.email` gives `email`, `DB.getAll(...)` gives `getAll`
+    let textIn(n: Darklang.Fluid.Node, field: String): String =
+      Darklang.Fluid.Node.text(n, field) |> Stdlib.Option.withDefault("")
+
+    let lastPart(t: String): String =
+      Stdlib.String.split(t, ".") |> Stdlib.List.last |> Stdlib.Option.withDefault("")
+
+    let stem =
+      if ofCase(target, "ERecordFieldAccess") then
+        textIn(target, "field")
+      else if ofCase(target, "EApply") then
+        match Darklang.Fluid.Node.slot(target, "fn") with
+        | Some(Filled(f)) -> lastPart(textIn(f, "name"))
+        | _ -> ""
+      else if ofCase(target, "EVariable") then
+        textIn(target, "name")
+      else
+        ""
+
+    let stem = if stem == "" then "value" else stem
+    let name =
+      Stdlib.List.range(1, 50)
+      |> Stdlib.List.map(fun i -> if i == 1 then stem else stem + Stdlib.display(i))
+      |> Stdlib.List.findFirst(fun nm -> Stdlib.Bool.not(Stdlib.List.contains(used, nm)))
+      |> Stdlib.Option.withDefault(stem)
+
+    let at =
+      Stdlib.List.range(1, Stdlib.List.length(path))
+      |> Stdlib.List.reverse
+      |> Stdlib.List.findFirst(fun k ->
+        let q = Stdlib.List.take(path, k)
+        match Darklang.Fluid.nodeAtPath(st.root, Stdlib.List.take(path, k - 1)), Stdlib.List.last(q), Darklang.Fluid.nodeAtPath(st.root, q) with
+        | Some(parent), Some(step), Some(here) -> isExpr(here) && isBodyStep(parent, step)
+        | _ -> false)
+      |> Stdlib.Option.map(fun k -> Stdlib.List.take(path, k))
+
+    match at with
+    | Some(q) ->
+      let use = Darklang.Fluid.PT.toDoc(LanguageTools.ProgramTypes.Expr.EVariable(Darklang.Fluid.PT.gid(), name))
+      let root1 = Darklang.Fluid.Edit.applyAll(st.root, [ Darklang.Fluid.Edit.Replace(path, Darklang.Fluid.Slot.Filled(use)) ])
+      match Darklang.Fluid.nodeAtPath(root1, q) with
+      | Some(body) ->
+        let letNode =
+          Darklang.Fluid.Node.make(
+            Darklang.Fluid.PT.exprKind("ELet"),
+            [ ("pat", Darklang.Fluid.Field.One(Darklang.Fluid.Slot.Filled(Darklang.Fluid.PT.letPatToDoc(LanguageTools.ProgramTypes.LetPattern.LPVariable(Darklang.Fluid.PT.gid(), name)))))
+              ("type", Darklang.Fluid.Field.Many([], Darklang.Fluid.PT.Types.typeExpect("type")))
+              ("value", Darklang.Fluid.Field.One(Darklang.Fluid.Slot.Filled(target)))
+              ("body", Darklang.Fluid.Field.One(Darklang.Fluid.Slot.Filled(body))) ])
+
+        let caret = Darklang.Fluid.Caret.inText(Darklang.Fluid.Path.child(q, "pat"), "name", Stdlib.String.length(name))
+        let st1 =
+          Darklang.Fluid.Editor.commit(
+            st,
+            [ Darklang.Fluid.Edit.Replace(path, Darklang.Fluid.Slot.Filled(use))
+              Darklang.Fluid.Edit.Replace(q, Darklang.Fluid.Slot.Filled(letNode)) ],
+            caret)
+
+        { st1 with
+            mode = Darklang.Fluid.Editor.Mode.Insert
+            message = "extracted as " + name }
+      | None -> st
+    | None -> { st with message = "no place above this for a let" }
+  | _ -> { st with message = "put the caret on an expression to extract it" }
 
 
 /// Classic saved as you typed. Called after a pause in typing: saves when the code is complete,
