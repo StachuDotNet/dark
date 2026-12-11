@@ -21,6 +21,7 @@ body{margin:0;font:13px/1.4 "Source Sans Pro",-apple-system,system-ui,sans-serif
 .sec h4 button{font-size:11px;padding:0 6px;border-radius:50%;width:18px;height:18px;line-height:14px}
 .item{padding:2px 6px;border-radius:2px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--grey8);font-family:monaco,"Fira Mono",monospace;font-size:12px}
 .item:hover{color:var(--yellow)}
+details.sec summary{list-style:none;cursor:pointer}details.sec summary h4{display:inline}details.sec summary::-webkit-details-marker{display:none}
 .item.nf{display:flex;align-items:center;gap:4px}.item.nf .t{flex:1;overflow:hidden;text-overflow:ellipsis}
 .tl{position:absolute;width:540px;background:var(--black2);border-radius:3px;box-shadow:0 1px 4px #0006}
 .tl.sel{box-shadow:0 0 0 1px var(--blue),0 1px 6px #000a}
@@ -125,7 +126,10 @@ function label(t){
 function renderSide(){
   // the sidebar comes rendered from Dark (Classic.Side); only the canvas picker is drawn here
   const s = state;
+  // a redraw keeps what was opened
+  const opened = [...document.querySelectorAll("#side details")].map(d => d.open);
   $("#side").innerHTML = s.side;
+  document.querySelectorAll("#side details").forEach((d, i) => { if(opened[i]) d.open = true });
   $("#hostinfo").textContent = "serving at http://"+canvasHost()+"/";
   const sel = $("#canvasSel");
   sel.innerHTML = s.canvases.map(c=>'<option'+(c==canvasName?' selected':'')+'>'+c+'</option>').join("");

@@ -574,8 +574,18 @@ let api(state: AppState, req: Stdlib.Http.Request, segs: List<String>): Stdlib.H
       let r = Darklang.Cli.Classic.Model.redo(state, canvas, t)
       message(r.ok, stripAnsi(r.output)))
   | "POST", ["c", canvas, "docs"] ->
-    let saved = Darklang.Cli.Classic.Model.runCommand(state, "view", [ body.name ])
-    message(saved.ok, stripAnsi(saved.output))
+    // read from the store here: `dark view` would need the CLI's profile files, which serving does
+    // not get to read
+    let found =
+      LanguageTools.PackageManager.Function.find(
+        state.currentBranchId,
+        LanguageTools.ProgramTypes.parsePackageLocation(body.name))
+      |> Stdlib.Option.andThen(fun h -> LanguageTools.PackageManager.Function.get(h))
+
+    match found with
+    | Some(fn) ->
+      message(true, PrettyPrinter.ProgramTypes.packageFn(PrettyPrinter.ProgramTypes.Context.forBranch(state.currentBranchId), fn))
+    | None -> message(false, "no function " + body.name)
   | "POST", ["c", canvas, "db"] ->
     json<DbRows>(DbRows { rows = Darklang.Classic.DB.rows(Darklang.Classic.db(canvas, body.name)) })
   | _ -> Stdlib.Http.responseWithText(404, "no such API route")

@@ -67,6 +67,28 @@ let toplevels(v: Darklang.Cli.Classic.Server.CanvasView, kind: String): List<Std
     item(call("focusTl", [ t.id ]), Stdlib.List.prepend(note, Stdlib.Html.text(label(t)))))
 
 
+/// Classic's Packages section: here, what canvas code calls (`Darklang.Classic` and its `DB`), read
+/// from the store, each opening its docs.
+let packages(): List<Stdlib.Html.Node> =
+  let fnsIn(path: List<String>): List<String> =
+    let query =
+      LanguageTools.ProgramTypes.Search.SearchQuery
+        { currentModule = path
+          text = ""
+          searchDepth = LanguageTools.ProgramTypes.Search.SearchDepth.OnlyDirectDescendants
+          entityTypes = [ LanguageTools.ProgramTypes.Search.EntityType.Fn ]
+          exactMatch = false }
+
+    (LanguageTools.PackageManager.Search.search(SCM.Branch.mainBranchId, query)).fns
+    |> Stdlib.List.map(fun f -> Stdlib.String.join(Stdlib.List.append(path, f.location.name), "."))
+    |> Stdlib.List.filter(fun name -> Stdlib.Bool.not(Stdlib.String.contains(name, "._")))
+    |> Stdlib.List.sort
+
+  Stdlib.List.concat(fnsIn([ "Darklang", "Classic" ]), fnsIn([ "Darklang", "Classic", "DB" ]))
+  |> Stdlib.List.map(fun name ->
+    item(call("docs", [ name ]), [ Stdlib.Html.text(Stdlib.String.replaceAll(name, "Darklang.", "")) ]))
+
+
 let render(v: Darklang.Cli.Classic.Server.CanvasView): Stdlib.Html.Node =
   let notFounds =
     v.notFounds
@@ -118,7 +140,11 @@ let render(v: Darklang.Cli.Classic.Server.CanvasView): Stdlib.Html.Node =
       section("404s", "", notFounds, "none", [])
       section("Static assets", "", statics, "dark classic static " + v.name + " FILE", [])
       section("Secret keys", "", secrets, "", [ button("addSecret()", "", "Add secret key") ])
-      section("Deleted", "", deleted, "none", []) ])
+      section("Deleted", "", deleted, "none", [])
+      Stdlib.Html.htmlTagNode(
+        "details",
+        [ ("class", Some("sec")) ],
+        Stdlib.List.prepend(packages(), Stdlib.Html.htmlTagNode("summary", [], [ Stdlib.Html.h4([], [ Stdlib.Html.text("Packages") ]) ]))) ])
 
 
 let option(value: String, selected: Bool): Stdlib.Html.Node =
