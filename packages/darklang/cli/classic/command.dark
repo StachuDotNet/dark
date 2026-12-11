@@ -48,14 +48,18 @@ let specFrom(words: List<String>): Result<Darklang.Classic.Spec, String> =
   | _ -> Error("add <canvas> http <METHOD> <route> | cron <name> <interval> | worker|repl|fn|type|db <name>")
 
 
-let describe(t: Darklang.Classic.Toplevel): String =
+/// "GET /hello", "tick (Daily)", "welcome"
+let describeShort(t: Darklang.Classic.Toplevel): String =
   let (kind, method, route, name, interval) = Darklang.Cli.Classic.Server.kindOf(t.spec)
-  let what =
-    match kind with
-    | "http" -> $"{method} {route}"
-    | "cron" -> $"{name} ({interval})"
-    | _ -> name
+  match kind with
+  | "http" -> $"{method} {route}"
+  | "cron" -> $"{name} ({interval})"
+  | _ -> name
 
+
+let describe(t: Darklang.Classic.Toplevel): String =
+  let (kind, _, _, _, _) = Darklang.Cli.Classic.Server.kindOf(t.spec)
+  let what = describeShort(t)
   $"{Stdlib.String.padEnd(Stdlib.String.toUppercase(kind), ' ', 9)}{Stdlib.String.padEnd(what, ' ', 28)}{t.fnName}"
 
 
@@ -300,6 +304,15 @@ let execute(state: AppState, args: List<String>): AppState =
   | ["code", canvas, name] ->
     withToplevel(state, canvas, name, fun t ->
       say([ Darklang.Cli.Classic.Model.source(state, canvas, t) ])
+      match Darklang.Cli.Classic.Model.load(canvas) with
+      | Some(c) ->
+        let users =
+          Darklang.Cli.Classic.Server.usedBy(c, t)
+          |> Stdlib.List.filterMap(fun id -> Darklang.Cli.Classic.Model.find(canvas, id))
+          |> Stdlib.List.map(fun u -> Stdlib.String.trim(describeShort(u)))
+
+        if users == [] then () else say([ "", "used in: " + Stdlib.String.join(users, ", ") ])
+      | None -> ()
       state)
   | ["live", canvas, name] ->
     withToplevel(state, canvas, name, fun t ->

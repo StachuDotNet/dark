@@ -201,7 +201,9 @@ type TlView =
     code: String
     pending: Int64
     paused: Bool
-    count: Int64 }
+    count: Int64
+    /// the toplevels that call this function or use this type or datastore (Classic's "used in")
+    usedBy: List<String> }
 
 
 type CanvasView =
@@ -242,6 +244,33 @@ let specOf(b: Body): Result<Darklang.Classic.Spec, String> =
   | other -> Error($"unknown kind {other}")
 
 
+let usedBy(canvas: Darklang.Classic.Canvas, t: Toplevel): List<String> =
+  let at(name: String): LanguageTools.ProgramTypes.PackageLocation =
+    LanguageTools.ProgramTypes.parsePackageLocation(Darklang.Cli.Classic.Model.fullName(canvas.name, name))
+
+  let targets =
+    match t.spec with
+    | Function(_) -> [ (at(t.fnName), LanguageTools.ProgramTypes.ItemKind.Fn) ]
+    | UserType(_) -> [ (at(t.fnName), LanguageTools.ProgramTypes.ItemKind.Type) ]
+    | Datastore(_) ->
+      [ (at(t.fnName), LanguageTools.ProgramTypes.ItemKind.Value)
+        (at(Darklang.Classic.pascal(t.fnName) + "Row"), LanguageTools.ProgramTypes.ItemKind.Type) ]
+    | _ -> []
+
+  if targets == [] then
+    []
+  else
+    let names =
+      SCM.Deps.dependentsFor(SCM.PackageOps.currentBranch(), targets)
+      |> Stdlib.List.map(fun d ->
+        let (_, location, _) = d
+        location.name)
+
+    canvas.toplevels
+    |> Stdlib.List.filter(fun other -> other.id != t.id && Stdlib.List.contains(names, other.fnName))
+    |> Stdlib.List.map(fun other -> other.id)
+
+
 let tlView(state: AppState, canvas: Darklang.Classic.Canvas, t: Toplevel, withCode: Bool): TlView =
   let (kind, method, route, name, interval) = kindOf(t.spec)
   let count =
@@ -262,7 +291,8 @@ let tlView(state: AppState, canvas: Darklang.Classic.Canvas, t: Toplevel, withCo
       code = if withCode then Darklang.Cli.Classic.Model.source(state, canvas.name, t) else ""
       pending = Darklang.Cli.Classic.Exec.pending(canvas.name, t)
       paused = Stdlib.List.contains(canvas.paused, t.id)
-      count = count }
+      count = count
+      usedBy = if withCode then usedBy(canvas, t) else [] }
 
 
 /// Classic redacted secrets wherever the editor showed a value; so does this, by value.
