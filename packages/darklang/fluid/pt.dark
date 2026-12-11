@@ -5025,9 +5025,14 @@ module Types =
           simpleType(
             "TFn",
             [ Piece.Group(
-                [ Piece.Punct("(")
-                  Piece.ParenIfEach("args", [ Piece.Punct(","), Piece.Line ], isFnType)
-                  Piece.Punct(")")
+                // one argument is written bare, `'a -> Bool`, as the printer does
+                [ Piece.Choose(
+                    "args",
+                    fun n -> Stdlib.List.length(Node.items(n, "args")) == 1,
+                    [ Piece.ParenIfEach("args", [ Piece.Punct(","), Piece.Line ], isFnType) ],
+                    [ Piece.Punct("(")
+                      Piece.ParenIfEach("args", [ Piece.Punct(","), Piece.Line ], isFnType)
+                      Piece.Punct(")") ])
                   Piece.Space
                   Piece.Punct("->")
                   Piece.Line
@@ -5103,6 +5108,17 @@ module Fn =
       Node.make(paramKind(), [ text("name", p.name), one("type", Types.toDoc(p.typ)) ])
 
 
+  /// The type variables the parameters and return type use, in order: what the parser fills in
+  /// when `<'a>` is left off, so the printer leaves it off then, and so does the drawing.
+  let implicitTypeParams(
+    ps: List<LanguageTools.ProgramTypes.PackageFn.Parameter>,
+    ret: LanguageTools.ProgramTypes.TypeReference)
+    : List<String> =
+    ps
+    |> Stdlib.List.fold([], fun(acc, p) -> PrettyPrinter.ProgramTypes.typeVariables(acc, p.typ))
+    |> (fun acc -> PrettyPrinter.ProgramTypes.typeVariables(acc, ret))
+
+
   /// A function as a document. `name` is seeded from the item's location; `_hash`, typeParams and
   /// description are carried opaquely so a save can rebuild the whole PackageFn.
   let toDoc(name: String, fn: PackageFn): Node =
@@ -5117,7 +5133,11 @@ module Fn =
         // spell a type param the same way, and one spec means they can't drift apart.
         many(
           "typeParams",
-          fn.typeParams |> Stdlib.List.map(fun tp -> TypeDecl.paramToDoc(tp)),
+          (if Stdlib.List.isEmpty(fn.bounds) && fn.typeParams == implicitTypeParams(fn.parameters, fn.returnType) then
+             []
+           else
+             fn.typeParams)
+          |> Stdlib.List.map(fun tp -> TypeDecl.paramToDoc(tp)),
           TypeDecl.paramExpect())
 
         many("params", fn.parameters |> Stdlib.List.map(fun p -> paramToDoc(p)), paramExpect())
@@ -5175,6 +5195,7 @@ module Fn =
 
     match params, ret, body, tps with
     | Ok(ps), Ok(r), Ok(b), Ok(tp) ->
+      let tp = if tp == [] then implicitTypeParams(ps, r) else tp
       Ok(
         (
           textOf(n, "name"),

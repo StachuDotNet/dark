@@ -185,7 +185,8 @@ module SaveFidelity =
 
 
 module TypeParamsAreOnScreen =
-  // A generic function is written `let map<'a, 'b> (...)`. The type params were carried opaquely on the
+  // A generic function is written `let map<'a, 'b> (...)` when the order says something; left off,
+  // the parser fills them in from the order of use. The type params were carried opaquely on the
   // original record, so they survived a save but were INVISIBLE while you edited -- the signature on
   // screen wasn't the signature. They're drawn now, and read back, so editing one is possible at all.
   // (The node is TypeDecl's TypeParam: a declaration and a function spell a type param the same way, and
@@ -208,7 +209,17 @@ module TypeParamsAreOnScreen =
             70,
             Fluid.Slot.Filled(
               Fluid.PT.Fn.toDoc("conv", TypeParamsAreOnScreen.generic()))),
-          "let conv<'a, 'b>(n: 'a): 'b =\n  n + 1")
+          "let conv(n: 'a): 'b =\n  n + 1")
+
+        // Drawn when they say something: here the order differs from the order of use, so they are
+        // not what the parser would fill in, and the printer writes them too.
+        Stdlib.Test.equal(
+          Fluid.Debug.render(
+            Fixtures.reg(),
+            70,
+            Fluid.Slot.Filled(
+              Fluid.PT.Fn.toDoc("conv", { TypeParamsAreOnScreen.generic() with typeParams = [ "b", "a" ] }))),
+          "let conv<'b, 'a>(n: 'a): 'b =\n  n + 1")
 
         // No params, no angle brackets -- an empty list draws nothing rather than an empty `<>`.
         // CLEANUP the move to call syntax changed this; it was "let inc(n: Int): Int =\n  n + 1"
@@ -263,24 +274,24 @@ module MatchesThePrinterExactly =
       [ // CLEANUP the move to call syntax changed this; it was "same"
         Stdlib.Test.equal(
           MatchesThePrinterExactly.printedVsDrawn("Darklang.Stdlib.Option.map"),
-          "DIFFERENT:\n/// If <param option> is {{Some <var value>}}, returns {{fn <var value>}}. The\n/// lambda <fn fn> is applied to <var value> and the result is wrapped in\n/// {{Some}}. Otherwise, returns {{None}}\nlet map<'a, 'b>(option: Option<'a>, fn: ('a) -> 'b): Option<'b> =\n  match option with\n  | Some(v) -> Option.Some(fn(v))\n  | None -> Option.None")
+          "DIFFERENT:\n/// If <param option> is {{Some <var value>}}, returns {{fn <var value>}}. The\n/// lambda <fn fn> is applied to <var value> and the result is wrapped in\n/// {{Some}}. Otherwise, returns {{None}}\nlet map(option: Option<'a>, fn: ('a) -> 'b): Option<'b> =\n  match option with\n  | Some(v) -> Option.Some(fn(v))\n  | None -> Option.None")
 
         // CLEANUP the move to call syntax changed this; it was "same"
         Stdlib.Test.equal(
           MatchesThePrinterExactly.printedVsDrawn(
             "Darklang.Stdlib.Option.andThen"),
-          "DIFFERENT:\n/// If <param option> is {{Some <var value>}}, returns {{fn <var value>}}. The\n/// lambda <fn fn> is applied to <var value> and the result is wrapped in\n/// {{Some}}. Otherwise, returns {{None}}\nlet andThen<'a, 'b>(option: Option<'a>, fn: ('a) -> Option<'b>): Option<'b> =\n  match option with\n  | Some(v) -> fn(v)\n  | None -> Option.None")
+          "DIFFERENT:\n/// If <param option> is {{Some <var value>}}, returns {{fn <var value>}}. The\n/// lambda <fn fn> is applied to <var value> and the result is wrapped in\n/// {{Some}}. Otherwise, returns {{None}}\nlet andThen(option: Option<'a>, fn: ('a) -> Option<'b>): Option<'b> =\n  match option with\n  | Some(v) -> fn(v)\n  | None -> Option.None")
 
         // CLEANUP the move to call syntax changed this; it was "same"
         Stdlib.Test.equal(
           MatchesThePrinterExactly.printedVsDrawn(
             "Darklang.Stdlib.List.length"),
-          "DIFFERENT:\n/// Returns the number of values in <param list>\n/// Takes O(1) time.\nlet length<'a>(list: List<'a>): Int64 =\n  Builtin.listLength(list)")
+          "same")
 
         // CLEANUP the move to call syntax changed this; it was "same"
         Stdlib.Test.equal(
           MatchesThePrinterExactly.printedVsDrawn("Darklang.Stdlib.List.head"),
-          "DIFFERENT:\n/// Returns {{Some}} the head (first value) of a list.\n/// Returns {{None}} if the list is empty.\n/// Takes O(1) time.\nlet head<'a>(list: List<'a>): Option<'a> =\n  match list with\n  | [] -> Option.None\n  | [head, ...] -> Option.Some(head)")
+          "DIFFERENT:\n/// Returns {{Some}} the head (first value) of a list.\n/// Returns {{None}} if the list is empty.\n/// Takes O(1) time.\nlet head(list: List<'a>): Option<'a> =\n  match list with\n  | [] -> Option.None\n  | [head, ...] -> Option.Some(head)")
 
         Stdlib.Test.equal(
           MatchesThePrinterExactly.printedVsDrawn(
@@ -404,12 +415,12 @@ module DocCommentsAreShown =
         // CLEANUP the move to call syntax changed this; it was "same"
         Stdlib.Test.equal(
           DocCommentsAreShown.realWithDocs("Darklang.Stdlib.Option.map"),
-          "DIFFERENT:\n/// If <param option> is {{Some <var value>}}, returns {{fn <var value>}}. The\n/// lambda <fn fn> is applied to <var value> and the result is wrapped in\n/// {{Some}}. Otherwise, returns {{None}}\nlet map<'a, 'b>(option: Option<'a>, fn: ('a) -> 'b): Option<'b> =\n  match option with\n  | Some(v) -> Option.Some(fn(v))\n  | None -> Option.None")
+          "DIFFERENT:\n/// If <param option> is {{Some <var value>}}, returns {{fn <var value>}}. The\n/// lambda <fn fn> is applied to <var value> and the result is wrapped in\n/// {{Some}}. Otherwise, returns {{None}}\nlet map(option: Option<'a>, fn: ('a) -> 'b): Option<'b> =\n  match option with\n  | Some(v) -> Option.Some(fn(v))\n  | None -> Option.None")
 
         // CLEANUP the move to call syntax changed this; it was "same"
         Stdlib.Test.equal(
           DocCommentsAreShown.realWithDocs("Darklang.Stdlib.List.length"),
-          "DIFFERENT:\n/// Returns the number of values in <param list>\n/// Takes O(1) time.\nlet length<'a>(list: List<'a>): Int64 =\n  Builtin.listLength(list)")
+          "same")
 
         // CLEANUP the move to call syntax changed this; it was "same"
         Stdlib.Test.equal(
