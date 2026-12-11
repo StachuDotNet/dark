@@ -427,7 +427,9 @@ let execute(state: AppState, args: List<String>): AppState =
         failed(state))
   | ["import", canvas, file] ->
     let imported = Darklang.Cli.Classic.Import.run(state, canvas, file)
-    say(Stdlib.List.append(imported.lines, $"{Stdlib.display(imported.added)} toplevels into {canvas}; `fix` lines saved with problems to finish by hand"))
+    let fixes = Stdlib.List.any(imported.lines, fun l -> Stdlib.String.startsWith(l, "fix"))
+    let tail = if fixes then "; `fix` lines saved with problems to finish by hand" else ""
+    say(Stdlib.List.append(imported.lines, $"{Stdlib.display(imported.added)} toplevels into {canvas}{tail}"))
     state
   | ["tick"] ->
     Darklang.Cli.Classic.Exec.tick(state)

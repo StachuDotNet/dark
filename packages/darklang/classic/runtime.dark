@@ -408,6 +408,24 @@ let toJson(value: 'a): Stdlib.AltJson.Json =
   |> Stdlib.Result.withDefault(Stdlib.AltJson.Json.Null)
 
 
+/// Classic's rail for a handler returning `Option<Response>`: `None` answers 404.
+let orNotFound(r: Stdlib.Option.Option<Stdlib.Http.Response>): Stdlib.Http.Response =
+  match r with
+  | Some(r) -> r
+  | None -> Stdlib.Http.responseWithText(404, "Not found")
+
+
+/// Classic's rail for a handler returning `Result<Response, e>`: `Error(e)` answers 500 with e.
+let orError(r: Stdlib.Result.Result<Stdlib.Http.Response, 'e>): Stdlib.Http.Response =
+  match r with
+  | Ok(r) -> r
+  | Error(e) ->
+    let text = Stdlib.Json.serialize<'e>(e)
+    match Stdlib.Json.parse<String>(text) with
+    | Ok(s) -> Stdlib.Http.responseWithText(500, s)
+    | Error(_) -> Stdlib.Http.responseWithJson(500, text)
+
+
 /// A value already turned into JSON text, answered the way `respond` answers.
 let respondJson(text: String): Stdlib.Http.Response =
   match Stdlib.Json.parse<Stdlib.Http.Response>(text) with

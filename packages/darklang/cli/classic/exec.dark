@@ -198,25 +198,42 @@ let stashed(canvas: String, id: String): Stdlib.Http.Request =
 
 
 /// Does the handler's declared return type name `Stdlib.Http.Response`
-let returnsResponse(state: AppState, canvas: String, t: Toplevel): Bool =
+/// How an HTTP handler's value becomes a response, from its declared return type: a `Response`
+/// as is, an `Option` or `Result` of one through Classic's rail, anything else through `respond`.
+let responseWrap(state: AppState, canvas: String, t: Toplevel): String =
   let at(name: String): LanguageTools.ProgramTypes.PackageLocation =
     LanguageTools.ProgramTypes.parsePackageLocation(name)
+
+  let typeHash(name: String) = LanguageTools.PackageManager.Type.find(state.currentBranchId, at(name))
 
   let fnHash =
     LanguageTools.PackageManager.Function.find(
       state.currentBranchId,
       at(Darklang.Cli.Classic.Model.fullName(canvas, t.fnName)))
 
-  let response = LanguageTools.PackageManager.Type.find(state.currentBranchId, at("Darklang.Stdlib.Http.Response"))
-  match fnHash |> Stdlib.Option.andThen(fun h -> LanguageTools.PackageManager.Function.get(h)), response with
-  | Some(fn), Some(responseHash) ->
-    match fn.returnType with
-    | TCustomType(nr, []) ->
-      match nr.resolved with
-      | Ok(r) -> r.name == LanguageTools.ProgramTypes.FQTypeName.FQTypeName.Package(responseHash)
-      | Error(_) -> false
+  let isType(tr: LanguageTools.ProgramTypes.TypeReference, name: String, arity: Int64): Bool =
+    match tr, typeHash(name) with
+    | TCustomType(nr, args), Some(h) ->
+      Stdlib.List.length(args) == arity
+      && (match nr.resolved with
+          | Ok(r) -> r.name == LanguageTools.ProgramTypes.FQTypeName.FQTypeName.Package(h)
+          | Error(_) -> false)
     | _ -> false
-  | _ -> false
+
+  let response = "Darklang.Stdlib.Http.Response"
+  match fnHash |> Stdlib.Option.andThen(fun h -> LanguageTools.PackageManager.Function.get(h)) with
+  | Some(fn) ->
+    let rt = fn.returnType
+    if isType(rt, response, 0) then
+      ""
+    else
+      match rt with
+      | TCustomType(_, [ inner ]) when isType(rt, "Darklang.Stdlib.Option.Option", 1) && isType(inner, response, 0) ->
+        "Darklang.Classic.orNotFound"
+      | TCustomType(_, [ inner, _ ]) when isType(rt, "Darklang.Stdlib.Result.Result", 2) && isType(inner, response, 0) ->
+        "Darklang.Classic.orError"
+      | _ -> "Darklang.Classic.respond"
+  | None -> "Darklang.Classic.respond"
 
 
 /// Run an HTTP handler on a stashed request; Error is the text of a failed run
@@ -235,10 +252,9 @@ let runHttp(
 
   // Classic answered with any value: text as text, anything else as JSON
   let expr =
-    if returnsResponse(state, canvas, t) then
-      call(canvas, t, args)
-    else
-      "Darklang.Classic.respond(" + call(canvas, t, args) + ")"
+    match responseWrap(state, canvas, t) with
+    | "" -> call(canvas, t, args)
+    | wrap -> wrap + "(" + call(canvas, t, args) + ")"
   let traceId = Stdlib.Uuid.generate()
   let started = Darklang.Classic.nowMs()
   let result: Result<Stdlib.Http.Response, Darklang.Cli.ExecutionError.ExecutionError> =

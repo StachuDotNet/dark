@@ -72,6 +72,7 @@ let fnName(name: Json): (String * String) =
     | None -> ("", s)
   | Array([String("Stdlib"), info]) -> (str(field(info, "module_")), str(field(info, "function_")))
   | Array([String("User"), String(n)]) -> ("User", n)
+  | Object(_) -> (str(field(name, "module_")), str(field(name, "function_")))
   | Array([String("Package"), info]) -> ("Package", str(field(info, "function_")))
   | _ -> ("", "unknown")
 
@@ -116,6 +117,9 @@ let expr(dbs: List<String>, e: Json): String =
     "let " + n + " =\n" + indentBy(go(value), "  ") + "\n" + go(body)
   | Array([String("EIf"), _, cond, thenE, elseE]) ->
     "if " + go(cond) + " then\n" + indentBy(go(thenE), "  ") + "\nelse\n" + indentBy(go(elseE), "  ")
+  // the older oplists' name for a field access
+  | Array([String("ERecordFieldAccess"), id, target, f]) ->
+    go(Json.Array([ Json.String("EFieldAccess"), id, target, f ]))
   | Array([String("EFieldAccess"), _, Array([String("EVariable"), _, String("request")]), String(f)]) ->
     match f with
     | "body" | "fullBody" -> "Darklang.Classic.body(request)"
@@ -187,8 +191,25 @@ let expr(dbs: List<String>, e: Json): String =
     "match " + go(target) + " with\n" + Stdlib.String.join(arms, "\n")
   | Array([String("EFeatureFlag"), _, String(name), _cond, oldE, _newE]) ->
     "// feature flag " + name + ": the old code runs; the new code is in the Classic export\n" + go(oldE)
+  // Classic's error rail: a railed call unwraps, and Nothing ends the handler with a 404. Here
+  // that is `?`, with the handler returning an Option (see `railed`).
+  | Array([String("EFnCall"), _, name, Array(args), Array([ String("Rail") ])]) ->
+    call(dbs, name, args) + "?"
   | Array([String("EFnCall"), _, name, Array(args), _rail]) -> call(dbs, name, args)
   | other -> "Builtin.unwrap(None) // not translated: " + Stdlib.String.first(Stdlib.AltJson.format(other), 80)
+
+
+/// Does this Classic AST put any call on the error rail?
+let railed(ast: Json): Bool =
+  Stdlib.String.contains(Stdlib.AltJson.format(ast), "[\"Rail\"]")
+
+
+let onRailType(onRail: Bool, t: String): String =
+  if onRail then "Stdlib.Option.Option<" + t + ">" else t
+
+
+let onRailWrap(onRail: Bool, code: String): String =
+  if onRail then "Stdlib.Option.Option.Some(\n" + indentBy(code, "    ") + ")" else code
 
 
 let pattern(p: Json): String =
@@ -291,6 +312,8 @@ let replay(ops: List<Json>): Replayed =
       { r with
           handlers = setIn(r.handlers, str(tlid), h)
           positions = setIn(r.positions, str(tlid), (int(field(pos, "x")), int(field(pos, "y")))) }
+    // the older oplist shape, without a position
+    | Array([String("SetHandler"), tlid, h]) -> { r with handlers = setIn(r.handlers, str(tlid), h) }
     | Array([String("MoveTL"), tlid, pos]) ->
       { r with positions = setIn(r.positions, str(tlid), (int(field(pos, "x")), int(field(pos, "y")))) }
     | Array([String("SetFunction"), f]) -> { r with fns = setIn(r.fns, str(field(f, "tlid")), f) }
@@ -388,6 +411,7 @@ let run(state: AppState, canvas: String, path: String): Imported =
       let (tlid, h) = p
       let spec = field(h, "spec")
       let body = expr(dbNames, field(h, "ast"))
+      let onRail = railed(field(h, "ast"))
       let kind = str(at(spec, 0))
       let name = str(at(spec, 1))
       let modifier = str(at(spec, 2))
@@ -417,11 +441,16 @@ let run(state: AppState, canvas: String, path: String): Imported =
               |> Stdlib.List.map(fun v -> ", " + v + ": String")
               |> Stdlib.String.join("")
 
-            "let " + fnName + "(request: Stdlib.Http.Request" + vars + "): Stdlib.Http.Response =\n  Darklang.Classic.respond(\n"
-            + indentBy(body, "    ") + ")"
+            "let " + fnName + "(request: Stdlib.Http.Request" + vars + "): "
+            + onRailType(onRail, "Stdlib.Http.Response")
+            + " =\n  "
+            + onRailWrap(onRail, "Darklang.Classic.respond(\n" + indentBy(body, "    ") + ")")
           | Worker(_) ->
-            "let " + fnName + "(event: String): String =\n  Stdlib.display(\n" + indentBy(body, "    ") + ")"
-          | _ -> "let " + fnName + "(): String =\n  Stdlib.display(\n" + indentBy(body, "    ") + ")"
+            "let " + fnName + "(event: String): " + onRailType(onRail, "String") + " =\n  "
+            + onRailWrap(onRail, "Stdlib.display(\n" + indentBy(body, "    ") + ")")
+          | _ ->
+            "let " + fnName + "(): " + onRailType(onRail, "String") + " =\n  "
+            + onRailWrap(onRail, "Stdlib.display(\n" + indentBy(body, "    ") + ")")
 
         Some(addOne((spec, posOf(tlid), code))))
 
