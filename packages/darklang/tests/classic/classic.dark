@@ -84,3 +84,11 @@ test jwt =
       |> Stdlib.Test.equal(Some(payload))
       Darklang.Classic.JWT.verifyAndExtract("other", token) |> Stdlib.Test.equal(None)
       Darklang.Classic.JWT.verifyAndExtract("x", "not.a-token") |> Stdlib.Test.equal(None) ])
+
+
+test twilioRequest =
+  Darklang.Classic.Twilio.sendTextRequest("AC1", "tok", "+15550001", "+15550002", "hi & bye")
+  |> Stdlib.Test.equal(
+    ("https://api.twilio.com/2010-04-01/Accounts/AC1/Messages.json",
+     [ ("authorization", "Basic QUMxOnRvaw=="), ("content-type", "application/x-www-form-urlencoded") ],
+     "From=%2B15550001&To=%2B15550002&Body=hi%20%26%20bye"))

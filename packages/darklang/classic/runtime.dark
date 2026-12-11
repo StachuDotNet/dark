@@ -329,6 +329,43 @@ module JWT =
     | _ -> None
 
 
+/// Classic's `Twilio::sendText`: one SMS through Twilio's REST API.
+module Twilio =
+  /// The request `sendText` makes: where it goes, its headers and its form body.
+  let sendTextRequest(
+    accountSID: String,
+    authToken: String,
+    fromNumber: String,
+    toNumber: String,
+    body: String)
+    : (String * List<(String * String)> * String) =
+    let auth = Stdlib.Base64.encodeText(accountSID + ":" + authToken)
+    let form =
+      [ ("From", fromNumber), ("To", toNumber), ("Body", body) ]
+      |> Stdlib.List.map(fun pair ->
+        let (k, v) = pair
+        k + "=" + Stdlib.Url.percentEncode(v))
+      |> Stdlib.String.join("&")
+
+    ($"https://api.twilio.com/2010-04-01/Accounts/{accountSID}/Messages.json",
+     [ ("authorization", "Basic " + auth), ("content-type", "application/x-www-form-urlencoded") ],
+     form)
+
+  /// Twilio's answer as text when it accepted the message, else what went wrong.
+  let sendText(
+    accountSID: String,
+    authToken: String,
+    fromNumber: String,
+    toNumber: String,
+    body: String)
+    : Result<String, String> =
+    let (uri, headers, form) = sendTextRequest(accountSID, authToken, fromNumber, toNumber, body)
+    match Stdlib.HttpClient.post(uri, headers, Stdlib.Utf8.encode(form)) with
+    | Ok(r) ->
+      let text = Stdlib.Utf8.decodeWithReplacement(r.body)
+      if r.statusCode >= 200 && r.statusCode < 300 then Ok(text) else Error(text)
+    | Error(e) -> Error(Stdlib.Json.serialize<Stdlib.HttpClient.RequestError>(e))
+
 // --- responses, the way Classic made them ---
 
 let text(body: String): Stdlib.Http.Response = Stdlib.Http.responseWithText(200, body)
