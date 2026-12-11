@@ -179,7 +179,7 @@ function render(){
     const d = document.createElement("div");
     d.className = "tl"+(t.kind=="http"?" m-"+t.method:""); d.id = "tl-"+t.id; d.style.left = t.x+"px"; d.style.top = t.y+"px";
     const lines = Math.max(3, t.code.split("\n").length+1);
-    const fluidOk = !["db","type"].includes(t.kind) && !textMode[t.id];
+    const fluidOk = !textMode[t.id];
     d.innerHTML = headerHtml(t)+'<div class="bd"><div class="dots" id="dots-'+t.id+'"></div><div class="main">'+
       (fluidOk ? '<div class="fluid" tabindex="0" id="fluid-'+t.id+'"><pre class="fl-doc">'+esc(t.code)+'</pre><div class="fl-menu"></div></div>' : '')+
       '<textarea spellcheck="false" id="code-'+t.id+'" rows="'+lines+'" cols="70"'+(fluidOk?' style="display:none"':'')+'></textarea>'+

@@ -10,7 +10,9 @@ module Darklang.Cli.Classic.FluidWeb
 type Session =
   { canvas: String
     tlid: String
+    /// the declaration edited: the toplevel's function, or for a datastore or type, its type
     fnName: String
+    isType: Bool
     root: Darklang.Fluid.Slot
     saved: Darklang.Fluid.Slot
     caret: Darklang.Fluid.Caret
@@ -328,12 +330,27 @@ let store(id: String, s: Session): Unit =
   Darklang.Classic.writeJson<Session>(path(id), s)
 
 
-/// Open a toplevel's function as a Fluid document. Each open is a new session.
+/// What a toplevel's Fluid document is: its function, or a datastore's row type (Classic's schema
+/// table), or a type.
+let declOf(t: Darklang.Classic.Toplevel): (String * Bool) =
+  match t.spec with
+  | Datastore(_) -> (Darklang.Classic.pascal(t.fnName) + "Row", true)
+  | UserType(_) -> (t.fnName, true)
+  | _ -> (t.fnName, false)
+
+
+let target(canvas: String, name: String, isType: Bool): Result<(Darklang.Fluid.Slot * Darklang.Fluid.App.Target), String> =
+  let full = Darklang.Cli.Classic.Model.fullName(canvas, name)
+  if isType then Darklang.Fluid.App.typeTarget(full) else Darklang.Fluid.App.fnTarget(full)
+
+
+/// Open a toplevel as a Fluid document. Each open is a new session.
 let open(canvas: String, tlid: String, width: Int64): Result<View, String> =
   match Darklang.Cli.Classic.Model.find(canvas, tlid) with
   | None -> Error("no such toplevel")
   | Some(t) ->
-    match Darklang.Fluid.App.fnTarget(Darklang.Cli.Classic.Model.fullName(canvas, t.fnName)) with
+    let (declName, isType) = declOf(t)
+    match target(canvas, declName, isType) with
     | Error(e) -> Error(e)
     | Ok((root, _)) ->
       let id = Stdlib.display(Stdlib.Uuid.generate())
@@ -343,7 +360,8 @@ let open(canvas: String, tlid: String, width: Int64): Result<View, String> =
           Session
             { canvas = canvas
               tlid = tlid
-              fnName = t.fnName
+              fnName = declName
+              isType = isType
               root = root
               saved = root
               caret = st.caret
@@ -437,9 +455,15 @@ let applyKey(
   match Darklang.Fluid.Widget.onKey(st, k) with
   | Emitted(st2, Save(root)) ->
     let location = location(s.canvas, s.fnName)
-    match Darklang.Fluid.App.fnTarget(Darklang.Cli.Classic.Model.fullName(s.canvas, s.fnName)) with
-    | Ok((_, FnBody(fn, _))) ->
-      match Darklang.Fluid.App.fnSourceFor(fn, location, root) with
+    let source =
+      match target(s.canvas, s.fnName, s.isType) with
+      | Ok((_, FnBody(fn, _))) -> Some(Darklang.Fluid.App.fnSourceFor(fn, location, root))
+      | Ok((_, TypeDef(pt, _))) -> Some(Darklang.Fluid.App.typeSourceFor(pt, location, root))
+      | _ -> None
+
+    match source with
+    | Some(made) ->
+      match made with
       | Ok((_, source)) ->
         let result = Darklang.Cli.Classic.Model.saveCode(state, s.canvas, source)
         let s2 = { fromState(s, st2) with saved = root }
@@ -449,7 +473,7 @@ let applyKey(
         let s2 = fromState(s, st2)
         store(id, s2)
         Ok(view(id, s2, st2, false, e))
-    | _ -> Error("the function is gone")
+    | None -> Error("the declaration is gone")
   | Emitted(st2, _) ->
     let s2 = fromState(s, st2)
     store(id, s2)
