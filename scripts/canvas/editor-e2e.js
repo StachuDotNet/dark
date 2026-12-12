@@ -103,6 +103,18 @@ async function http(method, p, body) {
       await until('trace dot', () => page.evaluate(id => document.querySelectorAll('#dots-' + id + ' li').length > 0, id));
       return 'GET /hello/ada -> ' + r.text;
     }],
+    ['unfinished box keeps its code', async () => {
+      const id = await omni('/draft', 'http', 'GET');
+      await keys('1'); await saved(id);
+      await keys(' +'); await sleep(2500);
+      const shown = () => page.evaluate(id => document.querySelector('#fluid-' + id + ' .fluid-tokens').textContent, id);
+      if (!(await shown()).includes('+')) throw new Error('not typed: ' + await shown());
+      // leave it for another new box, and let the canvas redraw
+      await omni('/other', 'http', 'GET');
+      await sleep(2500);
+      const after = await shown();
+      if (!after.includes('+')) throw new Error('went back to: ' + after.trim());
+    }],
     ['live value at the caret', async () => {
       const t = await tl(t => t.route == '/hello/:name');
       // a click on `name` in `"hi " + name`

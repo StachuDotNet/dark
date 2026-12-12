@@ -325,8 +325,8 @@ async function rows(id, name){
   outputs[id] = {ok:true, html: '<table><tr><th>key</th><th>value</th></tr>'+r.rows.map(x=>'<tr><td>'+esc(x.key)+'</td><td>'+esc(x.value)+'</td></tr>').join("")+'</table>'};
   select(id); renderReturn(id);
 }
-async function undo(id){ const r = await api("undo",{id}); showOut(id, r.ok, r.output.trim()); await refresh(); render() }
-async function redo(id){ const r = await api("redo",{id}); showOut(id, r.ok, r.output.trim()); await refresh(); render() }
+async function undo(id){ const r = await api("undo",{id}); showOut(id, r.ok, r.output.trim()); await refresh(); delete fluid[id]; render() }
+async function redo(id){ const r = await api("redo",{id}); showOut(id, r.ok, r.output.trim()); await refresh(); delete fluid[id]; render() }
 // the package tree in the sidebar: modules expand in place, items open read-only in #docs
 const pkgCache = {}, pkgOpen = {};
 async function pkgToggle(path){
@@ -470,9 +470,10 @@ function toggleText(id){ textMode[id] = !textMode[id]; delete fluid[id]; render(
 async function attachFluid(t){
   const el = document.getElementById("fluid-"+t.id);
   // a redraw of a box whose code has not changed keeps its session: keys typed and not yet
-  // saved stay, and so does the caret
+  // saved stay, and so does the caret. So does a box with unsaved code, even once an earlier
+  // version of it was saved: an unfinished box keeps showing what was typed
   const prev = fluid[t.id];
-  const reuse = !!(prev && prev.view && prev.code === t.code);
+  const reuse = !!(prev && prev.view && (prev.code === t.code || prev.view.dirty));
   const mine = reuse ? prev : (fluid[t.id] = {queue: Promise.resolve(), view: null, kind: t.kind, code: t.code});
   // a busy server can drop a connection: one more try before the box stays plain text
   const open = () => post("/api/c/"+canvasName+"/fluid-open", {id:t.id, x:COLS});
