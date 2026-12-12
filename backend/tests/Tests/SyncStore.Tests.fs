@@ -582,6 +582,84 @@ let aCallerWaitsForItsCallee =
       Expect.equal (fnAt b "caller") (fnAt a "caller") "the caller binds"
       Expect.equal (fnAt b "callee") (fnAt a "callee") "and so does the callee")
 
+/// The hash a <fn fnOps> list adds.
+let private hashOf (ops : List<PT.PackageOp>) : PT.Hash =
+  match ops with
+  | PT.PackageOp.AddFn fn :: _ -> fn.hash
+  | _ -> failtest "fnOps starts with the fn"
+
+let aChangeMadeAfterAReadGoesNext =
+  testCase "a change made after the changes were read goes with the next ones"
+  <| fun () ->
+    withStores 2 (fun stores ->
+      let a, b = stores[0], stores[1]
+      let start = S.cursor a
+      let _ = author a (fnOps "early" 41L)
+      let read = since a start
+      let _ = author a (fnOps "late" 42L)
+      let _ = applyAt b read
+      Expect.isNone (fnAt b "late") "the late fn wasn't in what was read"
+      let next = since a read.upTo
+      Expect.equal (List.length next.ops) 2 "it is in the next changes"
+      let _ = applyAt b next
+      Expect.equal (fnAt b "late") (fnAt a "late") "and arrives")
+
+let namesOfOneFnTravelOnTheirOwn =
+  testCase
+    "a third name for a fn under two leaves both, and an unbind takes only its own"
+  <| fun () ->
+    withStores 2 (fun stores ->
+      let a, b = stores[0], stores[1]
+      let start = S.cursor a
+      let ops = fnOps "twinA" 31L
+      let hash = hashOf ops
+      let (PT.Hash h) = hash
+      let nameAs n = PT.PackageOp.SetName(loc n, PT.Reference.PackageFn hash, None)
+      let _ = author a (ops @ [ nameAs "twinB" ])
+      let first = since a start
+      let _ = applyAt b first
+      let _ = author a [ nameAs "twinC" ]
+      let second = since a first.upTo
+      let _ = applyAt b second
+      for name in [ "twinA"; "twinB"; "twinC" ] do
+        Expect.equal (fnAt b name) (Some h) $"{name} names the fn"
+      let _ = author a [ PT.PackageOp.Unbind(loc "twinA", Some hash) ]
+      let _ = applyAt b (since a second.upTo)
+      Expect.isNone (fnAt b "twinA") "the unbound name went"
+      Expect.equal (fnAt b "twinB") (Some h) "twinB stays"
+      Expect.equal (fnAt b "twinC") (Some h) "and so does twinC")
+
+/// A peer whose clock runs ahead: what it sends sorts after anything this clock could stamp, so
+/// taking it has to move this clock past it.
+let anEditAfterAFastPeersStillWins =
+  testCase "an edit made after taking a fast-clocked peer's version still wins"
+  <| fun () ->
+    withStores 2 (fun stores ->
+      let a, b = stores[0], stores[1]
+      let start = S.cursor a
+      let ahead =
+        System.DateTime.UtcNow
+          .AddMinutes(1.0)
+          .ToString(
+            "yyyy-MM-ddTHH:mm:ss.fffZ",
+            System.Globalization.CultureInfo.InvariantCulture
+          )
+      let _ =
+        inTx a (fun ctx ->
+          LibDB.Inserts.storeAndFoldOn
+            ctx
+            PT.BranchId.Main
+            "op"
+            (fun _ -> ahead)
+            (fun _ -> None)
+            (fnOps "contested" 51L))
+      let _ = applyAt b (since a start)
+      Expect.equal (fnAt b "contested") (fnAt a "contested") "theirs landed"
+      let mine = fnOps "contested" 52L
+      let _ = author b mine
+      let (PT.Hash h) = hashOf mine
+      Expect.equal (fnAt b "contested") (Some h) "the edit made after it wins")
+
 // ------------------
 // the protocol, with faults
 // ------------------
@@ -1026,6 +1104,9 @@ let tests =
       anOlderEditThatArrivesLateShowsWhenTheNewerGoes
       aNameWaitsForItsFn
       aCallerWaitsForItsCallee
+      aChangeMadeAfterAReadGoesNext
+      namesOfOneFnTravelOnTheirOwn
+      anEditAfterAFastPeersStillWins
       convergesWhateverTheNetworkDoes
       twoPeopleConvergeWhateverTheNetworkDoes
       branchesConvergeWhateverTheNetworkDoes ]
