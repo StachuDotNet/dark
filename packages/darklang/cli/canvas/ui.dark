@@ -408,7 +408,9 @@ function toggleText(id){ textMode[id] = !textMode[id]; delete fluid[id]; render(
 async function attachFluid(t){
   const el = document.getElementById("fluid-"+t.id);
   const mine = fluid[t.id] = {queue: Promise.resolve(), view: null, kind: t.kind};
-  const v = await post("/api/c/"+canvasName+"/fluid-open", {id:t.id, x:COLS});
+  // a busy server can drop a connection: one more try before the box stays plain text
+  const open = () => post("/api/c/"+canvasName+"/fluid-open", {id:t.id, x:COLS});
+  const v = await open().catch(() => new Promise(r => setTimeout(r, 700)).then(open));
   // a redraw while this one was opening has its own session for the box: this one is stale
   if(fluid[t.id] !== mine || !el.isConnected) return;
   if(v.runs) paint(t.id, v); else { textMode[t.id] = true; render() }

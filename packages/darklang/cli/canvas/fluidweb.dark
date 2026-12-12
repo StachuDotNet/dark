@@ -116,6 +116,7 @@ let registry(canvas: String, declared: Bool): Darklang.Fluid.Registry =
       Darklang.Fluid.Registry.ofList(Darklang.Fluid.App.builtinSpecs())
 
   Darklang.Fluid.Registry.inModule(base, [ "Canvases", Darklang.Canvas.pascal(canvas) ])
+  |> Darklang.Fluid.Registry.near([ "Darklang.Canvas" ])
 
 
 /// Which state a cached menu belongs to.
@@ -1457,31 +1458,38 @@ let click(id: String, row: Int64, col: Int64): Result<View, String> =
     let s = refreshValues(s0)
     let st = toState(s)
     let (st1, cells) = Darklang.Fluid.Editor.withCells(st)
-    let hit =
+    // the cell under the click, else one that ends right there (a click just past `Int64` edits
+    // `Int64`, not the `)` after it); only cells a caret can sit in
+    let hits =
       cells
       |> Stdlib.List.filter(fun rc ->
         let (r, c, cell) = rc
         r == row && c <= col && col <= c + cell.width)
-      |> Stdlib.List.last
+      |> Stdlib.List.filterMap(fun rc ->
+        let (_, c, cell) = rc
+        Darklang.Fluid.Editor.caretForCell(cell, false) |> Stdlib.Option.map(fun caret -> (c, cell, caret)))
 
-    match hit with
+    let inside =
+      hits
+      |> Stdlib.List.filter(fun h ->
+        let (c, cell, _) = h
+        col < c + cell.width)
+
+    match Stdlib.Option.or(Stdlib.List.last(inside), Stdlib.List.last(hits)) with
     | None -> Ok(view(id, s, st1, false, ""))
-    | Some((_, c, cell)) ->
-      match Darklang.Fluid.Editor.caretForCell(cell, false) with
-      | None -> Ok(view(id, s, st1, false, ""))
-      | Some(caret) ->
-        let offset =
-          match cell.style with
-          | Hole -> 0
-          | _ -> Stdlib.min(col - c, Stdlib.String.length(cell.text))
+    | Some((c, cell, caret)) ->
+      let offset =
+        match cell.style with
+        | Hole -> 0
+        | _ -> Stdlib.min(col - c, Stdlib.String.length(cell.text))
 
-        let st2 =
-          { st1 with
-              caret = { caret with offset = offset }
-              mode = Darklang.Fluid.Editor.Mode.Insert
-              lastTyped = None }
+      let st2 =
+        { st1 with
+            caret = { caret with offset = offset }
+            mode = Darklang.Fluid.Editor.Mode.Insert
+            lastTyped = None }
 
-        let st3 = { st2 with menu = Darklang.Fluid.Editor.computeCandidates(st2) }
-        let s2 = fromState(s, st3)
-        store(id, s2)
-        Ok(view(id, s2, st3, false, ""))
+      let st3 = { st2 with menu = Darklang.Fluid.Editor.computeCandidates(st2) }
+      let s2 = fromState(s, st3)
+      store(id, s2)
+      Ok(view(id, s2, st3, false, ""))

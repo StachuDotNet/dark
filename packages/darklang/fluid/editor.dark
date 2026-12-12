@@ -4395,7 +4395,19 @@ let backspace(st: State): State =
                     [ Edit.SetText(caret.node, slot, updated) ],
                     { caret with offset = caret.offset - 1 })
               | None -> st
-            | OnNode -> st
+            | OnNode ->
+              // inside a word with no text of its own (`Int64`, `true`): a click put the caret here, and
+              // Backspace takes the word, as it does from its start, so `Int64` can become `String`
+              match nodeAtPath(st.root, caret.node) with
+              | Some(n) ->
+                if caret.offset > 0 && Stdlib.List.all(n.fields, fun f -> Stdlib.String.startsWith(Stdlib.Tuple2.first(f), "_")) then
+                  let st1 =
+                    commit(st, [ Edit.Replace(caret.node, Slot.Empty(expectForSlot(st, caret.node))) ], caret)
+
+                  { st1 with caret = navCaretFor(st1.root, caret.node), mode = Mode.Insert }
+                else
+                  st
+              | None -> st
             | _ ->
               match Caret.slotPath(caret) with
               | None -> st
@@ -4590,7 +4602,7 @@ let candidatePool(st: State, e: Expect, typed: String): List<Candidate> =
   match Registry.forExpect(st.reg, e) with
   | Some(spec) ->
     Stdlib.List.flatten(
-      [ offered, scoped, rankCompletions(typed, spec.completions), spec.complete(e, typed) ])
+      [ offered, scoped, rankCompletions(typed, spec.completions), nearbyFirst(st.reg.nearby, typed, spec.complete(e, typed)) ])
   | None ->
     match e.kind with
     | Some(_) -> []
@@ -4600,6 +4612,22 @@ let candidatePool(st: State, e: Expect, typed: String): List<Candidate> =
         st.reg.specs
         |> Stdlib.List.map(fun s -> s.completions)
         |> Stdlib.List.flatten)
+
+
+/// <param cs> with the functions of a nearby module whose name starts with what was typed first,
+/// in their order: `body` in a canvas is `Darklang.Canvas.body` before `Stdlib.Html.body`.
+let nearbyFirst(nearby: List<String>, typed: String, cs: List<Candidate>): List<Candidate> =
+  let t = Stdlib.String.toLowercase(typed)
+  let isNear(c: Candidate): Bool =
+    t != ""
+    && (nearby
+        |> Stdlib.List.any(fun m ->
+          let rest = Stdlib.String.dropFirst(c.label, Stdlib.String.length(m) + 1)
+          Stdlib.String.startsWith(c.label, m + ".")
+          && Stdlib.Bool.not(Stdlib.String.contains(rest, "."))
+          && Stdlib.String.startsWith(Stdlib.String.toLowercase(rest), t)))
+
+  Stdlib.List.concat(Stdlib.List.filter(cs, isNear), Stdlib.List.filter(cs, fun c -> Stdlib.Bool.not(isNear(c))))
 
 
 /// Compute the candidate menu for the current caret. A partial filters by what's typed; a fresh empty

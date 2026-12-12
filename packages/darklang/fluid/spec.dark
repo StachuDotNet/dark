@@ -896,6 +896,10 @@ type Registry =
 
     currentModule: List<String>
 
+    /// Modules whose own functions a completion offers first, as if they were next door: a canvas's
+    /// helpers (`Darklang.Canvas`) for canvas code.
+    nearby: List<String>
+
     /// Keys bound for the whole document, consulted AFTER the caret's own spec and before the kernel's
     /// own chain. Specific beats general: a kind that binds a key on its own nodes is saying something
     /// about those nodes, and a document keymap that silently overrode it would make that kind's actions
@@ -942,6 +946,7 @@ module Registry =
       { specs = []
         syntax = Syntax.darklang()
         currentModule = []
+        nearby = []
         keymap = []
         index = Stdlib.Dict.empty }
 
@@ -951,6 +956,7 @@ module Registry =
       { specs = specs
         syntax = Syntax.darklang()
         currentModule = []
+        nearby = []
         keymap = []
         index = indexOf(specs) }
 
@@ -970,6 +976,11 @@ module Registry =
   /// The same specs, reading as if you were standing in `path`.
   let inModule(reg: Registry, path: List<String>): Registry =
     { reg with currentModule = path }
+
+
+  /// The same specs, offering the functions of <param modules> first.
+  let near(reg: Registry, modules: List<String>): Registry =
+    { reg with nearby = modules }
 
 
   /// Later specs shadow earlier ones with the same kind.

@@ -2653,11 +2653,17 @@ let completeExpr(e: Expect, typed: String): List<Candidate> =
           "value",
           Node.make(exprKind("EValue"), [ text("name", name), text("_hash", hash) ])))
 
-    // A record or a constructor leads when what you typed looks like one; otherwise functions do.
+    // A value named exactly what you typed leads (`Clicks`, a datastore, before `ClicksRow { }`); then a
+    // record or a constructor when what you typed looks like one; otherwise functions do.
+    let exact =
+      values
+      |> Stdlib.List.filter(fun c -> Stdlib.List.last(Stdlib.String.split(c.label, ".")) == Some(typed))
+    let others = values |> Stdlib.List.filter(fun c -> Stdlib.Bool.not(Stdlib.List.contains(exact, c)))
+
     if typeish then
-      Stdlib.List.flatten([ typeCandidates, fns, values ])
+      Stdlib.List.flatten([ exact, typeCandidates, fns, others ])
     else
-      Stdlib.List.flatten([ fns, values ])
+      Stdlib.List.flatten([ exact, fns, others ])
 
 
 /// Is the last segment the start of a module's name at its level (`Dar`, `Darklang.Cl`)? Then a

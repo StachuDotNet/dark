@@ -190,6 +190,17 @@ async function http(method, p, body) {
       if (!/42/.test(out)) throw new Error('double(21) said ' + out);
       return out;
     }],
+    ['change a return type, then a body using it', async () => {
+      const id = await omni('label', 'function');
+      // a click at the end of the return type `Int64`, Backspace, the new type
+      const at = await page.evaluate(id => { const e = [...document.querySelectorAll('#fluid-' + id + ' .fluid-entry')].filter(e => e.textContent == 'Int64')[1]; const b = e.getBoundingClientRect(); return [b.right - 2, b.y + b.height / 2] }, id);
+      await page.mouse.click(at[0], at[1]); await sleep(800);
+      await press('Backspace'); await keys('String'); await sleep(1200); await press('Enter'); await sleep(800);
+      await keys('"n'); await press('ArrowRight'); await keys(' + display'); await sleep(1500); await press('Enter'); await keys('x'); await sleep(600);
+      await saved(id);
+      const code = (await tl(t => t.id == id)).code;
+      if (!/: String =\s+"n" \+ Stdlib\.display\(x\)/.test(code)) throw new Error(code);
+    }],
     ['secret', async () => {
       dialogs = ['MY_KEY', 'abc123'];
       await page.evaluate(() => addSecret());
