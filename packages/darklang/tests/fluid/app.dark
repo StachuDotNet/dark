@@ -772,7 +772,7 @@ module TheNavSelectionIsARange =
           TheNavSelectionIsARange.marked(
             "let q = Stdlib.List.map(xs, fun a -> a)\nq",
             [ "j", "j" ]),
-          "let q = <Stdlib.List.map><(><xs><,>< ><(><fun><(><a><)>< ><->>< ><a>))\nq")
+          "let q = <Stdlib.List.map><(><xs><,>< ><fun>< ><a>< ><->>< ><a>)\nq")
 
         // Nothing is marked when the selection is everything. Opening a document lands the caret at the root,
         // so every demo opened with the entire thing in reverse video -- which says only "you have not moved
@@ -780,21 +780,21 @@ module TheNavSelectionIsARange =
         // covering the whole document carries no information; the frame's breadcrumb names the node.
         Stdlib.Test.equal(
           TheNavSelectionIsARange.marked("Stdlib.List.map(xs, fun a -> a)", []),
-          "Stdlib.List.map(xs, (fun(a) -> a))")
+          "Stdlib.List.map(xs, fun a -> a)")
 
         // A leaf is still just itself.
         Stdlib.Test.equal(
           TheNavSelectionIsARange.marked(
             "Stdlib.List.map(xs, fun a -> a)",
             [ "l" ]),
-          "<Stdlib.List.map>(xs, (fun(a) -> a))")
+          "<Stdlib.List.map>(xs, fun a -> a)")
 
         // INSERT has the terminal's own cursor, so nothing is reversed.
         Stdlib.Test.equal(
           TheNavSelectionIsARange.marked(
             "Stdlib.List.map(xs, fun a -> a)",
             [ "i" ]),
-          "Stdlib.List.map(xs, (fun(a) -> a))") ])
+          "Stdlib.List.map(xs, fun a -> a)") ])
 
 
 module EvaluatingReclaimsTheScreen =

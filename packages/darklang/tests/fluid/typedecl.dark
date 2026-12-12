@@ -531,17 +531,17 @@ module ContainersCanBreak =
         // CLEANUP the move to call syntax changed this; it was "same"
         Stdlib.Test.equal(
           ContainersCanBreak.real("Darklang.Cli.SubApp"),
-          "DIFFERENT:\n  { onKey: (Stdlib.Cli.Stdin.Key.Key,\n    Stdlib.Cli.Stdin.Modifiers.Modifiers,\n    Option<String>) ->\n    (Darklang.Cli.SubAppAction * Darklang.Cli.SubApp)\n    onDisplay: (Unit) -> Unit\n    onSave: (Unit) -> Darklang.Cli.SubApp\n    onTerminate: (Unit) -> Unit\n    onResume: (Unit) -> Darklang.Cli.SubApp\n    onStoreChanged: (Darklang.LanguageTools.Live.Change) ->\n    Darklang.Cli.SubApp }")
+          "DIFFERENT:\n  { onKey: (Stdlib.Cli.Stdin.Key.Key,\n    Stdlib.Cli.Stdin.Modifiers.Modifiers,\n    Option<String>) ->\n    (Darklang.Cli.SubAppAction * Darklang.Cli.SubApp)\n    onDisplay: Unit -> Unit\n    onSave: Unit -> Darklang.Cli.SubApp\n    onTerminate: Unit -> Unit\n    onResume: Unit -> Darklang.Cli.SubApp\n    onStoreChanged: Darklang.LanguageTools.Live.Change -> Darklang.Cli.SubApp }")
 
         // CLEANUP the move to call syntax changed this; it was "same"
         Stdlib.Test.equal(
           ContainersCanBreak.real("Darklang.Cli.Component.Component"),
-          "DIFFERENT:\n  { view: ('s, Stdlib.Cli.Tui.Size) -> Stdlib.Cli.Tui.View\n    onKey: ('s,\n    Stdlib.Cli.Stdin.Key.Key,\n    Stdlib.Cli.Stdin.Modifiers.Modifiers,\n    Option<String>) ->\n    Darklang.Cli.Component.Step<'s>\n    save: ('s) -> 's\n    refresh: ('s, 's) -> 's\n    onStoreChanged: ('s, Darklang.LanguageTools.Live.Change) -> 's }")
+          "DIFFERENT:\n  { view: ('s, Stdlib.Cli.Tui.Size) -> Stdlib.Cli.Tui.View\n    onKey: ('s,\n    Stdlib.Cli.Stdin.Key.Key,\n    Stdlib.Cli.Stdin.Modifiers.Modifiers,\n    Option<String>) ->\n    Darklang.Cli.Component.Step<'s>\n    save: 's -> 's\n    refresh: ('s, 's) -> 's\n    onStoreChanged: ('s, Darklang.LanguageTools.Live.Change) -> 's }")
 
         // CLEANUP the move to call syntax changed this; it was "same"
         Stdlib.Test.equal(
           ContainersCanBreak.real("Darklang.Cli.Registry.CommandHandler"),
-          "DIFFERENT:\n  { name: String\n    description: String\n    aliases: List<String>\n    accepts: (Unit) -> Darklang.Cli.Accepts.Accepts\n    execute: (Darklang.Cli.AppState, List<String>) -> Darklang.Cli.AppState\n    help: (Darklang.Cli.AppState) -> String\n    complete: (Darklang.Cli.AppState,\n    List<String>) ->\n    List<Darklang.Cli.Completion.CompletionItem> }")
+          "DIFFERENT:\n  { name: String\n    description: String\n    aliases: List<String>\n    accepts: Unit -> Darklang.Cli.Accepts.Accepts\n    execute: (Darklang.Cli.AppState, List<String>) -> Darklang.Cli.AppState\n    help: Darklang.Cli.AppState -> String\n    complete: (Darklang.Cli.AppState,\n    List<String>) ->\n    List<Darklang.Cli.Completion.CompletionItem> }")
 
         // CLEANUP the move to call syntax changed this; it was "same"
         // CLEANUP the move to call syntax changed this; it no longer holds:
@@ -1424,7 +1424,7 @@ module TypingATypeDoesNotThrow =
       // signature, which is the same `(`.
       [ Stdlib.Test.equal(
           TypingATypeDoesNotThrow.drawn("(Int64 -> String)"),
-          "(((Int64) -> String))")
+          "((Int64 -> String))")
 
         // The ones that do type back, so the crash fix is pinned next to the behaviour it must not disturb.
         Stdlib.Test.equal(TypingATypeDoesNotThrow.drawn("Int64"), "Int64")
@@ -1545,21 +1545,21 @@ module TypingAFunctionType =
     Stdlib.Test.all(
       [ Stdlib.Test.equal(
           TypingAFunctionType.drawn("Int64 -"),
-          "(Int64) -> <return>")
+          "Int64 -> <return>")
 
         Stdlib.Test.equal(
           TypingAFunctionType.drawn("Int64 ->"),
-          "(Int64) -> <return>")
+          "Int64 -> <return>")
 
         Stdlib.Test.equal(
           TypingAFunctionType.drawn("Int64 -> String"),
-          "(Int64) -> String")
+          "Int64 -> String")
 
         // An arrow chain nests to the RIGHT, which is what the arrow means, and Fluid brackets the nesting the
         // way the printer does rather than flattening it.
         Stdlib.Test.equal(
           TypingAFunctionType.drawn("Int64 -> String -> Bool"),
-          "(Int64) -> ((String) -> Bool)")
+          "Int64 -> (String -> Bool)")
 
         // A type with no arrow in it is untouched, so the pin is about the wrap and not about `-`.
         Stdlib.Test.equal(TypingAFunctionType.drawn("Int64"), "Int64")

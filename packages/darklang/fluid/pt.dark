@@ -190,6 +190,13 @@ let isIfNode(n: Node): Bool =
   n.kind.case == Some("EIf")
 
 
+let oneBareParam(n: Node): Bool =
+  match Node.items(n, "params") with
+  | [Filled(p)] -> p.kind.case != Some("LPTuple")
+  | [_] -> true
+  | _ -> false
+
+
 let elseBranchSpec(): Spec =
   Spec.simple(
     elseBranchKind(),
@@ -4019,9 +4026,7 @@ let moreSpecs(): List<Spec> =
           Piece.WhenEmpty(
             "args",
             [],
-            [ Piece.Punct("(")
-              Piece.Nest(2, [ Piece.ArgSlots("args", [ Piece.Punct(","), Piece.Line ]) ])
-              Piece.Punct(")") ]) ],
+            [ Piece.ArgSlots("args", [ Piece.Punct(","), Piece.Line ]) ]) ],
         Node.make(
           pipeKind("EPipeVariable"),
           [ text("name", ""), ("args", Field.Many([], exprExpect("arg"))) ])),
@@ -4047,9 +4052,7 @@ let moreSpecs(): List<Spec> =
             Piece.WhenEmpty(
               "args",
               [],
-              [ Piece.Punct("(")
-                Piece.Nest(2, [ Piece.ArgSlots("args", [ Piece.Punct(","), Piece.Line ]) ])
-                Piece.Punct(")") ]) ]) ],
+              [ Piece.ArgSlots("args", [ Piece.Punct(","), Piece.Line ]) ]) ]) ],
       Node.make(
         pipeKind("EPipeFnCall"),
         [ text("name", "")
@@ -4510,7 +4513,7 @@ let baseSpecs(): List<Spec> =
         Piece.WhenEmpty("type", [], [ Piece.Punct(":"), Piece.Space, Piece.Each("type", []) ])
         Piece.Space
         Piece.Punct("=")
-        Piece.Group([ Piece.Nest(2, [ Piece.Line, Piece.Slot("value") ]) ])
+        Piece.RhsSlot("value")
         Piece.HardLine
         Piece.Slot("body") ],
       emptyLet())
@@ -4574,13 +4577,17 @@ let baseSpecs(): List<Spec> =
       // whatever it is inside, so the drawing says something the document does not. As a record field it
       // swallowed the `;` and the fields after it, and the drawing would not parse at all.
       //
-      // Unconditional, which is what the printer does. Deciding per context would mean the layout knowing
-      // what it sits inside, and the reason for the parens does not vary: the body has no closing token
-      // of its own.
+      // A call's last argument and a binding's value end it, and draw it bare (`Project.bareLambda`), as
+      // the printer does.
       [ Piece.Group(
           [ Piece.Punct("(")
             Piece.Keyword("fun")
-            Piece.EachWrapped("params", "(", [ Piece.Punct(","), Piece.Space ], ")")
+            // `fun x` for one plain parameter, `fun(a, b)` for several, `fun((a, b))` for one tuple
+            Piece.Choose(
+              "params",
+              oneBareParam,
+              [ Piece.Space, Piece.Each("params", [ Piece.Punct(","), Piece.Space ]) ],
+              [ Piece.EachWrapped("params", "(", [ Piece.Punct(","), Piece.Space ], ")") ])
             Piece.Space
             Piece.Punct("->")
             Piece.Nest(2, [ Piece.Line, Piece.Slot("body") ])
@@ -4600,10 +4607,7 @@ let baseSpecs(): List<Spec> =
               "args",
               [ Piece.Punct("()") ],
               // the printer's `wrapExprs`: its own group, and broken, the arguments start on the next line
-              [ Piece.Group(
-                  [ Piece.Punct("(")
-                    Piece.Nest(2, [ Piece.SoftLine, Piece.ArgSlots("args", [ Piece.Punct(","), Piece.Line ]) ])
-                    Piece.Punct(")") ]) ]) ]) ],
+              [ Piece.ArgSlots("args", [ Piece.Punct(","), Piece.Line ]) ]) ]) ],
       Node.make(
         exprKind("EApply"),
         [ ("fn", Field.One(Slot.Empty(exprExpect("fn"))))
@@ -5234,7 +5238,7 @@ module Fn =
              []
            else
              fn.typeParams)
-          |> Stdlib.List.map(fun tp -> TypeDecl.paramToDoc(tp)),
+          |> Stdlib.List.map(fun tp -> TypeDecl.boundParamToDoc(printerContext(), fn.bounds, tp)),
           TypeDecl.paramExpect())
 
         many("params", fn.parameters |> Stdlib.List.map(fun p -> paramToDoc(p)), paramExpect())
@@ -5557,7 +5561,20 @@ module TypeDecl =
   // --- to the document ---
 
   let paramToDoc(name: String): Node =
-    Node.make(k("TypeParam"), [ text("name", name) ])
+    Node.make(k("TypeParam"), [ text("name", name), text("bound", "") ])
+
+
+  /// A function's type param with its bounds as the printer writes them, `'a: Stdlib.Compare`. The
+  /// bounds are drawn and not edited here: a save keeps the function's own.
+  let boundParamToDoc(ctx: PrettyPrinter.ProgramTypes.Context, bounds: List<LanguageTools.ProgramTypes.Bound>, name: String): Node =
+    let written = PrettyPrinter.ProgramTypes.typeParamsWithBounds(ctx, [ name ], bounds)
+    // `<'a: Stdlib.Compare>` less the `<'a` and the `>`
+    let bound =
+      written
+      |> Stdlib.String.dropFirst(Stdlib.String.length(name) + 2)
+      |> Stdlib.String.dropLast(1)
+
+    Node.make(k("TypeParam"), [ text("name", name), text("bound", bound) ])
 
 
   /// A field's own doc comment rides along in `_doc`, which is hidden the way `_hash` is: a name starting
@@ -5808,8 +5825,8 @@ module TypeDecl =
       Spec.withTextClasses(
         simpleT(
           "TypeParam",
-          [ Piece.Punct("'"), Piece.Text("name", Layout.Style.Name) ],
-          Node.make(k("TypeParam"), [ text("name", "") ])),
+          [ Piece.Punct("'"), Piece.Text("name", Layout.Style.Name), Piece.QuietText("bound", Layout.Style.Plain) ],
+          Node.make(k("TypeParam"), [ text("name", ""), text("bound", "") ])),
         [ ("name", TextClass.Word(("<nameStart>", "<identifier>"))) ])
 
       // definition: a hole here offers record / enum / alias

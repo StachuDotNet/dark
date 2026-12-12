@@ -383,7 +383,7 @@ let punctTexts(ps: List<Piece>): List<String> =
     | EachWith(_, lead, sep) -> Stdlib.List.concat(punctTexts(lead), punctTexts(sep))
     | EachWrapped(_, openP, sep, closeP) ->
       Stdlib.List.flatten([ [ openP ], punctTexts(sep), [ closeP ] ])
-    | ArgSlots(_, sep) -> punctTexts(sep)
+    | ArgSlots(_, sep) -> Stdlib.List.flatten([ [ "(" ], punctTexts(sep), [ ")" ] ])
     | Group(inner) -> punctTexts(inner)
     | Choose(_, _, a, b) -> punctTexts(Stdlib.List.concat(a, b))
     | WhenEmpty(_, a, b) -> punctTexts(Stdlib.List.concat(a, b))
@@ -410,6 +410,7 @@ let childSlotOf(p: Piece): Option<String> =
   | OperandSlot(s, _) -> Some(s)
   | ParenLowSlot(s) -> Some(s)
   | FieldTargetSlot(s) -> Some(s)
+  | RhsSlot(s) -> Some(s)
   | _ -> None
 
 
@@ -542,6 +543,43 @@ let slot(reg: Registry, parent: Path, part: Part, childPath: Path, s: Slot): Lay
     let shown = if text == "" then "…" else text
     Layout.tagged(tagFor(parent, part), Layout.Style.Partial, shown)
   | Filled(n) -> node(reg, childPath, n)
+
+
+/// A lambda without its own brackets, for where what holds it already ends it: a call's last argument,
+/// a binding's value. Two ways, sharing one body: on one line when it fits, and `fun x ->` with the
+/// body always below, which is what a call hugs.
+let bareLambda(reg: Registry, path: Path, s: Slot): Option<(Layout.Doc * Layout.Doc)> =
+  match s with
+  | Filled(n) ->
+    if n.kind.case == Some("ELambda") then
+      match Registry.find(reg, n.kind) with
+      | Some(spec) ->
+        match spec.pieces with
+        | [Group([Punct("("), ...ps])] ->
+          let inner = Stdlib.List.dropLast(ps)
+          match (Stdlib.List.last(ps), Stdlib.List.last(inner)) with
+          | (Some(Punct(")")), Some(Nest(k, [Line, ...tail]))) ->
+            let head = pieces(reg, path, n, Stdlib.List.dropLast(inner))
+            let body = pieces(reg, path, n, tail)
+            Some(
+              (Layout.group(Layout.concat(head, Layout.nest(k, Layout.concat(Layout.Doc.Line, body)))),
+               Layout.concat(head, Layout.nest(k, Layout.concat(Layout.Doc.HardLine, body)))))
+          | _ -> None
+        | _ -> None
+      | None -> None
+    else
+      None
+  | _ -> None
+
+
+let callEndsInLambda(s: Slot): Bool =
+  match s with
+  | Filled(n) ->
+    n.kind.case == Some("EApply")
+    && (match Stdlib.List.last(Node.items(n, "args")) with
+        | Some(Filled(a)) -> a.kind.case == Some("ELambda")
+        | _ -> false)
+  | _ -> false
 
 
 /// Interpret one piece for the node at `path`.
@@ -762,14 +800,70 @@ let piece(reg: Registry, path: Path, n: Node, p: Piece): Layout.Doc =
               // type arguments close on the last one's line, the way the printer writes them
               (if openP == "<" then Layout.Doc.Empty else Layout.Doc.SoftLine)
               Layout.punct(closeP) ]))
+  // The whole `(...)`, as the printer's `callArgs`: one line when it fits; else a lambda last hugs the
+  // call, `fold(xs, 0, fun(acc, x) ->` with the body below, when the line up to it fits; else every
+  // argument on its own line.
   | ArgSlots(slotName, sep) ->
     let sepDoc = pieces(reg, path, n, sep)
+    let items = Node.items(n, slotName)
+    let count = Stdlib.List.length(items)
     let docs =
-      Node.items(n, slotName)
+      items
       |> Stdlib.List.indexedMap(fun(i, s) ->
         slot(reg, path, Part.InItem(slotName, i), Path.item(path, slotName, i), s))
 
-    Layout.join(docs, sepDoc)
+    let openP = piece(reg, path, n, Piece.Punct("("))
+    let closeP = piece(reg, path, n, Piece.Punct(")"))
+    let wrap(ds: List<Layout.Doc>): Layout.Doc =
+      Layout.group(
+        Layout.concatAll(
+          [ openP
+            Layout.nest(2, Layout.concat(Layout.Doc.SoftLine, Layout.join(ds, sepDoc)))
+            closeP ]))
+
+    let lastBare =
+      match Stdlib.List.last(items) with
+      | Some(s) -> bareLambda(reg, Path.item(path, slotName, count - 1), s)
+      | None -> None
+
+    match lastBare with
+    | Some((lambda, broken)) ->
+      let init = Stdlib.List.take(docs, count - 1)
+      let flatSep =
+        sep
+        |> Stdlib.List.map(fun p ->
+          match p with
+          | Line -> Piece.Space
+          | _ -> p)
+        |> (fun ps -> pieces(reg, path, n, ps))
+
+      let before =
+        init
+        |> Stdlib.List.map(fun d -> Layout.concat(d, flatSep))
+        |> Layout.concatAll
+
+      let onOneLine = Layout.concatAll([ openP, before, lambda, closeP ])
+      let hugged =
+        Layout.Doc.FitsOr(
+          Layout.concatAll([ openP, Layout.group(before), broken, closeP ]),
+          wrap(Stdlib.List.append(init, lambda)))
+
+      Layout.group(Layout.Doc.IfFlat(onOneLine, hugged))
+    | None -> wrap(docs)
+  | RhsSlot(slotName) ->
+    match Node.slot(n, slotName) with
+    | Some(s) ->
+      let childPath = Path.child(path, slotName)
+      match bareLambda(reg, childPath, s) with
+      | Some((lambda, _)) -> Layout.concat(Layout.space(), lambda)
+      | None ->
+        let d = slot(reg, path, Part.InSlot(slotName), childPath, s)
+        let below = Layout.group(Layout.nest(2, Layout.concat(Layout.Doc.Line, d)))
+        if callEndsInLambda(s) then
+          Layout.group(Layout.Doc.FitsOr(Layout.concat(Layout.space(), d), below))
+        else
+          below
+    | None -> Layout.styledText(Layout.Style.Error, "?" + slotName)
   | OperandSlot(slotName, isRight) ->
     match Node.slot(n, slotName) with
     | Some(s) ->
@@ -828,10 +922,15 @@ let piece(reg: Registry, path: Path, n: Node, p: Piece): Layout.Doc =
     let empty = Stdlib.List.isEmpty(Node.items(n, slotName))
     pieces(reg, path, n, if empty then whenEmpty else otherwise)
   | Choose(slotName, pick, whenTrue, whenFalse) ->
+    // A LIST slot has no one child to ask, so `pick` gets the node itself: a function type picks by how
+    // many arguments it has. That case always fell to `whenFalse`, which drew `('a) -> Bool`.
     let chosen =
-      match Node.slot(n, slotName) with
-      | Some(Filled(c)) -> if pick(c) then whenTrue else whenFalse
-      | _ -> whenFalse
+      match Node.field(n, slotName) with
+      | Some(Many(_, _)) -> if pick(n) then whenTrue else whenFalse
+      | _ ->
+        match Node.slot(n, slotName) with
+        | Some(Filled(c)) -> if pick(c) then whenTrue else whenFalse
+        | _ -> whenFalse
 
     pieces(reg, path, n, chosen)
   | Flat(ps) -> Layout.forced(pieces(reg, path, n, ps))

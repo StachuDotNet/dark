@@ -219,11 +219,11 @@ module Vertical =
 
         Stdlib.Test.equal(
           Fixtures.render("fun r -> r?.field", 60),
-          "(fun(r) -> r?.field)")
+          "(fun r -> r?.field)")
 
         Stdlib.Test.equal(
           Fixtures.render("fun x -> (f(x))?", 60),
-          "(fun(x) -> (f(x))?)")
+          "(fun x -> (f(x))?)")
 
         Stdlib.Test.equal(
           Fixtures.render(
@@ -268,7 +268,7 @@ module Parens =
         // A compound argument (a lambda) is parenthesised, and the fn name is shortened.
         Stdlib.Test.equal(
           Parens.show("Stdlib.List.map(xs, fun x -> x + 1)"),
-          "Stdlib.List.map(xs, (fun(x) -> x + 1))")
+          "Stdlib.List.map(xs, fun x -> x + 1)")
 
         // A swallowing construct in a keyword position (a match as an if condition, an if as a match
         // scrutinee) is parenthesised, and the printer writes it bare. A deliberate divergence, but not for
@@ -338,7 +338,7 @@ module Editing =
 
         Stdlib.Test.equal(
           Fixtures.run([ "f", "u", "<Enter>", "a", "<Tab>", "1" ]),
-          "(fun(a) -> 1~)")
+          "(fun a -> 1~)")
 
         // An operator after an expression wraps it; more operator characters extend the operator; the first
         // other character moves on to the right-hand hole.
@@ -449,7 +449,7 @@ module Editing =
         // A pasted identifier (many graphemes at once) becomes a variable, same as typing it.
         Stdlib.Test.equal(
           Fixtures.run([ "fu", "<Enter>", "acc", "<Tab>" ]),
-          "(fun(acc) -> ~⟨body⟩)")
+          "(fun acc -> ~⟨body⟩)")
 
         // The palette (`:` in NAV) offers structural actions on the node under the caret. An action that leaves
         // a HOLE lands the caret in it and starts typing: it just made a blank only you can fill, and leaving
@@ -1458,13 +1458,13 @@ module EnterDoesNotGrowWhatItJustMade =
       [ Stdlib.Test.equal(
           EnterDoesNotGrowWhatItJustMade.run(
             [ "[", "1", "]", "|", "List.map", "<Enter>", "fun", "<Enter>" ]),
-          "[ 1 ] |> Stdlib.List.map((fun(~⟨param⟩) -> ⟨body⟩))")
+          "[ 1 ] |> Stdlib.List.map(fun ~⟨param⟩ -> ⟨body⟩)")
 
         // The same lambda through the hole rule instead of the menu: it always did the right thing.
         Stdlib.Test.equal(
           EnterDoesNotGrowWhatItJustMade.run(
             [ "[", "1", "]", "|", "List.map", "<Enter>", "\\" ]),
-          "[ 1 ] |> Stdlib.List.map((fun(~⟨param⟩) -> ⟨body⟩))")
+          "[ 1 ] |> Stdlib.List.map(fun ~⟨param⟩ -> ⟨body⟩)")
 
         // The half of Enter this must not lose: a candidate with nothing left to fill still commits AND starts
         // the next item, so a list grows as you type it.
@@ -3206,18 +3206,18 @@ module ALambdaCarriesItsOwnParentheses =
       // drawing did not parse at all. A bare `fun x -> ...` runs to the end of whatever it is inside, and it
       // has no closing token of its own, so the parentheses belong to the lambda rather than to any one
       // context. That is what the printer does, unconditionally.
-      [ Stdlib.Test.equal(Fixtures.render("fun x -> x", 60), "(fun(x) -> x)")
+      [ Stdlib.Test.equal(Fixtures.render("fun x -> x", 60), "(fun x -> x)")
 
         Stdlib.Test.equal(
           Fixtures.render("let f = fun x -> x\nf(1)", 60),
-          "let f = (fun(x) -> x)\nf(1)")
+          "let f = fun x -> x\nf(1)")
 
         // The argument position must not then add a SECOND pair. The shared precedence rule already had a flag
         // for "this argument parenthesises itself", put there for the printer; Fluid passed `false` because its
         // lambda did not carry them. It passes `true` now, so both sides say the same thing for one reason.
         Stdlib.Test.equal(
           Fixtures.render("Stdlib.List.map(xs, fun x -> x)", 60),
-          "Stdlib.List.map(xs, (fun(x) -> x))")
+          "Stdlib.List.map(xs, fun x -> x)")
 
         Stdlib.Test.equal(
           Fixtures.render("xs |> (fun a -> a) |> g", 60),

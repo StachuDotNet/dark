@@ -61,6 +61,15 @@ type Doc =
   /// that starts mid-line (`f(if c then`) has to put its `else` under the `if` to read back as one.
   | Align(Doc)
 
+  /// `flat` when the enclosing group is laid out on one line, `broken` when it is not: the printer's
+  /// `IfFlat`, and the same choice.
+  | IfFlat(flat: Doc, broken: Doc)
+
+  /// `first` when its first line fits, `otherwise` when not: the printer's `FitsOr`. What lets a call
+  /// end `fun x ->` with the body below, or put every argument on its own line when even that is too
+  /// long.
+  | FitsOr(first: Doc, otherwise: Doc)
+
 
 type Mode =
   | Flat
@@ -199,10 +208,30 @@ let flatWidth(d: Doc): Int64 =
   | Group(inner) -> flatWidth(inner)
   | Forced(inner) -> flatWidth(inner)
   | Align(inner) -> flatWidth(inner)
+  | IfFlat(inner, _) -> flatWidth(inner)
+  | FitsOr(inner, _) -> flatWidth(inner)
+
+
+let hasHardLine(d: Doc): Bool =
+  match d with
+  | HardLine -> true
+  | Concat(a, b) -> hasHardLine(a) || hasHardLine(b)
+  | Nest(_, x) -> hasHardLine(x)
+  | Group(x) -> hasHardLine(x)
+  | Forced(x) -> hasHardLine(x)
+  | Align(x) -> hasHardLine(x)
+  | IfFlat(a, _) -> hasHardLine(a)
+  | FitsOr(a, _) -> hasHardLine(a)
+  | _ -> false
 
 
 /// Would the rest of this line fit in `room` columns? Same logic as `Stdlib.Pretty.fits`.
-let fits(room: Int64, items: List<(Int64 * Mode * Doc)>): Bool =
+let fits(room: Int64, items: List<(Int64 * Mode * Doc)>): Bool = fitsTo(false, room, items)
+
+
+/// `fits`, and with <param hardEnds> a hard break ends the line rather than failing it: what measures
+/// only a document's first line, for `FitsOr`. As `Stdlib.Pretty.__fits`.
+let fitsTo(hardEnds: Bool, room: Int64, items: List<(Int64 * Mode * Doc)>): Bool =
   if room < 0 then
     false
   else
@@ -210,27 +239,43 @@ let fits(room: Int64, items: List<(Int64 * Mode * Doc)>): Bool =
     | [] -> true
     | [(i, m, d), ...rest] ->
       match d with
-      | Empty -> fits(room, rest)
-      | Text(_, s) -> fits(room - Stdlib.String.displayWidth(s), rest)
-      | Tagged(_, _, s) -> fits(room - Stdlib.String.displayWidth(s), rest)
+      | Empty -> fitsTo(hardEnds, room, rest)
+      | Text(_, s) -> fitsTo(hardEnds, room - Stdlib.String.displayWidth(s), rest)
+      | Tagged(_, _, s) -> fitsTo(hardEnds, room - Stdlib.String.displayWidth(s), rest)
       | HardLine ->
         match m with
-        | Flat -> false
+        | Flat -> hardEnds
         | Break -> true
       | Line ->
         match m with
-        | Flat -> fits(room - 1, rest)
+        | Flat -> fitsTo(hardEnds, room - 1, rest)
         | Break -> true
       | SoftLine ->
         match m with
-        | Flat -> fits(room, rest)
+        | Flat -> fitsTo(hardEnds, room, rest)
         | Break -> true
       | Concat(a, b) ->
-        fits(room, Stdlib.List.prepend(Stdlib.List.prepend(rest, (i, m, b)), (i, m, a)))
-      | Nest(j, x) -> fits(room, Stdlib.List.prepend(rest, (i + j, m, x)))
-      | Group(x) -> fits(room, Stdlib.List.prepend(rest, (i, m, x)))
-      | Forced(x) -> fits(room, Stdlib.List.prepend(rest, (i, Mode.Flat, x)))
-      | Align(x) -> fits(room, Stdlib.List.prepend(rest, (i, m, x)))
+        fitsTo(hardEnds, room, Stdlib.List.prepend(Stdlib.List.prepend(rest, (i, m, b)), (i, m, a)))
+      | Nest(j, x) -> fitsTo(hardEnds, room, Stdlib.List.prepend(rest, (i + j, m, x)))
+      // measuring a first line, a group that holds a hard break cannot be flat, so its first break ends
+      // the line, as in the printer
+      | Group(x) ->
+        let mode =
+          match m with
+          | Flat -> if hardEnds && hasHardLine(x) then Mode.Break else Mode.Flat
+          | Break -> Mode.Break
+
+        fitsTo(hardEnds, room, Stdlib.List.prepend(rest, (i, mode, x)))
+      | Forced(x) -> fitsTo(hardEnds, room, Stdlib.List.prepend(rest, (i, Mode.Flat, x)))
+      | Align(x) -> fitsTo(hardEnds, room, Stdlib.List.prepend(rest, (i, m, x)))
+      | IfFlat(a, b) ->
+        let chosen =
+          match m with
+          | Flat -> a
+          | Break -> b
+
+        fitsTo(hardEnds, room, Stdlib.List.prepend(rest, (i, m, chosen)))
+      | FitsOr(a, _) -> fitsTo(hardEnds, room, Stdlib.List.prepend(rest, (i, m, a)))
 
 
 // --- Rendering ---
@@ -298,6 +343,20 @@ let renderLoop(width: Int64, acc: Acc, items: List<(Int64 * Mode * Doc)>): Acc =
     // the row is too long, but it still says what the program says.
     | Forced(x) -> renderLoop(width, acc, Stdlib.List.prepend(rest, (i, Mode.Flat, x)))
     | Align(x) -> renderLoop(width, acc, Stdlib.List.prepend(rest, (acc.col, m, x)))
+    | IfFlat(a, b) ->
+      let chosen =
+        match m with
+        | Flat -> a
+        | Break -> b
+
+      renderLoop(width, acc, Stdlib.List.prepend(rest, (i, m, chosen)))
+    | FitsOr(a, b) ->
+      match m with
+      | Flat -> renderLoop(width, acc, Stdlib.List.prepend(rest, (i, Mode.Flat, a)))
+      | Break ->
+        let first = fitsTo(true, width - acc.col, Stdlib.List.prepend(rest, (i, Mode.Flat, a)))
+        let chosen = if first then a else b
+        renderLoop(width, acc, Stdlib.List.prepend(rest, (i, Mode.Break, chosen)))
 
 
 /// Lay out `doc` for `width` columns. Rows of cells, top to bottom.

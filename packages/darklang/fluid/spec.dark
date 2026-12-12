@@ -71,6 +71,11 @@ type Piece =
   /// operator expression, a lambda) -- so `f (g x) (a + b)` reads right. For EApply / pipe-call args.
   | ArgSlots(slot: String, sep: List<Piece>)
 
+  /// A binding's value after its `=`, laid out as the printer lays out a `let`'s: a lambda follows the
+  /// `=` bare with its body below, a call ending in a lambda stays on the `=` line while its first line
+  /// fits, and anything else moves to the next line when it does not fit.
+  | RhsSlot(slot: String)
+
   /// A single child slot rendered as an operator operand: parenthesised by precedence against the parent
   /// operator (`(1 + 2) * 3`, but `1 + 2 * 3`). `isRight` picks the associativity tie-break side.
   | OperandSlot(slot: String, isRight: Bool)
@@ -104,9 +109,8 @@ type Piece =
 
   /// Two layouts for one node, picked by whether a LIST slot is empty.
   ///
-  /// `Choose` answers a question about a single child and cannot do this: it reads `Node.slot`, which
-  /// only answers for a One, so a Many always took the false branch. Emptiness is a different question and
-  /// gets its own piece rather than a second meaning for that one.
+  /// `Choose` on a list slot asks its question of the node; emptiness is common enough to get its own
+  /// piece.
   ///
   /// What it is for: the empty form of a bracketed construct. `Dict {}` has nothing between its braces,
   /// where the full form puts a Line on each side of the pairs -- and a Line is a SPACE when flat, so with

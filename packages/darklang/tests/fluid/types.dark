@@ -96,7 +96,7 @@ module Rendering =
             LanguageTools.ProgramTypes.TypeReference.TFn(
               [ LanguageTools.ProgramTypes.TypeReference.TInt64 ],
               LanguageTools.ProgramTypes.TypeReference.TBool)),
-          "(Int64) -> Bool")
+          "Int64 -> Bool")
 
         Stdlib.Test.equal(
           Fixtures.render(
@@ -212,7 +212,7 @@ module FunctionTypeParens =
             FunctionTypeParens.fn(
               [ FunctionTypeParens.tv("a") ],
               FunctionTypeParens.tv("b"))),
-          "('a) -> 'b")
+          "'a -> 'b")
 
         Stdlib.Test.equal(
           Fixtures.render(
@@ -221,7 +221,7 @@ module FunctionTypeParens =
               FunctionTypeParens.fn(
                 [ FunctionTypeParens.tv("b") ],
                 FunctionTypeParens.tv("c")))),
-          "('a) -> (('b) -> 'c)")
+          "'a -> ('b -> 'c)")
 
         Stdlib.Test.equal(
           Fixtures.render(
@@ -230,7 +230,7 @@ module FunctionTypeParens =
                   [ FunctionTypeParens.tv("a") ],
                   FunctionTypeParens.tv("b")) ],
               FunctionTypeParens.tv("c"))),
-          "((('a) -> 'b)) -> 'c")
+          "('a -> 'b) -> 'c")
 
         // And a function type inside something that isn't one needs nothing.
         Stdlib.Test.equal(
@@ -239,4 +239,4 @@ module FunctionTypeParens =
               FunctionTypeParens.fn(
                 [ FunctionTypeParens.tv("a") ],
                 FunctionTypeParens.tv("b")))),
-          "List<('a) -> 'b>") ])
+          "List<'a -> 'b>") ])

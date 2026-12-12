@@ -57,7 +57,7 @@ module KeywordsCommitOnSpace =
 
         Stdlib.Test.equal(
           Fixtures.screen([ "f", "u", "n", " " ]),
-          "(fun(~⟨param⟩) -> ⟨body⟩)")
+          "(fun ~⟨param⟩ -> ⟨body⟩)")
 
         Stdlib.Test.equal(Fixtures.screen([ "t", "r", "u", "e", " " ]), "true~")
 
@@ -193,7 +193,7 @@ module BuildConstructs =
 
         Stdlib.Test.equal(Fixtures.screen([ "(" ]), "(~⟨item⟩, ⟨item⟩)")
 
-        Stdlib.Test.equal(Fixtures.screen([ "\\", "x" ]), "(fun(x~) -> ⟨body⟩)")
+        Stdlib.Test.equal(Fixtures.screen([ "\\", "x" ]), "(fun x~ -> ⟨body⟩)")
 
         Stdlib.Test.equal(
           Fixtures.program(
@@ -982,7 +982,7 @@ module SpaceCommitDisambiguation =
 
         Stdlib.Test.equal(
           Fixtures.screen([ "f", "u", "n", " " ]),
-          "(fun(~⟨param⟩) -> ⟨body⟩)")
+          "(fun ~⟨param⟩ -> ⟨body⟩)")
 
         // ...and a name actually IN SCOPE outranks a keyword it is merely a prefix of. `l` uniquely prefixes
         // `let`, so with nothing bound it commits the construct; bind something called `l` and the same key
@@ -1752,12 +1752,12 @@ module LambdaParams =
         // CLEANUP the move to call syntax changed this; it was "(fun a~ -> ⟨body⟩)"
         Stdlib.Test.equal(
           Fixtures.screen([ "f", "u", "n", " ", "a", " " ]),
-          "(fun(a) -> ~⟨body⟩)")
+          "(fun a -> ~⟨body⟩)")
 
         // CLEANUP the move to call syntax changed this; it was "(fun a b~ -> ⟨body⟩)"
         Stdlib.Test.equal(
           Fixtures.screen([ "f", "u", "n", " ", "a", " ", "b" ]),
-          "(fun(a) -> b~)")
+          "(fun a -> b~)")
 
         Stdlib.Test.equal(
           Fixtures.program(
@@ -3328,7 +3328,7 @@ module AWildcardParamDoesNotSwallowTheBody =
         // A named param must still land IN its name, not after it.
         Stdlib.Test.equal(
           Fixtures.screen(Fixtures.chars("fun x")),
-          "(fun(x~) -> ⟨body⟩)") ])
+          "(fun x~ -> ⟨body⟩)") ])
 
 
 module AQualifiedNameTheStoreDoesNotKnowStillSettles =
@@ -3884,13 +3884,13 @@ module AParenAroundOneThingIsAGroup =
 
         Stdlib.Test.equal(
           Fixtures.screen(Fixtures.chars("(fun x -> x)")),
-          "(fun(x) -> x)~")
+          "(fun x -> x)~")
 
         Stdlib.Test.equal(
           Fixtures.screen(
             Fixtures.chars(
               "let items = [1] items |> Stdlib.List.filter(fun x -> x)")),
-          "let items = [ 1 ]\nitems |> Stdlib.List.filter((fun(x) -> x))~")
+          "let items = [ 1 ]\nitems |> Stdlib.List.filter(fun x -> x)~")
 
         // ...and the `)` settles what you were typing on the way out. The collapse lands the caret AFTER the
         // whole group, so a name still half-typed under it was resolved by nothing afterwards -- not even
@@ -5250,7 +5250,7 @@ module APipeStageCanBeALocal =
         Stdlib.Test.equal(
           Fixtures.screen(
             Fixtures.chars("let f = (fun x -> x) if c then xs |> f else ys ")),
-          "let f = (fun(x) -> x)\nif c then xs |> f else ys~")
+          "let f = fun x -> x\nif c then xs |> f else ys~")
 
         // A keyword PREFIX still commits where nothing is named that, which is what the narrow rule buys:
         // the guard is an EXACT variable, not any competing candidate, so `l ` is still `let` with `list` in
@@ -5261,7 +5261,7 @@ module APipeStageCanBeALocal =
 
         Stdlib.Test.equal(
           Fixtures.screen(Fixtures.chars("fun ")),
-          "(fun(~⟨param⟩) -> ⟨body⟩)") ])
+          "(fun ~⟨param⟩ -> ⟨body⟩)") ])
 
 
 module GroupingIsARotation =
@@ -6518,7 +6518,7 @@ module EnterDoesNotEatWhatYouTyped =
         // More than half the last segment: `fu` is two thirds of `fun`.
         Stdlib.Test.equal(
           EnterDoesNotEatWhatYouTyped.arm("fun"),
-          "match n with\n| 0 -> (fun(~⟨param⟩) -> ⟨body⟩)")
+          "match n with\n| 0 -> (fun ~⟨param⟩ -> ⟨body⟩)")
 
         // A completion fills in the QUALIFIER, so `leng` against `length` is the comparison, not
         // `Stdlib.List.leng` against the whole label.

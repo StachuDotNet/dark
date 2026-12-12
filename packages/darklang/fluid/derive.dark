@@ -452,6 +452,7 @@ let pieceSource(p: Piece): String =
     "Darklang.Fluid.Piece.Table(" + quoted(slot) + ", [ " + cols + " ])"
   | ArgSlots(slot, sep) ->
     "Darklang.Fluid.Piece.ArgSlots(" + quoted(slot) + ", " + listSource(sep) + ")"
+  | RhsSlot(slot) -> "Darklang.Fluid.Piece.RhsSlot(" + quoted(slot) + ")"
   | OperandSlot(slot, isRight) ->
     "Darklang.Fluid.Piece.OperandSlot("
     + quoted(slot)
