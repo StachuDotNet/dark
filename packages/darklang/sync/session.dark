@@ -173,6 +173,20 @@ let now(): Int64 =
   Stdlib.DateTime.toSeconds(Stdlib.DateTime.now())
 
 
+/// <param text>, which may hold what the other side said, without anything a terminal would act
+/// on.
+let shown(text: String): String =
+  text
+  |> Stdlib.String.toCodepoints
+  |> Stdlib.List.filterMap(fun n ->
+    let i = Stdlib.UInt32.toInt64(n)
+    if i < 32 || (i >= 127 && i < 160) then
+      None
+    else
+      Stdlib.Char.fromCodepoint(n) |> Stdlib.Option.map(fun c -> Stdlib.display(c)))
+  |> Stdlib.String.join("")
+
+
 /// This store's instance id.
 let id(): String =
   LanguageTools.LocalStore.configGet("instance.id") |> Stdlib.Option.withDefault("")
@@ -242,7 +256,7 @@ let welcome(h: Hello, caller: Caller, known: Option<Peer>): Result<(Welcome * Pe
     if peer.person != caller.person then
       Error(Refusal.Owner(peer.person))
     else
-      let peer = { peer with name = h.name, seenAt = here }
+      let peer = { peer with name = shown(h.name), seenAt = here }
       let w =
         Welcome
           { versions = mine
@@ -467,6 +481,18 @@ let __unexpected(r: Reply): Problem =
   Problem.Garbled($"the hub answered with {what}")
 
 
+/// The hub's answer to <param sent>: a receipt for exactly what was sent. A receipt for more or
+/// less isn't one this store can trust, and the work is sent again next time.
+let took(answer: Reply, sent: Store.Changes): Result<Pushed, Problem> =
+  match answer with
+  | Took(p) when p.received == sent.upTo -> Ok(p)
+  | Took(p) ->
+    Error(
+      Problem.Garbled(
+        $"the hub's receipt (up to {Stdlib.display(p.received.journal)}) doesn't match what was sent (up to {Stdlib.display(sent.upTo.journal)})"))
+  | other -> Error(__unexpected(other))
+
+
 /// Send everything here the hub lacks, a page at a time. Answers how far the hub now holds this
 /// store, and what went.
 let __push(
@@ -491,8 +517,9 @@ let __push(
               Call.Push(
                 PushRequest { id = me, contact = Store.Contact.First, changes = changes })) with
       | Error(e) -> Error(e)
-      | Ok(Took(p)) -> Ok((p.received, more(nothingMoved(), changes, None)))
-      | Ok(other) -> Error(__unexpected(other))
+      | Ok(answer) ->
+        took(answer, changes)
+        |> Stdlib.Result.map(fun p -> (p.received, more(nothingMoved(), changes, None)))
     | Ok(other) -> Error(__unexpected(other))
   | Some(since) -> __pushSince(since, w.id, send, nothingMoved())
 
@@ -508,15 +535,22 @@ let __pushSince(
     Ok((since, sent))
   else
     let req = PushRequest { id = id(), contact = Store.Contact.Again, changes = changes }
-    match send(Call.Push(req)) with
+    match send(Call.Push(req)) |> Stdlib.Result.andThen(fun a -> took(a, changes)) with
     | Error(e) -> Error(e)
-    | Ok(Took(p)) ->
+    | Ok(p) ->
       let sent = more(sent, changes, None)
       if changes.more then
         __pushSince(p.received, hubId, send, sent)
       else
         Ok((p.received, sent))
-    | Ok(other) -> Error(__unexpected(other))
+
+
+/// A page that says more follows but doesn't move past where this store stands: asking again would
+/// get the same page forever.
+let __stuck(link: Link, c: Store.Changes): Bool =
+  match link.received with
+  | Some(r) -> c.more && c.upTo.journal <= r.journal
+  | None -> false
 
 
 /// Take everything the hub has that this store lacks, a page at a time, saving the link after each
@@ -536,7 +570,11 @@ let __pull(
   let req = PullRequest { id = id(), since = link.received, have = have }
   match send(Call.Pull(req)) with
   | Error(e) -> Error(e)
+  | Ok(Sent(changes)) when __stuck(link, changes) ->
+    Error(Problem.Garbled("the hub keeps saying there's more without moving on"))
   | Ok(Sent(changes)) ->
+    // What came from the hub is what this store knows it as, whatever the changes say.
+    let changes = { changes with from = link.hubId }
     match receive(changes, contact, name(), link.hubName) with
     | Error(e) -> Error(Problem.NotApplied(e))
     | Ok(applied) ->
@@ -573,9 +611,9 @@ let exchange(
     // both ways, whatever the hub says it holds of this store.
     let (link, w) =
       if sameHub then
-        ({ link with hubName = w.name }, w)
+        ({ link with hubName = shown(w.name) }, w)
       else
-        ({ link with hubId = w.id, hubName = w.name, received = None }, { w with received = None })
+        ({ link with hubId = w.id, hubName = shown(w.name), received = None }, { w with received = None })
 
     let pushed =
       if w.readOnly then

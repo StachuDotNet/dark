@@ -96,8 +96,19 @@ let route(c: Session.Call): (String * String) =
   | Pull(p) -> ("pull", Stdlib.Json.serialize<Session.PullRequest>(p))
 
 
+/// <param text> as the hub's answer to <param c>. What it said is not repeated: it is the hub's to
+/// choose, and could be anything.
 let reply(c: Session.Call, text: String): Result<Session.Reply, Session.Problem> =
-  let garbled = fun e -> Session.Problem.Garbled(Stdlib.display(e))
+  let path =
+    match c with
+    | Hello(_) -> "hello"
+    | Have -> "have"
+    | Push(_) -> "push"
+    | Pull(_) -> "pull"
+
+  let garbled =
+    fun _ -> Session.Problem.Garbled($"the hub's answer to {path} isn't one this build reads")
+
   match c with
   | Hello(_) ->
     Stdlib.Json.parse<Session.Welcome>(text)
@@ -142,13 +153,17 @@ let call(hub: String, secret: String, c: Session.Call): Result<Session.Reply, Se
   | Error(e) -> Error(Session.Problem.Unreachable(unreachableText(e)))
   | Ok(response) ->
     let text = Stdlib.Utf8.decode(response.body) |> Stdlib.Result.withDefault("")
-    if response.statusCode == 200 then
-      reply(c, text)
-    else
-      match Stdlib.Json.parse<Session.Refusal>(text) with
-      | Ok(r) -> Error(Session.Problem.Refused(r))
-      | Error(_) ->
-        Error(Session.Problem.Garbled($"the hub answered {Stdlib.display(response.statusCode)}"))
+    answer(c, response.statusCode, text)
+
+
+/// What the hub's answer to <param c>, with <param status> and <param text>, says.
+let answer(c: Session.Call, status: Int64, text: String): Result<Session.Reply, Session.Problem> =
+  if status == 200 then
+    reply(c, text)
+  else
+    match Stdlib.Json.parse<Session.Refusal>(text) with
+    | Ok(r) -> Error(Session.Problem.Refused(r))
+    | Error(_) -> Error(Session.Problem.Garbled($"the hub answered {Stdlib.display(status)}"))
 
 
 /// One exchange with the hub this store syncs through.
@@ -224,6 +239,10 @@ let updateSide(here: Session.Versions, hub: Session.Versions): String =
 
 
 let refusalText(r: Session.Refusal): String =
+  Session.shown(__refusalText(r))
+
+
+let __refusalText(r: Session.Refusal): String =
   match r with
   | Versions(hub) ->
     let here = Session.versions()
@@ -241,7 +260,7 @@ let refusalText(r: Session.Refusal): String =
 let problemText(p: Session.Problem): String =
   match p with
   | Refused(r) -> refusalText(r)
-  | Unreachable(m) -> m
+  | Unreachable(m) -> Session.shown(m)
   | Garbled(m) -> m
   | NotApplied(Busy) -> "this store stayed busy with another write"
   | NotApplied(Failed(m)) -> $"what arrived didn't apply here: {m}"

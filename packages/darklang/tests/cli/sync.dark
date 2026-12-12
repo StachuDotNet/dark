@@ -199,8 +199,9 @@ let spawnHub(h: Instance.T, port: Int64, redirect: String): Hub =
     |> Stdlib.String.join(" ")
 
   let cli = Stdlib.Cli.Process.shellQuote(h.cli)
+  // `exec` keeps the shell's process id, so the file names the hub
   let command =
-    $"exec /usr/bin/env {env} {cli} sync serve --port {Stdlib.display(port)} {redirect} {h.dir}/hub.log 2>&1"
+    $"echo $$ > {h.dir}/hub.pid; exec /usr/bin/env {env} {cli} sync serve --port {Stdlib.display(port)} {redirect} {h.dir}/hub.log 2>&1"
 
   Hub
     { instance = h
@@ -675,3 +676,180 @@ test aVersionRefusalNamesTheSideToUpdate =
           "hashes differently",
           "a hash change says so") ])
   | Ok(_) -> Stdlib.Test.fail("wire 99 was welcomed")
+
+
+// A hub that answers badly
+//
+// What the hub says is not trusted: a receipt for more or less than was sent, a page that never
+// moves on, a newer wire, an answer that doesn't parse, words a terminal would act on. These run
+// the exchange in this process against a hub made of functions, and stop before anything would
+// be applied to this store.
+
+/// A hub speaking this build, standing at journal <param cursor>, holding this store up to
+/// <param received>.
+let welcome(readOnly: Bool, received: Option<Int64>, cursor: Int64): Sync.Session.Welcome =
+  Sync.Session.Welcome
+    { versions = Sync.Session.versions()
+      id = "hostile"
+      name = "hostile"
+      now = Sync.Session.now()
+      readOnly = readOnly
+      received = received |> Stdlib.Option.map(fun j -> Sync.Store.Cursor { journal = j })
+      cursor = Sync.Store.Cursor { journal = cursor } }
+
+
+/// A link to the hostile hub, holding its journal up to <param received>.
+let hostileLink(received: Int64): Sync.Session.Link =
+  { Sync.Session.newLink("http://127.0.0.1:1") with
+      hubId = "hostile"
+      received = Some(Sync.Store.Cursor { journal = received }) }
+
+
+/// A hub that takes hello, and answers every pull with the same page, saying more follows.
+let hostileAnswer(
+  w: Sync.Session.Welcome,
+  c: Sync.Session.Call)
+  : Result<Sync.Session.Reply, Sync.Session.Problem> =
+  match c with
+  | Hello(_) -> Ok(Sync.Session.Reply.Welcomed(w))
+  | Pull(_) ->
+    Ok(
+      Sync.Session.Reply.Sent(
+        Sync.Store.Changes
+          { from = "hostile"
+            upTo = Sync.Store.Cursor { journal = 40 }
+            more = true
+            entries = []
+            ops = []
+            commits = []
+            branches = []
+            bases = []
+            blobs = [] }))
+  | _ -> Error(Sync.Session.Problem.Unreachable("asked past hello"))
+
+
+/// What one exchange with the hostile hub, answering hello with <param w>, ended in.
+let exchangeWith(
+  w: Sync.Session.Welcome,
+  link: Sync.Session.Link)
+  : Result<Sync.Session.Outcome, Sync.Session.Problem> =
+  Sync.Session.exchange(link, (fun c -> hostileAnswer(w, c)), (fun _ -> ()))
+
+
+let problemIn(result: Result<Sync.Session.Outcome, Sync.Session.Problem>): String =
+  match result with
+  | Error(p) -> Sync.Client.problemText(p)
+  | Ok(_) -> "it went through"
+
+
+/// A receipt for more than was sent, or for less, is not taken as the hub holding it.
+test aReceiptForOtherThanWasSentIsNotTaken =
+  let sent =
+    Sync.Store.Changes
+      { from = "me"
+        upTo = Sync.Store.Cursor { journal = 12 }
+        more = false
+        entries = []
+        ops = []
+        commits = []
+        branches = []
+        bases = []
+        blobs = [] }
+
+  let receipt =
+    fun j ->
+      Sync.Session.Reply.Took(
+        Sync.Session.Pushed
+          { received = Sync.Store.Cursor { journal = j }
+            applied =
+              Sync.Store.Applied
+                { ops = 0
+                  dropped = 0
+                  committed = 0
+                  commits = 0
+                  branches = 0
+                  blobs = 0
+                  entries = 0
+                  settled = 0
+                  conflicts = []
+                  cursor = Sync.Store.Cursor { journal = 0 } } })
+
+  let problem =
+    fun j ->
+      match Sync.Session.took(receipt(j), sent) with
+      | Error(p) -> Sync.Client.problemText(p)
+      | Ok(_) -> "taken"
+
+  Stdlib.Test.all(
+    [ Instance.says(problem(1000), "the hub's receipt", "a receipt for more is refused")
+      Instance.says(problem(11), "the hub's receipt", "and one for less")
+      Stdlib.Test.equal(problem(12), "taken") ])
+
+
+/// A page that says more follows without moving on is not asked for again forever.
+test aPageThatNeverMovesOnEndsTheExchange =
+  let result = exchangeWith(welcome(true, None, 50), hostileLink(40))
+  Instance.says(problemIn(result), "without moving on", "the exchange stops and says why")
+
+
+/// A hub on a newer wire is refused before anything is sent to it.
+test aHubOnANewerWireIsRefusedBeforeSending =
+  let mine = Sync.Session.versions()
+  let newer = { welcome(false, None, 0) with versions = { mine with wire = "99" } }
+  let result = exchangeWith(newer, hostileLink(0))
+  Instance.says(problemIn(result), "update dark on this machine", "it names the side to update")
+
+
+/// An answer that doesn't parse is a problem with the hub, and what it said isn't repeated.
+test anAnswerThatDoesntParseIsNotRepeated =
+  let said =
+    [ "{\"count\":12,\"ops\":[{\"id\":\"aaa", "", "{\"ops\":\"not-a-list\"}" ]
+    |> Stdlib.List.map(fun text ->
+      match Sync.Client.answer(Sync.Session.Call.Have, 200, text) with
+      | Error(p) -> Sync.Client.problemText(p)
+      | Ok(_) -> "taken")
+
+  let failed =
+    match Sync.Client.answer(Sync.Session.Call.Have, 500, "boom") with
+    | Error(p) -> Sync.Client.problemText(p)
+    | Ok(_) -> "taken"
+
+  Stdlib.Test.all(
+    [ Stdlib.Test.equal(
+        said,
+        [ "the hub's answer to have isn't one this build reads"
+          "the hub's answer to have isn't one this build reads"
+          "the hub's answer to have isn't one this build reads" ])
+      Stdlib.Test.equal(failed, "the hub answered 500") ])
+
+
+/// What the hub says in a refusal reaches the terminal without escape sequences.
+test aRefusalCantDriveTheTerminal =
+  let esc =
+    Stdlib.Char.fromCodepoint(27)
+    |> Stdlib.Option.map(fun c -> Stdlib.display(c))
+    |> Stdlib.Option.withDefault("")
+
+  let text = Sync.Client.refusalText(Sync.Session.Refusal.Owner($"{esc}[2Jmallory"))
+  Stdlib.Test.all(
+    [ Stdlib.Test.expect(Stdlib.Bool.not(Stdlib.String.contains(text, esc)), "ESC got through")
+      Instance.says(text, "[2Jmallory", "the rest is kept") ])
+
+
+/// A hub that takes the connection and never answers is given up on, and the work waits.
+test aHubThatNeverAnswersIsGivenUpOn = withHub(("me", "me"), fun(hub, a, _) ->
+  let _ = define(a, "let waited(): Int64 = 3\n")
+  let pid =
+    Stdlib.Cli.File.readText($"{hub.instance.dir}/hub.pid")
+    |> Stdlib.Result.withDefault("")
+    |> Stdlib.String.trim
+
+  let _ = Stdlib.Cli.Process.run("/bin/kill", [ "-STOP", pid ])
+  let out = client(a, [ "sync", "now" ], None)
+  let _ = Stdlib.Cli.Process.run("/bin/kill", [ "-CONT", pid ])
+  let again = now(a)
+  Stdlib.Test.all(
+    [ Instance.exitedWith(out.exitCode, 1, "the sync fails")
+      Instance.says(said(out), "no answer in time", "it says why")
+      Instance.says(again, "sent Me.Synced.waited", "and it goes once the hub answers") ]))
+
