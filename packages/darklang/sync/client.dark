@@ -40,7 +40,7 @@ let token(): Option<String> =
 // Where the hub is
 
 /// Plain `http://` only where the network already keeps it private: a tailnet (`*.ts.net`, or
-/// Tailscale's 100.64.0.0/10), or this machine.
+/// Tailscale's 100.64.0.0/10 and fd7a:115c:a1e0::/48), or this machine.
 let plainHttpAllowed(host: String): Bool =
   let tailnetAddress =
     match Stdlib.String.split(host, ".") |> Stdlib.List.map(Stdlib.Int64.parse) with
@@ -49,8 +49,10 @@ let plainHttpAllowed(host: String): Bool =
 
   Stdlib.String.endsWith(host, ".ts.net")
   || tailnetAddress
+  || Stdlib.String.startsWith(Stdlib.String.toLowercase(host), "fd7a:115c:a1e0:")
   || host == "localhost"
   || host == "127.0.0.1"
+  || host == "::1"
 
 
 /// Why sync won't use <param url>, or the url without a trailing slash.
@@ -65,13 +67,16 @@ let checkUrl(url: String): Result<String, String> =
   match Stdlib.String.splitFirst(base, "://") with
   | Some(("https", rest)) when rest != "" -> Ok(base)
   | Some(("http", rest)) when rest != "" ->
+    let authority =
+      Stdlib.String.split(rest, "/") |> Stdlib.List.head |> Stdlib.Option.withDefault("")
+
     let host =
-      Stdlib.String.split(rest, "/")
-      |> Stdlib.List.head
-      |> Stdlib.Option.withDefault("")
-      |> Stdlib.String.split(":")
-      |> Stdlib.List.head
-      |> Stdlib.Option.withDefault("")
+      match Stdlib.String.splitFirst(authority, "]") with
+      | Some((v6, _)) when Stdlib.String.startsWith(v6, "[") -> Stdlib.String.dropFirst(v6, 1)
+      | _ ->
+        Stdlib.String.split(authority, ":")
+        |> Stdlib.List.head
+        |> Stdlib.Option.withDefault("")
 
     if plainHttpAllowed(host) then
       Ok(base)

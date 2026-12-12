@@ -27,7 +27,7 @@ dark sync                               # how it stands; `dark status` says it i
 `dark sync watch` that syncs about once a second. A hub that turns the store away (a revoked
 token, another build) stops the watcher. `dark sync now` syncs once in the foreground, `dark sync
 log` says what arrived, what went and when the hub was out of reach, and `dark sync off` stops.
-Plain `http://` is taken only for a tailnet (`*.ts.net`, 100.64.0.0/10) or this machine; anything
+Plain `http://` is taken only for a tailnet (`*.ts.net`, 100.64.0.0/10, fd7a:115c:a1e0::/48) or this machine; anything
 else needs `https://`.
 
 ## What travels

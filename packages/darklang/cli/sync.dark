@@ -113,7 +113,7 @@ let executeServe(state: AppState, args: List<String>): AppState =
       | "--bind" ->
         match LanguageTools.Permissions.serverAddress(arg) with
         | Some(a) -> Ok((a, port, ""))
-        | None -> Error($"--bind takes an IPv4 address or localhost, not {arg}")
+        | None -> Error($"--bind takes an IPv4 or IPv6 address, or localhost, not {arg}")
       | "--port" ->
         match Stdlib.Int64.parse(arg) with
         | Ok(n) -> Ok((address, n, ""))
@@ -135,7 +135,7 @@ let executeServe(state: AppState, args: List<String>): AppState =
     | Ok(port) ->
       let announce = fun _ ->
         Stderr.ok(
-          $"syncing through http://{address}:{Stdlib.display(n)} until stopped; one JSON line per request on stdout")
+          $"syncing through http://{LanguageTools.Permissions.urlHost(address)}:{Stdlib.display(n)} until stopped; one JSON line per request on stdout")
 
       match Sync.Hub.serve(address, port, announce) with
       | Ok(_) -> state
