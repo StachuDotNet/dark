@@ -105,17 +105,33 @@ let private inTx (store : string) (f : Batch.Ctx -> 'a) : 'a =
   tx.Commit()
   r
 
-/// Author <param ops> into <param store>'s main draft and fold them. The ids of the new ones.
-let private author (store : string) (ops : List<PT.PackageOp>) : List<string> =
+/// Author <param ops> into <param branch>'s draft on <param store> and fold them. The ids of the
+/// new ones.
+let private authorOn
+  (store : string)
+  (branch : PT.BranchId)
+  (ops : List<PT.PackageOp>)
+  : List<string> =
   inTx store (fun ctx ->
     LibDB.Inserts.storeAndFoldOn
       ctx
-      PT.BranchId.Main
+      branch
       "op"
       (fun _ -> LibDB.OriginTs.next ())
       (fun _ -> None)
       ops)
   |> List.map (fun op -> string (LibDB.Inserts.computeOpHash op))
+
+let private author (store : string) (ops : List<PT.PackageOp>) : List<string> =
+  authorOn store PT.BranchId.Main ops
+
+/// The branches off main <param store> can still work on.
+let private liveBranches (store : string) : List<string> =
+  rowsAt
+    store
+    "SELECT id FROM branches WHERE id <> $m AND merged_at IS NULL AND archived_at IS NULL ORDER BY id"
+    [ "$m", box mainId ]
+    (fun r -> r.GetString 0)
 
 /// Drop the main draft's ops <param ids> and what they wrote, as a discard does.
 let private discard (store : string) (ids : List<string>) : unit =
@@ -617,6 +633,42 @@ let private notesOf (store : string) : Set<string * string * string * string> =
       read
   Set.ofList (deprecations @ docs)
 
+/// Every branch off main, and whether it is merged.
+let private branchesOf (store : string) : Set<string * bool> =
+  rowsAt
+    store
+    "SELECT id, merged_at IS NOT NULL FROM branches WHERE id <> $m"
+    [ "$m", box mainId ]
+    (fun r -> (r.GetString 0, r.GetBoolean 1))
+  |> Set.ofList
+
+/// Make a branch off main on <param client>, work on one it can still work on, or merge one into
+/// main, as `branch create`, an edit there and `merge` do. The ids of the ops it authored.
+let private branchStep
+  (rng : System.Random)
+  (client : string)
+  (names : List<string>)
+  (i : int)
+  : List<string> =
+  let live = liveBranches client
+  match rng.Next 4 with
+  | 0 ->
+    execAt
+      client
+      "INSERT INTO branches (id, name, parent_id) VALUES ($id, $n, $p)"
+      [ "$id", box (string (System.Guid.NewGuid())); "$n", box $"b{i}"; "$p", box mainId ]
+    []
+  | _ when List.isEmpty live -> []
+  | 1 ->
+    let b = PT.BranchId.Parse live[rng.Next live.Length] |> Option.get
+    inTx client (fun ctx ->
+      LibDB.ScmActions.foldOn ctx.conn b PT.BranchId.Main $"b{i}" [])
+    |> ignore<Option<string> * List<LibDB.ScmDetect.Conflict>>
+    []
+  | _ ->
+    let b = PT.BranchId.Parse live[rng.Next live.Length] |> Option.get
+    authorOn client b (fnOps names[rng.Next names.Length] (int64 (i * 7)))
+
 /// What a client can do to a name, beyond adding a fn: deprecate it, document it, remove it, or
 /// move it to another name. Nothing when the name isn't bound there.
 let private nameOps
@@ -648,7 +700,13 @@ let private nameOps
 ///
 /// <param people>: the clients are two people, so each one's drafts stay off the other's store
 /// until committed; and names are also deprecated, documented, removed and moved.
-let private converges (seeds : List<int>) (steps : int) (people : bool) : unit =
+/// <param branches>: branches are also made, worked on and merged, each on any store.
+let private converges
+  (seeds : List<int>)
+  (steps : int)
+  (people : bool)
+  (branches : bool)
+  : unit =
   for seed in seeds do
     withStores 3 (fun stores ->
       let rng = System.Random seed
@@ -672,6 +730,10 @@ let private converges (seeds : List<int>) (steps : int) (people : bool) : unit =
       let names = [ "n1"; "n2"; "n3"; "n4" ]
       let step (w : World, authored : Set<string>, discarded : Set<string>) (i : int) =
         let client = clients[rng.Next 2]
+        if branches && rng.Next 5 = 0 then
+          let ids = branchStep rng client names i
+          (w, Set.union authored (Set.ofList ids), discarded)
+        else
         match rng.Next(if people then 14 else 12) with
         | 0
         | 1
@@ -726,6 +788,11 @@ let private converges (seeds : List<int>) (steps : int) (people : bool) : unit =
       same 2
       Expect.equal names[1] names[0] $"seed {seed}: client 1 binds the hub's names"
       Expect.equal names[2] names[0] $"seed {seed}: client 2 binds the hub's names"
+      if branches then
+        let made = all |> List.map branchesOf
+        Expect.equal made[1] made[0] $"seed {seed}: client 1 has the hub's branches, merged alike"
+        Expect.equal made[2] made[0] $"seed {seed}: client 2 has the hub's branches, merged alike"
+        Expect.isNonEmpty made[0] $"seed {seed}: some branch was made"
       if people then
         let notes = all |> List.map notesOf
         Expect.equal notes[1] notes[0] $"seed {seed}: client 1 has the hub's deprecations and docs"
@@ -738,12 +805,17 @@ let private converges (seeds : List<int>) (steps : int) (people : bool) : unit =
 let convergesWhateverTheNetworkDoes =
   testCase
     "random work and a faulty network: every store ends up the same, nothing lost"
-  <| fun () -> converges [ 1..5 ] 80 false
+  <| fun () -> converges [ 1..5 ] 80 false false
 
 let twoPeopleConvergeWhateverTheNetworkDoes =
   testCase
     "two people renaming, removing, deprecating and documenting over a faulty network converge"
-  <| fun () -> converges [ 1..5 ] 80 true
+  <| fun () -> converges [ 1..5 ] 80 true false
+
+let branchesConvergeWhateverTheNetworkDoes =
+  testCase
+    "branches made, worked on and merged on any store over a faulty network converge"
+  <| fun () -> converges [ 1..8 ] 120 false true
 
 
 let tests =
@@ -763,4 +835,5 @@ let tests =
       anOlderRemovalArrivingLateKeepsTheNewer
       anOlderEditThatArrivesLateShowsWhenTheNewerGoes
       convergesWhateverTheNetworkDoes
-      twoPeopleConvergeWhateverTheNetworkDoes ]
+      twoPeopleConvergeWhateverTheNetworkDoes
+      branchesConvergeWhateverTheNetworkDoes ]
