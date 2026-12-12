@@ -38,7 +38,11 @@ type Session =
     declaredSpecs: Bool
     /// the trace the values below came from, and each call's value by the call's id
     valuesFrom: String
-    values: List<(String * String)> }
+    values: List<(String * String)>
+    /// the completion menu after the last key, and the state it was computed for (`menuKey`); the next
+    /// key starts from it rather than searching the store again
+    menu: List<Darklang.Fluid.Candidate>
+    menuAt: String }
 
 
 type Run =
@@ -113,6 +117,11 @@ let registry(canvas: String, declared: Bool): Darklang.Fluid.Registry =
   Darklang.Fluid.Registry.inModule(base, [ "Canvases", Darklang.Classic.pascal(canvas) ])
 
 
+/// Which state a cached menu belongs to.
+let menuKey(st: Darklang.Fluid.Editor.State): String =
+  Stdlib.inspect((st.docVersion, st.caret, st.mode, st.menuDismissed, st.lastChar))
+
+
 let toState(s: Session): Darklang.Fluid.Editor.State =
   let base = Darklang.Fluid.Editor.init(registry(s.canvas, s.declaredSpecs), s.root, s.width)
   let st =
@@ -134,7 +143,8 @@ let toState(s: Session): Darklang.Fluid.Editor.State =
         anchor = s.anchor
         descent = s.descent }
 
-  { st with menu = Darklang.Fluid.Editor.computeCandidates(st) }
+  let menu = if s.menuAt == menuKey(st) then s.menu else Darklang.Fluid.Editor.computeCandidates(st)
+  { st with menu = menu }
 
 
 let fromState(s: Session, st: Darklang.Fluid.Editor.State): Session =
@@ -158,7 +168,14 @@ let fromState(s: Session, st: Darklang.Fluid.Editor.State): Session =
       message = st.message
       docVersion = st.docVersion
       anchor = st.anchor
-      descent = st.descent }
+      descent = st.descent
+      menu = []
+      menuAt = "" }
+
+
+/// `fromState` after a key: the editor refreshed its menu for the new state, so it is kept.
+let fromKey(s: Session, st: Darklang.Fluid.Editor.State): Session =
+  { fromState(s, st) with menu = st.menu, menuAt = menuKey(st) }
 
 
 let styleName(s: Darklang.Fluid.Layout.Style): String =
@@ -535,7 +552,7 @@ let view(id: String, s: Session, st: Darklang.Fluid.Editor.State, saved: Bool, o
     | Nav -> Darklang.Fluid.Editor.selectedPaths(st)
     | Insert -> []
 
-  let rows = Darklang.Fluid.Editor.layout(st)
+  let (_, rows) = Darklang.Fluid.Editor.withLayout(st)
   let runs =
     rows
     |> Stdlib.List.indexedMap(fun(r, row) ->
@@ -683,7 +700,9 @@ let open(canvas: String, tlid: String, width: Int64): Result<View, String> =
               pinned = ""
               declaredSpecs = declared
               valuesFrom = ""
-              values = [] },
+              values = []
+              menu = []
+              menuAt = "" },
           st)
         |> refreshValues
 
@@ -767,20 +786,20 @@ let applyKey(
       | Ok((_, source)) ->
         let result = Darklang.Cli.Classic.Model.saveCode(state, s.canvas, source)
         // a refused save (a row type that breaks rows) is put back, so the document is still unsaved
-        let s2 = if result.ok then { fromState(s, st2) with saved = root } else fromState(s, st2)
+        let s2 = if result.ok then { fromKey(s, st2) with saved = root } else fromKey(s, st2)
         store(id, s2)
         Ok(view(id, s2, st2, result.ok, Darklang.Cli.Classic.Server.stripAnsi(result.output)))
       | Error(e) ->
-        let s2 = fromState(s, st2)
+        let s2 = fromKey(s, st2)
         store(id, s2)
         Ok(view(id, s2, st2, false, e))
     | None -> Error("the declaration is gone")
   | Emitted(st2, _) ->
-    let s2 = fromState(s, st2)
+    let s2 = fromKey(s, st2)
     store(id, s2)
     Ok(view(id, s2, st2, false, ""))
   | Handled(st2) ->
-    let s2 = fromState(s, st2)
+    let s2 = fromKey(s, st2)
     store(id, s2)
     Ok(view(id, s2, st2, false, ""))
   | Ignored -> Ok(view(id, s, st, false, ""))
