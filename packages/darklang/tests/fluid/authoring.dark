@@ -779,7 +779,7 @@ module MatchPatterns =
 
         Stdlib.Test.equal(
           Fixtures.screen(Fixtures.chars("Stdlib.Option.Some(a,b")),
-          "Option.Some(ab~)")
+          "Some(ab~)")
 
         // Constructor fields nest, like any other pattern.
         Stdlib.Test.equal(
@@ -811,7 +811,7 @@ module MatchPatterns =
         Stdlib.Test.equal(
           Fixtures.screen(
             [ "m", "a", "<Enter>", "n", "<Tab>", "(", "a", ",", "b" ]),
-          "match n with\n| (a, b~) -> ⟨rhs⟩") ])
+          "match n with\n| a, b~ -> ⟨rhs⟩") ])
 
 
 module FloatLiterals =
@@ -958,7 +958,7 @@ module Pipes =
 
         Stdlib.Test.equal(
           Fixtures.screen([ "x", "|", ">", "f", "|", ">", "g" ]),
-          "x |> f |> g~")
+          "x\n|> f\n|> g~")
 
         // `>` between operands is still greater-than, unaffected by the pipe's arrow-swallow.
         Stdlib.Test.equal(Fixtures.program([ "1", ">", "2", "<Esc>" ]), "1 > 2")
@@ -1094,7 +1094,7 @@ module OrOperator =
         // The pipe still works: `|` then `>` chains stages.
         Stdlib.Test.equal(
           Fixtures.screen([ "a", "|", ">", "b", "|", ">", "c" ]),
-          "a |> b |> c~") ])
+          "a\n|> b\n|> c~") ])
 
 
 module ConsPatterns =
@@ -2767,7 +2767,7 @@ module AnEnumCaseIsNamedTheWayItIsWritten =
             Stdlib.List.concat(
               AnEnumCaseIsNamedTheWayItIsWritten.ok(),
               [ " ", "x" ])),
-          "Result.Ok(x~)")
+          "Ok(x~)")
 
         Stdlib.Test.equal(
           Fixtures.program(
@@ -2780,11 +2780,11 @@ module AnEnumCaseIsNamedTheWayItIsWritten =
         Stdlib.Test.equal(
           Fixtures.screen(
             [ "R", "e", "s", "u", "l", "t", ".", "O", "k", " ", "x" ]),
-          "Result.Ok(x~)")
+          "Ok(x~)")
 
         Stdlib.Test.equal(
           Fixtures.screen([ "O", "k", " ", "x" ]),
-          "Result.Ok(x~)")
+          "Ok(x~)")
 
         // A qualifier that names a different type offers nothing, which is the guard that says the qualifier is
         // actually being READ rather than ignored. With no candidate there is nothing for the space to commit,
@@ -2893,7 +2893,7 @@ module AnEnumPatternTakesItsFields =
 
         Stdlib.Test.equal(
           Fixtures.screen(Fixtures.chars("match input (a,b")),
-          "match input with\n| (a, b~) -> ⟨rhs⟩")
+          "match input with\n| a, b~ -> ⟨rhs⟩")
 
         Stdlib.Test.equal(
           Fixtures.screen(Fixtures.chars("match input _")),
@@ -4208,7 +4208,7 @@ module AConstructorHasTheArityItsCaseDeclares =
       [ Stdlib.Test.equal(
           Fixtures.screen(
             Stdlib.List.concat(Fixtures.chars("Ok 1"), [ "<Enter>", "2" ])),
-          "Result.Ok(1)\n2~")
+          "Ok(1)\n2~")
 
         Stdlib.Test.equal(
           Fixtures.program(
@@ -4241,12 +4241,12 @@ module AConstructorHasTheArityItsCaseDeclares =
             Stdlib.List.concat(
               Fixtures.chars("match n 0 Ok 1"),
               [ "<Enter>" ])),
-          "match n with\n| 0 -> Result.Ok(1)\n| ~⟨pattern⟩ -> ⟨rhs⟩")
+          "match n with\n| 0 -> Ok(1)\n| ~⟨pattern⟩ -> ⟨rhs⟩")
 
         Stdlib.Test.equal(
           Fixtures.screen(
             Stdlib.List.concat(Fixtures.chars("[Ok 1"), [ "<Enter>" ])),
-          "[ Result.Ok(1), ~⟨item⟩ ]") ])
+          "[ Ok(1), ~⟨item⟩ ]") ])
 
 
 module TheCaretDrawsPastAClosingBracket =

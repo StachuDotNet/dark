@@ -572,7 +572,7 @@ module NewShapesSurviveTextMode =
           "Stdlib.Cli.Tui.Size { width = 80, height = 24 }")
 
         Stdlib.Test.equal(
-          NewShapesSurviveTextMode.roundTrip("Result.Ok(1)"),
+          NewShapesSurviveTextMode.roundTrip("Ok(1)"),
           "Ok(1)")
 
         Stdlib.Test.equal(

@@ -76,6 +76,10 @@ type Piece =
   /// fits, and anything else moves to the next line when it does not fit.
   | RhsSlot(slot: String)
 
+  /// A slot whose tuple goes without its brackets, `match a, b with` and `| Some(x), None ->`; anything
+  /// else draws as `Slot` does.
+  | BareSlot(slot: String)
+
   /// A single child slot rendered as an operator operand: parenthesised by precedence against the parent
   /// operator (`(1 + 2) * 3`, but `1 + 2 * 3`). `isRight` picks the associativity tie-break side.
   | OperandSlot(slot: String, isRight: Bool)

@@ -210,7 +210,7 @@ module Vertical =
         // forces its container to break, a list of records goes vertical too.
         Stdlib.Test.equal(
           Fixtures.render("Stdlib.Option.Option.Some(5)", 60),
-          "Option.Some(5)")
+          "Some(5)")
 
         // What main can write since September draws the way the printer writes it.
         Stdlib.Test.equal(Fixtures.render("1.5f32", 60), "1.5f32")
@@ -238,8 +238,8 @@ module Vertical =
           "match r with\n| { name, age = 3 } -> name\n| _ -> 0")
 
         Stdlib.Test.equal(
-          Fixtures.render("match p with\n| ((Some(_) as s), _) -> 0", 60),
-          "match p with\n| ((Some(_) as s), _) -> 0") ])
+          Fixtures.render("match p with\n| (Some(_) as s), _ -> 0", 60),
+          "match p with\n| (Some(_) as s), _ -> 0") ])
 
 
 module Parens =
@@ -549,7 +549,7 @@ module NamesReadTheWayThePrinterWritesThem =
 
         Stdlib.Test.equal(
           NamesReadTheWayThePrinterWritesThem.screen("Ok(1)"),
-          "Result.Ok(1)")
+          "Ok(1)")
 
         Stdlib.Test.equal(
           NamesReadTheWayThePrinterWritesThem.roundTrip("Ok(1)"),
@@ -558,7 +558,7 @@ module NamesReadTheWayThePrinterWritesThem =
         Stdlib.Test.equal(
           NamesReadTheWayThePrinterWritesThem.screen(
             "Stdlib.Option.Option.Some(1)"),
-          "Option.Some(1)")
+          "Some(1)")
 
         Stdlib.Test.equal(
           NamesReadTheWayThePrinterWritesThem.roundTrip(
@@ -851,7 +851,7 @@ module EnumConstructorsCanBeBuilt =
             RecordsCanBeBuilt.hole(),
             60,
             [ "O", "k", "<Enter>" ]),
-          "Result.Ok(~⟨field⟩)")
+          "Ok(~⟨field⟩)")
 
         Stdlib.Test.equal(
           Fluid.PT.Test.program(
@@ -3153,12 +3153,12 @@ module ADrawingSaysWhatTheDocumentSays =
     Stdlib.Test.all(
       // The one that was wrong, and the shape that made it wrong: a step after the lambda.
       [ Stdlib.Test.equal(
-          ADrawingSaysWhatTheDocumentSays.faithful("xs |> (fun a -> a) |> g"),
+          ADrawingSaysWhatTheDocumentSays.faithful("xs\n|> (fun a -> a)\n|> g"),
           true)
 
         Stdlib.Test.equal(
-          Fixtures.render("xs |> (fun a -> a) |> g", 60),
-          "xs |> (fun a -> a) |> g")
+          Fixtures.render("xs\n|> (fun a -> a)\n|> g", 60),
+          "xs\n|> (fun a -> a)\n|> g")
 
         Stdlib.Test.equal(
           Fixtures.render("xs |> (fun a -> a)", 60),
@@ -3173,12 +3173,12 @@ module ADrawingSaysWhatTheDocumentSays =
 
         Stdlib.Test.equal(
           ADrawingSaysWhatTheDocumentSays.faithful(
-            "xs |> (fun v -> v + 1) |> g"),
+            "xs\n|> (fun v -> v + 1)\n|> g"),
           true)
 
         Stdlib.Test.equal(
-          Fixtures.render("xs |> (fun v -> v + 1) |> g", 60),
-          "xs |> (fun v -> v + 1) |> g")
+          Fixtures.render("xs\n|> (fun v -> v + 1)\n|> g", 60),
+          "xs\n|> (fun v -> v + 1)\n|> g")
 
         // A lambda handed to a function rather than piped into was never the problem: it is an argument, and
         // arguments are already parenthesised where they need to be.
@@ -3220,8 +3220,8 @@ module ALambdaCarriesItsOwnParentheses =
           "Stdlib.List.map(xs, fun x -> x)")
 
         Stdlib.Test.equal(
-          Fixtures.render("xs |> (fun a -> a) |> g", 60),
-          "xs |> (fun a -> a) |> g")
+          Fixtures.render("xs\n|> (fun a -> a)\n|> g", 60),
+          "xs\n|> (fun a -> a)\n|> g")
 
         // Read back, all three are the program they draw.
         Stdlib.Test.equal(
@@ -3234,7 +3234,7 @@ module ALambdaCarriesItsOwnParentheses =
           true)
 
         Stdlib.Test.equal(
-          ADrawingSaysWhatTheDocumentSays.faithful("xs |> (fun a -> a) |> g"),
+          ADrawingSaysWhatTheDocumentSays.faithful("xs\n|> (fun a -> a)\n|> g"),
           true) ])
 
 
@@ -3828,9 +3828,9 @@ module TypingAConstructorResolvesIt =
           "Ok(1)")
 
         // ...and the short spelling is real source: it parses, and printing it again is stable.
-        Stdlib.Test.equal(Fixtures.roundTrip("Option.Some(1)"), "Some(1)")
+        Stdlib.Test.equal(Fixtures.roundTrip("Some(1)"), "Some(1)")
 
-        Stdlib.Test.equal(Fixtures.roundTrip("Result.Ok(1)"), "Ok(1)") ])
+        Stdlib.Test.equal(Fixtures.roundTrip("Ok(1)"), "Ok(1)") ])
 
 
 module TypingThePrintedFormBack =
@@ -4021,7 +4021,7 @@ module TypingThePrintedFormBack =
         //    because the parser leaves an enum's type name unresolved and Fluid resolves it -- the printer
         //    agreeing with itself about two different inputs, which `TypingAConstructorResolvesIt` carries.
         //    Other qualified constructors are fine, so they belong here rather than in the excuse:
-        Stdlib.Test.equal(TypingThePrintedFormBack.check("Option.Some(1)"), "")
+        Stdlib.Test.equal(TypingThePrintedFormBack.check("Some(1)"), "")
 
         Stdlib.Test.equal(
           TypingThePrintedFormBack.check("Stdlib.Result.Result.Ok(1)"),
@@ -4583,7 +4583,7 @@ module APipeStageIsSpelledOneWay =
         // A LAMBDA keeps its brackets, and for a reason written on that branch: a bare lambda swallows the
         // stages after it. A call does not, which is why only one of the two needs them.
         Stdlib.Test.equal(
-          APipeStageIsSpelledOneWay.printed("xs |> (fun a -> a + 1) |> g"),
+          APipeStageIsSpelledOneWay.printed("xs\n|> (fun a -> a + 1)\n|> g"),
           "xs\n|> (fun a -> a + 1)\n|> g")
 
         // Fluid drew it without brackets all along, so this closes a printer/Fluid divergence as well as an
@@ -4594,8 +4594,8 @@ module APipeStageIsSpelledOneWay =
           "xs |> f(y)")
 
         Stdlib.Test.equal(
-          APipeStageIsSpelledOneWay.drawn("xs |> (fun a -> a + 1) |> g"),
-          "xs |> (fun a -> a + 1) |> g")
+          APipeStageIsSpelledOneWay.drawn("xs\n|> (fun a -> a + 1)\n|> g"),
+          "xs\n|> (fun a -> a + 1)\n|> g")
 
         // Two stages of the unresolved form still parse as two stages once the brackets are gone, which is the
         // thing the brackets could plausibly have been holding up.
@@ -5212,7 +5212,7 @@ module EveryShapeSurvivesInEveryPosition =
       "Dict { a: 1 }"
       "Stdlib.Cli.Tui.Size { width = 1, height = 2 }"
       "{ r with width = 3 }"
-      "Option.Some(1)"
+      "Some(1)"
       "Option.None"
       "r.x"
       "g(1)"

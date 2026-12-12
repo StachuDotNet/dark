@@ -116,7 +116,7 @@ module MatchesThePrinter =
       [ // CLEANUP the move to call syntax changed this; it was "same"
         Stdlib.Test.equal(
           MatchesThePrinter.verdict("Darklang.SCM.Branch.mainBranchId"),
-          "DIFF: /// Main's branch id.\n/// ⟨text⟩\n/// Well-known rather than minted, because main is the one branch that exists before anything creates it,\n/// and it has no `branches` row to mint an id into. Comes from the same F# constant the runtime compares\n/// against (`ProgramTypes.BranchId.Main`), so the two cannot disagree.\nval mainBranchId = Builtin.scmMainBranchId")
+          "same")
 
         // CLEANUP the move to call syntax changed this; it was "same"
         Stdlib.Test.equal(

@@ -190,6 +190,15 @@ let isIfNode(n: Node): Bool =
   n.kind.case == Some("EIf")
 
 
+let isPreludeCase(n: Node): Bool =
+  match (textOf(n, "case"), textOf(n, "type")) with
+  | ("Some", "Darklang.Stdlib.Option.Option") -> true
+  | ("None", "Darklang.Stdlib.Option.Option") -> true
+  | ("Ok", "Darklang.Stdlib.Result.Result") -> true
+  | ("Error", "Darklang.Stdlib.Result.Result") -> true
+  | _ -> false
+
+
 let oneBareParam(n: Node): Bool =
   match Node.items(n, "params") with
   | [Filled(p)] -> p.kind.case != Some("LPTuple")
@@ -212,7 +221,13 @@ let elseBranchSpec(): Spec =
 let docLineSpec(): Spec =
   Spec.simple(
     docLineKind(),
-    [ Piece.Punct("///"), Piece.Space, Piece.Text("text", Layout.Style.Dim), Piece.HardLine ],
+    [ Piece.Punct("///")
+      Piece.Choose(
+        "text",
+        (fun n -> textOf(n, "text") == ""),
+        [ Piece.QuietText("text", Layout.Style.Dim) ],
+        [ Piece.Space, Piece.Text("text", Layout.Style.Dim) ])
+      Piece.HardLine ],
     Node.make(docLineKind(), [ ("text", Field.Text("")) ]))
 
 
@@ -3716,7 +3731,7 @@ let caseActions(): List<Action> =
 let caseSpec(): Spec =
   simpleOf(
     Kind.named(matchCaseType),
-    [ Piece.Slot("pat")
+    [ Piece.BareSlot("pat")
       Piece.EachWrapped("when", " when", [], "")
       Piece.Space
       Piece.Punct("->")
@@ -3984,7 +3999,11 @@ let moreSpecs(): List<Spec> =
         "EMatch",
         [ Piece.Keyword("match")
           Piece.Space
-          Piece.ParenLowSlot("arg")
+          Piece.Choose(
+            "arg",
+            (fun c -> c.kind.case == Some("ETuple")),
+            [ Piece.BareSlot("arg") ],
+            [ Piece.ParenLowSlot("arg") ])
           Piece.Space
           Piece.Keyword("with")
           Piece.HardLine
@@ -4010,9 +4029,15 @@ let moreSpecs(): List<Spec> =
       //
       // Found by the whole-store drawing sweep, which only reached this body because an unrelated edit
       // shifted which functions "every fortieth" picks. It had been true the whole time.
-      [ Piece.Group(
+      // Two steps or more go one per line whatever the width, as the printer writes them.
+      [ Piece.Choose(
+          "steps",
+          (fun n -> Stdlib.List.length(Node.items(n, "steps")) > 1),
           [ Piece.ParenIfSlot("first", isSwallowing)
-            Piece.EachWith("steps", [ Piece.Line, Piece.Punct("|>"), Piece.Space ], []) ]) ],
+            Piece.EachWith("steps", [ Piece.HardLine, Piece.Punct("|>"), Piece.Space ], []) ],
+          [ Piece.Group(
+              [ Piece.ParenIfSlot("first", isSwallowing)
+                Piece.EachWith("steps", [ Piece.Line, Piece.Punct("|>"), Piece.Space ], []) ]) ]) ],
       Node.make(
         exprKind("EPipe"),
         [ ("first", Field.One(Slot.Empty(exprExpect("value"))))
@@ -4207,8 +4232,12 @@ let moreSpecs(): List<Spec> =
 
     simpleExpr(
       "EEnum",
-      [ Piece.NameText("type", Layout.Style.Name)
-        Piece.Punct(".")
+      // `Some(x)`, `Ok(x)`: Option's and Result's cases go without their type, as the printer writes them
+      [ Piece.Choose(
+          "type",
+          isPreludeCase,
+          [],
+          [ Piece.NameText("type", Layout.Style.Name), Piece.Punct(".") ])
         Piece.Text("case", Layout.Style.Name)
         Piece.EachWrapped("fields", "(", listSepPieces(), ")") ],
       Node.make(
@@ -4460,7 +4489,6 @@ let baseSpecs(): List<Spec> =
                   2,
                   [ Piece.SoftLine, Piece.Each("items", [ Piece.Punct(","), Piece.Line ]) ])
 
-                Piece.SoftLine
                 Piece.Punct(")") ]) ],
           tupleFromParen("(", exprExpect("item"))),
         [ "items" ]),
@@ -5494,19 +5522,18 @@ module Fn =
               // break at all, and the only thing left that could was a type INSIDE a parameter -- so
               // `Result.map2` came out with `Result<` split across three lines mid-parameter. Same bug as
               // the type arguments, one level up.
-              Piece.Nest(
-                2,
-                [ Piece.Punct("(")
-                  Piece.Each("params", [ Piece.Punct(","), Piece.Line ])
-                  Piece.Punct(")")
-                  // Nothing before the colon when it fits, a newline when it doesn't: the printer writes
-                  // `(list: List<'a>): Int` on one line and `  : Result<'c, 'e> =` on its own.
-                  Piece.SoftLine
-                  Piece.Punct(":")
-                  Piece.Space
-                  Piece.Slot("ret")
-                  Piece.Space
-                  Piece.Punct("=") ]) ])
+              // broken, `let name(` then one parameter per line, as the printer writes it
+              Piece.Punct("(")
+              Piece.Nest(2, [ Piece.SoftLine, Piece.Each("params", [ Piece.Punct(","), Piece.Line ]) ])
+              Piece.Punct(")")
+              // Nothing before the colon when it fits, a newline when it doesn't: the printer writes
+              // `(list: List<'a>): Int` on one line and `  : Result<'c, 'e> =` on its own.
+              Piece.Nest(2, [ Piece.SoftLine ])
+              Piece.Punct(":")
+              Piece.Space
+              Piece.Slot("ret")
+              Piece.Space
+              Piece.Punct("=") ])
 
           Piece.Nest(2, [ Piece.HardLine, Piece.Slot("body") ]) ],
         emptyDocFor("unnamed")) with

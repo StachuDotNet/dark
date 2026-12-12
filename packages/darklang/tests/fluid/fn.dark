@@ -274,13 +274,13 @@ module MatchesThePrinterExactly =
       [ // CLEANUP the move to call syntax changed this; it was "same"
         Stdlib.Test.equal(
           MatchesThePrinterExactly.printedVsDrawn("Darklang.Stdlib.Option.map"),
-          "DIFFERENT:\n/// If <param option> is {{Some <var value>}}, returns {{fn <var value>}}. The\n/// lambda <fn fn> is applied to <var value> and the result is wrapped in\n/// {{Some}}. Otherwise, returns {{None}}\nlet map(option: Option<'a>, fn: 'a -> 'b): Option<'b> =\n  match option with\n  | Some(v) -> Option.Some(fn(v))\n  | None -> Option.None")
+          "same")
 
         // CLEANUP the move to call syntax changed this; it was "same"
         Stdlib.Test.equal(
           MatchesThePrinterExactly.printedVsDrawn(
             "Darklang.Stdlib.Option.andThen"),
-          "DIFFERENT:\n/// If <param option> is {{Some <var value>}}, returns {{fn <var value>}}. The\n/// lambda <fn fn> is applied to <var value> and the result is wrapped in\n/// {{Some}}. Otherwise, returns {{None}}\nlet andThen(option: Option<'a>, fn: 'a -> Option<'b>): Option<'b> =\n  match option with\n  | Some(v) -> fn(v)\n  | None -> Option.None")
+          "same")
 
         // CLEANUP the move to call syntax changed this; it was "same"
         Stdlib.Test.equal(
@@ -291,7 +291,7 @@ module MatchesThePrinterExactly =
         // CLEANUP the move to call syntax changed this; it was "same"
         Stdlib.Test.equal(
           MatchesThePrinterExactly.printedVsDrawn("Darklang.Stdlib.List.head"),
-          "DIFFERENT:\n/// Returns {{Some}} the head (first value) of a list.\n/// Returns {{None}} if the list is empty.\n/// Takes O(1) time.\nlet head(list: List<'a>): Option<'a> =\n  match list with\n  | [] -> Option.None\n  | [head, ...] -> Option.Some(head)")
+          "same")
 
         Stdlib.Test.equal(
           MatchesThePrinterExactly.printedVsDrawn(
@@ -415,7 +415,7 @@ module DocCommentsAreShown =
         // CLEANUP the move to call syntax changed this; it was "same"
         Stdlib.Test.equal(
           DocCommentsAreShown.realWithDocs("Darklang.Stdlib.Option.map"),
-          "DIFFERENT:\n/// If <param option> is {{Some <var value>}}, returns {{fn <var value>}}. The\n/// lambda <fn fn> is applied to <var value> and the result is wrapped in\n/// {{Some}}. Otherwise, returns {{None}}\nlet map(option: Option<'a>, fn: 'a -> 'b): Option<'b> =\n  match option with\n  | Some(v) -> Option.Some(fn(v))\n  | None -> Option.None")
+          "same")
 
         // CLEANUP the move to call syntax changed this; it was "same"
         Stdlib.Test.equal(
@@ -425,7 +425,7 @@ module DocCommentsAreShown =
         // CLEANUP the move to call syntax changed this; it was "same"
         Stdlib.Test.equal(
           DocCommentsAreShown.realWithDocs("Darklang.Cli.commandOptions"),
-          "DIFFERENT:\n/// Takes the command list rather than calling `Registry.allCommands ()` itself: `initState` needs both the\n/// list and the options, and building the list twice per process start would be duplicate work on every\n/// invocation, including `dark version`.\nlet commandOptions(commands: List<Darklang.Cli.Registry.CommandHandler>)\n  : List<String> =\n  let allNames = Stdlib.List.map(commands, fun cmd -> cmd.name)\n  let allAliases =\n    Stdlib.List.fold(commands, [], fun(acc, cmd) ->\n      Stdlib.List.concat(acc, cmd.aliases))\n  Stdlib.List.concat(allNames, allAliases)") ])
+          "DIFFERENT:\n/// Takes the command list rather than calling `Registry.allCommands ()` itself: `initState` needs both the\n/// list and the options, and building the list twice per process start would be duplicate work on every\n/// invocation, including `dark version`.\nlet commandOptions(\n  commands: List<Darklang.Cli.Registry.CommandHandler>)\n  : List<String> =\n  let allNames = Stdlib.List.map(commands, fun cmd -> cmd.name)\n  let allAliases =\n    Stdlib.List.fold(commands, [], fun(acc, cmd) ->\n      Stdlib.List.concat(acc, cmd.aliases))\n  Stdlib.List.concat(allNames, allAliases)") ])
 
 
 module BuiltinNamesRoundTrip =

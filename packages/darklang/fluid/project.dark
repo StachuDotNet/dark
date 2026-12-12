@@ -411,6 +411,7 @@ let childSlotOf(p: Piece): Option<String> =
   | ParenLowSlot(s) -> Some(s)
   | FieldTargetSlot(s) -> Some(s)
   | RhsSlot(s) -> Some(s)
+  | BareSlot(s) -> Some(s)
   | _ -> None
 
 
@@ -570,6 +571,31 @@ let bareLambda(reg: Registry, path: Path, s: Slot): Option<(Layout.Doc * Layout.
     else
       None
   | _ -> None
+
+
+/// A tuple's items as its spec draws them, less the brackets and with `, ` between them.
+let bareItems(reg: Registry, n: Node): List<Piece> =
+  let flat(sep: List<Piece>): List<Piece> =
+    sep
+    |> Stdlib.List.map(fun p ->
+      match p with
+      | Line -> Piece.Space
+      | _ -> p)
+
+  let go(ps: List<Piece>): List<Piece> =
+    ps
+    |> Stdlib.List.map(fun p ->
+      match p with
+      | Each(s, sep) -> [ Piece.Each(s, flat(sep)) ]
+      | ParenIfEach(s, sep, needs) -> [ Piece.ParenIfEach(s, flat(sep), needs) ]
+      | Group(inner) -> go(inner)
+      | Nest(_, inner) -> go(inner)
+      | _ -> [])
+    |> Stdlib.List.flatten
+
+  match Registry.find(reg, n.kind) with
+  | Some(spec) -> go(spec.pieces)
+  | None -> []
 
 
 let callEndsInLambda(s: Slot): Bool =
@@ -850,6 +876,18 @@ let piece(reg: Registry, path: Path, n: Node, p: Piece): Layout.Doc =
 
       Layout.group(Layout.Doc.IfFlat(onOneLine, hugged))
     | None -> wrap(docs)
+  | BareSlot(slotName) ->
+    match Node.slot(n, slotName) with
+    | Some(s) ->
+      let childPath = Path.child(path, slotName)
+      match s with
+      | Filled(c) ->
+        if c.kind.case == Some("ETuple") || c.kind.case == Some("MPTuple") then
+          pieces(reg, childPath, c, bareItems(reg, c))
+        else
+          slot(reg, path, Part.InSlot(slotName), childPath, s)
+      | _ -> slot(reg, path, Part.InSlot(slotName), childPath, s)
+    | None -> Layout.styledText(Layout.Style.Error, "?" + slotName)
   | RhsSlot(slotName) ->
     match Node.slot(n, slotName) with
     | Some(s) ->
@@ -922,11 +960,12 @@ let piece(reg: Registry, path: Path, n: Node, p: Piece): Layout.Doc =
     let empty = Stdlib.List.isEmpty(Node.items(n, slotName))
     pieces(reg, path, n, if empty then whenEmpty else otherwise)
   | Choose(slotName, pick, whenTrue, whenFalse) ->
-    // A LIST slot has no one child to ask, so `pick` gets the node itself: a function type picks by how
-    // many arguments it has. That case always fell to `whenFalse`, which drew `('a) -> Bool`.
+    // A list or text field has no one child to ask, so `pick` gets the node itself: a function type
+    // picks by how many arguments it has, an enum by its type's name.
     let chosen =
       match Node.field(n, slotName) with
       | Some(Many(_, _)) -> if pick(n) then whenTrue else whenFalse
+      | Some(Text(_)) -> if pick(n) then whenTrue else whenFalse
       | _ ->
         match Node.slot(n, slotName) with
         | Some(Filled(c)) -> if pick(c) then whenTrue else whenFalse
@@ -985,9 +1024,11 @@ let node(reg: Registry, path: Path, n: Node): Layout.Doc =
     | None -> fallbackPieces(n)
 
   let drawn = pieces(reg, path, n, ps)
-  // an `if` or `match` that starts mid-line keeps its branches under its keyword, as the printer does
+  // an `if` or `match` that starts mid-line keeps its branches under its keyword, as the printer does,
+  // except the `if` of an `else if`, whose branches stay under the first `if`
   match n.kind.case with
-  | Some("EIf") -> Layout.Doc.Align(drawn)
+  | Some("EIf") ->
+    if Stdlib.List.last(path) == Some(Step.Into("expr")) then drawn else Layout.Doc.Align(drawn)
   | Some("EMatch") -> Layout.Doc.Align(drawn)
   | _ -> drawn
 
