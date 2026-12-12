@@ -77,6 +77,7 @@ async function http(method, p, body) {
   const shown = id => page.evaluate(id => fluid[id] && fluid[id].view && fluid[id].view.runs.map(r => r.text).join('').replace(/\s+/g, ' '), id).catch(() => '');
   // the steps typed in Fluid; kept if the saved code is what was meant, else the same code as text
   const build = async (step, id, steps, want, text) => {
+    const t0 = Date.now();
     try {
       for (const s of steps) {
         if (s.token) {
@@ -87,7 +88,7 @@ async function http(method, p, body) {
         if (s.press) await press(id, s.press, s.n || 1);
       }
       const c = await until('saved as meant', async () => { const c = await code(id); return want.test(c) && c }, 12000);
-      note(step, 'FLUID', c.split('\n').slice(1).join(' ').replace(/\s+/g, ' ').trim().slice(0, 100));
+      note(step, 'FLUID', ((Date.now() - t0) / 1000).toFixed(0) + 's, ' + steps.length + ' steps: ' + c.split('\n').slice(1).join(' ').replace(/\s+/g, ' ').trim().slice(0, 100));
       return;
     } catch (e) {
       note(step, 'ROUGH', e.message + '; box: ' + (await shown(id)).slice(0, 600));
@@ -135,8 +136,8 @@ async function http(method, p, body) {
     [{ type: 'match' }, { press: 'Enter' }, { type: 'get' }, { press: 'Enter' }, { type: 'Links' }, { press: 'Tab' }, { type: 'slug' }, { press: 'Tab' },
      { type: 'Some' }, { press: 'Enter' }, { type: 'link' }, { press: 'Tab' },
      { type: 'let' }, { press: 'Enter' }, { type: '_' }, { press: 'Tab' }, { type: 'emit' }, { press: 'Enter' }, { type: 'canvas' }, { press: 'Tab' }, { type: '"clicked' }, { press: 'Tab' }, { type: 'slug' }, { press: 'Tab' },
-     { type: 'redirectTo' }, { press: 'Enter' }, { type: 'link.url' }, { press: 'Tab' },
-     { type: 'None' }, { press: 'Enter' }, { press: 'Tab' }, { type: 'notFound' }, { press: 'Enter' }],
+     { type: 'redirectTo' }, { press: 'Enter' }, { type: 'link.url' }, { press: 'ArrowRight' }, { press: 'Enter' },
+     { type: 'None' }, { press: 'Tab' }, { type: 'notFound' }, { press: 'Enter' }],
     /match Stdlib\.DB\.get\(Links, slug\) with[\s\S]*emit[\s\S]*redirectTo\(link\.url\)[\s\S]*None[\s\S]*notFound\(\)/,
     `let ${await fnName(go)}(request: Stdlib.Http.Request, slug: String): Stdlib.Http.Response =\n  match Stdlib.DB.get(Links, slug) with\n  | Some(link) ->\n    let _ = Darklang.Canvas.emit<String>(canvas, "clicked", slug)\n    Stdlib.Http.redirectTo(link.url)\n  | None -> Stdlib.Http.notFound()`);
 

@@ -2666,10 +2666,18 @@ let completeExpr(e: Expect, typed: String): List<Candidate> =
       |> Stdlib.List.filter(fun c -> Stdlib.List.last(Stdlib.String.split(c.label, ".")) == Some(typed))
     let others = values |> Stdlib.List.filter(fun c -> Stdlib.Bool.not(Stdlib.List.contains(exact, c)))
 
+    // ...after a function of exactly that name, which is the likelier call: `notFound` is
+    // `Stdlib.Http.notFound()`, not the status of the same name. The canvas's own `canvas` value still
+    // comes before `canvasDir`, which only starts with it.
+    let sameName =
+      fns |> Stdlib.List.filter(fun c -> Stdlib.List.last(Stdlib.String.split(c.label, ".")) == Some(typed))
+
+    let fns = fns |> Stdlib.List.filter(fun c -> Stdlib.Bool.not(Stdlib.List.contains(sameName, c)))
+
     if typeish then
-      Stdlib.List.flatten([ exact, typeCandidates, fns, others ])
+      Stdlib.List.flatten([ sameName, exact, typeCandidates, fns, others ])
     else
-      Stdlib.List.flatten([ exact, fns, others ])
+      Stdlib.List.flatten([ sameName, exact, fns, others ])
 
 
 /// Is the last segment the start of a module's name at its level (`Dar`, `Darklang.Cl`)? Then a

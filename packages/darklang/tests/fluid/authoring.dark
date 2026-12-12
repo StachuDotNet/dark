@@ -3294,7 +3294,14 @@ module AStringHoldsWhateverYouType =
 
         Stdlib.Test.equal(
           Fixtures.screen([ "\"", "a", "<Right>", "+" ]),
-          "\"a\" +~ ⟨right⟩") ])
+          "\"a\" +~ ⟨right⟩")
+
+        // the same for a call: Right from its last argument stops after its `)`, so an operator wraps the
+        // call, rather than jumping on to whatever comes next
+        Stdlib.Test.equal(
+          Fixtures.program(
+            Stdlib.List.concat(Fixtures.chars("Stdlib.String.length(1"), [ "<Right>", "+", "2", "<Esc>" ])),
+          "Stdlib.String.length(1) + 2") ])
 
 
 module AWildcardParamDoesNotSwallowTheBody =

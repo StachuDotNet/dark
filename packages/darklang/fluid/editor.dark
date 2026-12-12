@@ -439,35 +439,73 @@ let moveLeft(st: State): State =
       | None -> st
 
 
+/// The next stop just after something drawn, when nothing the caret can land on lies between: `from`
+/// to the end of `node`. A call's `)` and a string's closing quote are drawn, and are not stops.
+let stopAfter(st: State, from: Option<(Int64 * Int64)>, node: Path): Option<State> =
+  let (st, rows) = withLayout(st)
+  match from, Layout.locate(rows, node, Part.AfterNode, 0) with
+  | Some((r1, c1)), Some((r2, c2)) when r1 == r2 && c2 > c1 ->
+    let between =
+      Layout.taggedCells(rows)
+      |> Stdlib.List.any(fun((r, col, _)) -> r == r1 && col >= c1 && col < c2)
+
+    if between then None else Some({ st with caret = Caret.afterNode(node) })
+  | _ -> None
+
+
+/// Right from the end of a node: just after the node itself if it draws more (a string's quote), else
+/// just after the node around it if THAT draws more (a call's `)`). So `f(x‸)` goes to `f(x)‸`, where an
+/// operator wraps the call; Right used to jump to the next line, and `+ 1` after a call could not be
+/// typed.
+let stepOutAfter(st: State, node: Path, from: Option<(Int64 * Int64)>): Option<State> =
+  match stopAfter(st, from, node) with
+  | Some(own) -> Some(own)
+  | None ->
+    match Path.parent(node) with
+    | Some(outer) ->
+      let (st, rows) = withLayout(st)
+      stopAfter(st, Layout.locate(rows, node, Part.AfterNode, 0), outer)
+    | None -> None
+
+
 let moveRight(st: State): State =
   let caret = st.caret
   match caret.part with
   | AfterNode ->
-    // Right from just-after a node advances to the next editable cell beyond the whole construct.
-    let (st, cells) = withCells(st)
-    let lastIdx =
-      cells
-      |> Stdlib.List.indexedMap(fun(i, rcc) -> (i, rcc))
-      |> Stdlib.List.filter(fun irc ->
-        let (_, rcc) = irc
-        let (_, _, c) = rcc
-        match c.tag with
-        | Some(t) -> Path.isPrefixOf(caret.node, t.node)
-        | None -> false)
-      |> Stdlib.List.last
-      |> Stdlib.Option.map(fun irc ->
-        let (i, _) = irc
-        i)
+    let outer =
+      Path.parent(caret.node)
+      |> Stdlib.Option.andThen(fun outer ->
+        let (st, rows) = withLayout(st)
+        stopAfter(st, Layout.locate(rows, caret.node, Part.AfterNode, 0), outer))
 
-    match lastIdx with
-    | Some(i) ->
-      match Stdlib.List.getAt(cells, i + 1) with
-      | Some((_, _, c)) ->
-        match caretForCell(c, false) with
-        | Some(nc) -> { st with caret = nc }
+    match outer with
+    | Some(out) -> out
+    | None ->
+      // Right from just-after a node advances to the next editable cell beyond the whole construct.
+      let (st, cells) = withCells(st)
+      let lastIdx =
+        cells
+        |> Stdlib.List.indexedMap(fun(i, rcc) -> (i, rcc))
+        |> Stdlib.List.filter(fun irc ->
+          let (_, rcc) = irc
+          let (_, _, c) = rcc
+          match c.tag with
+          | Some(t) -> Path.isPrefixOf(caret.node, t.node)
+          | None -> false)
+        |> Stdlib.List.last
+        |> Stdlib.Option.map(fun irc ->
+          let (i, _) = irc
+          i)
+
+      match lastIdx with
+      | Some(i) ->
+        match Stdlib.List.getAt(cells, i + 1) with
+        | Some((_, _, c)) ->
+          match caretForCell(c, false) with
+          | Some(nc) -> { st with caret = nc }
+          | None -> st
         | None -> st
       | None -> st
-    | None -> st
   | _ ->
     let textLen = textUnder(st) |> Stdlib.Option.map(fun t -> Stdlib.String.length(t))
     let canAdvance =
@@ -482,10 +520,19 @@ let moveRight(st: State): State =
       | Some(Partial(typed, _)) -> caret.offset >= Stdlib.String.length(typed)
       | _ -> false
 
+    let outOfText =
+      match caret.part, textLen with
+      | InText(_), Some(n) when caret.offset >= n ->
+        let (st, rows) = withLayout(st)
+        stepOutAfter(st, caret.node, Layout.locate(rows, caret.node, caret.part, caret.offset))
+      | _ -> None
+
     if atPartialEnd && Stdlib.Option.isSome(exactCandidate(st)) then
       commitCandidate(st)
     else if canAdvance then
       { st with caret = { caret with offset = caret.offset + 1 } }
+    else if Stdlib.Option.isSome(outOfText) then
+      outOfText |> Stdlib.Option.withDefault(st)
     else
       let (st, cells) = withCells(st)
       // The cell after the caret is the next place a caret can GO. When it is punctuation the node itself
@@ -4629,7 +4676,7 @@ let candidatePool(st: State, e: Expect, typed: String): List<Candidate> =
   match Registry.forExpect(st.reg, e) with
   | Some(spec) ->
     Stdlib.List.flatten(
-      [ offered, scoped, rankCompletions(typed, spec.completions), nearbyFirst(st.reg.nearby, typed, spec.complete(e, typed)) ])
+      [ offered, scoped, rankCompletions(typed, spec.completions), nearbyFirst(Stdlib.List.prepend(st.reg.nearby, Stdlib.String.join(st.reg.currentModule, ".")), typed, spec.complete(e, typed)) ])
   | None ->
     match e.kind with
     | Some(_) -> []
@@ -4641,25 +4688,33 @@ let candidatePool(st: State, e: Expect, typed: String): List<Candidate> =
         |> Stdlib.List.flatten)
 
 
-/// <param cs> with the functions of the current module and of nearby ones whose name starts with
-/// what was typed first, in their order: `double` in a canvas is its own before another canvas's,
-/// and `body` is `Darklang.Canvas.body` before `Stdlib.Html.body`.
+/// <param cs> with the names of the current module and of nearby ones that start with what was typed
+/// first, in their order, and one named exactly that before them: `double` in a canvas is its own
+/// before another canvas's, `body` is `Darklang.Canvas.body` before `Stdlib.Html.body`, and `canvas`
+/// is the canvas's own value before `Darklang.Canvas.canvasDir`.
 let nearbyFirst(nearby: List<String>, typed: String, cs: List<Candidate>): List<Candidate> =
   let t = Stdlib.String.toLowercase(typed)
-  let startsWithTyped(name: String): Bool =
-    Stdlib.Bool.not(Stdlib.String.contains(name, "."))
-    && Stdlib.String.startsWith(Stdlib.String.toLowercase(name), t)
+  // the name as written from the current module or a nearby one, if it is in one
+  let local(label: String): Option<String> =
+    if Stdlib.Bool.not(Stdlib.String.contains(label, ".")) then
+      Some(label)
+    else
+      nearby
+      |> Stdlib.List.findFirst(fun m -> Stdlib.String.startsWith(label, m + "."))
+      |> Stdlib.Option.map(fun m -> Stdlib.String.dropFirst(label, Stdlib.String.length(m) + 1))
+      |> Stdlib.Option.andThen(fun rest -> if Stdlib.String.contains(rest, ".") then None else Some(rest))
 
-  // a label with no module is written from the current module: it is in it
-  let isNear(c: Candidate): Bool =
-    t != ""
-    && (startsWithTyped(c.label)
-        || (nearby
-            |> Stdlib.List.any(fun m ->
-              Stdlib.String.startsWith(c.label, m + ".")
-              && startsWithTyped(Stdlib.String.dropFirst(c.label, Stdlib.String.length(m) + 1)))))
+  let tier(c: Candidate): Int64 =
+    match local(c.label) with
+    | Some(name) when t != "" && Stdlib.String.toLowercase(name) == t -> 0
+    | Some(name) when t != "" && Stdlib.String.startsWith(Stdlib.String.toLowercase(name), t) -> 1
+    | _ -> 2
 
-  Stdlib.List.concat(Stdlib.List.filter(cs, isNear), Stdlib.List.filter(cs, fun c -> Stdlib.Bool.not(isNear(c))))
+  Stdlib.List.concat(
+    Stdlib.List.filter(cs, fun c -> tier(c) == 0),
+    Stdlib.List.concat(
+      Stdlib.List.filter(cs, fun c -> tier(c) == 1),
+      Stdlib.List.filter(cs, fun c -> tier(c) == 2)))
 
 
 /// Compute the candidate menu for the current caret. A partial filters by what's typed; a fresh empty
