@@ -529,6 +529,10 @@ let api(state: AppState, req: Stdlib.Http.Request, segs: List<String>): Stdlib.H
     match (if body.y < 0 then Darklang.Cli.Canvas.FluidWeb.clickEnd(session) else Darklang.Cli.Canvas.FluidWeb.click(session, body.y, body.x)) with
     | Ok(v) -> json<Darklang.Cli.Canvas.FluidWeb.View>(v)
     | Error(e) -> message(false, e)
+  | "POST", ["fluid", session, "blank"] ->
+    match Darklang.Cli.Canvas.FluidWeb.blankBody(session) with
+    | Ok(v) -> json<Darklang.Cli.Canvas.FluidWeb.View>(v)
+    | Error(e) -> message(false, e)
   | "POST", ["fluid", session, "trace"] ->
     match Darklang.Cli.Canvas.FluidWeb.pick(session, body.traceId) with
     | Ok(v) -> json<Darklang.Cli.Canvas.FluidWeb.View>(v)

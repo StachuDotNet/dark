@@ -114,7 +114,7 @@ let call(canvas: String, t: Toplevel, args: List<String>): String =
 
 
 let errorText(state: AppState, err: Darklang.Cli.ExecutionError.ExecutionError): String =
-  Darklang.Cli.ExecutionError.formatForTerminal(state.accountID, state.currentBranchId, "canvas", err)
+  Darklang.Cli.Canvas.Server.stripAnsi(Darklang.Cli.ExecutionError.formatForTerminal(state.accountID, state.currentBranchId, "canvas", err))
 
 
 type Ran = { traceId: String, ok: Bool, text: String, ms: Int64 }

@@ -2202,8 +2202,12 @@ let fnHits(
   match want with
   | None -> found
   | Some(t) ->
-    let fits = found |> Stdlib.List.filter(fun hit -> (Stdlib.Tuple2.second(hit)).returnType == t)
-    let rest = found |> Stdlib.List.filter(fun hit -> (Stdlib.Tuple2.second(hit)).returnType != t)
+    // by what the types print as: the same type written two ways is still the same type
+    let ctx = PrettyPrinter.ProgramTypes.Context.forModule(SCM.Branch.mainBranchId, [])
+    let wanted = PrettyPrinter.ProgramTypes.typeReference(ctx, t)
+    let fitsWant = fun hit -> PrettyPrinter.ProgramTypes.typeReference(ctx, (Stdlib.Tuple2.second(hit)).returnType) == wanted
+    let fits = found |> Stdlib.List.filter(fitsWant)
+    let rest = found |> Stdlib.List.filter(fun hit -> Stdlib.Bool.not(fitsWant(hit)))
     Stdlib.List.concat(fits, rest) |> Stdlib.List.take(maxSearchCandidates)
 
 

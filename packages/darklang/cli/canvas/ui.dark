@@ -18,6 +18,14 @@ val css: String =
 .fl-nav .fl-caret{border-left:2px solid #7cafc2;animation:none}
 .fluid-editor:not(:focus) .fl-caret{display:none}
 @keyframes blink{50%{opacity:0}}
+.fl-modebar{display:none;margin:6px -8px -8px;padding:3px 8px;background:#1d1d1d;border-top:1px solid #383838;font:11px "Fira Mono",monospace;color:#8a8a8a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fl-modebar.show{display:block}
+.fl-modebar .pill{display:inline-block;padding:0 6px;margin-right:8px;border-radius:3px;color:#181818;font-weight:bold;letter-spacing:.5px}
+.fl-modebar.insert .pill{background:#a1b56c}
+.fl-modebar.nav .pill{background:#7cafc2}
+.fl-modebar.dirty::after{content:"unsaved";float:right;color:#dc9656}
+#app .toplevel.fl-insert{box-shadow:inset 2px 0 0 #a1b56c}
+#app .toplevel.fl-navmode{box-shadow:inset 2px 0 0 #7cafc2}
 .fluid-editor:not(:focus) #fluid-dropdown,.fluid-editor:not(:focus) .command-palette{display:none}
 #app .fluid-editor #fluid-dropdown{position:absolute;top:100%;left:0;z-index:1000}
 #app .toplevel textarea{width:100%;min-height:60px;background:#282828;color:#e8e8e8;border:0;font:13.33px/1.4 "Fira Mono",monospace;padding:4px;resize:vertical;outline:none;white-space:pre;tab-size:2}
@@ -399,7 +407,9 @@ async function attachFluid(t){
   if(v.runs) paint(t.id, v); else { textMode[t.id] = true; render() }
   // kept until the first key or click: a redraw opens a fresh session and has to place the caret again
   if(v.runs && pendingFocus==t.id){
-    el.focus({preventScroll: true}); send(t.id, "click", {x: 0, y: -1});
+    // a new handler or function opens on a blank body, caret in it; a datastore or type at its end
+    el.focus({preventScroll: true});
+    if(t.kind=="db" || t.kind=="type") send(t.id, "click", {x: 0, y: -1}); else send(t.id, "blank", {});
   }
   el.addEventListener("keydown", e => { pendingFocus = null; onFluidKey(t.id, e) });
   // a paste is typed as one run of characters, as Fluid does in a terminal
@@ -484,7 +494,7 @@ function paint(id, v){
   rail.classList.toggle("show", marks.length > 0);
   rail.innerHTML = marks.map(m => '<div class="error-indicator" style="top:'+m.offsetTop+'px" title="on the error rail: an Error or None here returns from the handler"><i class="di di-result-ok"></i></div>').join("");
   el.classList.toggle("fl-nav", v.mode=="NAV");
-  el.title = v.mode=="NAV" ? "NAV: arrows pick a node, Enter or a letter edits, : for actions" : "";
+  modeBar(el, v, focused);
   // Classic's live value: a box to the left of the code, level with the caret
   const lv = el.closest(".handler-body, .function-body").querySelector(".live-value");
   const isValue = v.output && (v.output.startsWith("= ") || v.output.startsWith("error: ") || v.output.startsWith("can't evaluate"));
@@ -510,6 +520,21 @@ function paint(id, v){
       + (item.detail ? '<div class="text-grey3 font-code">'+esc(item.detail)+'</div>' : '');
   } else if(doc) doc.remove();
   if(v.output && !isValue) showOut(id, v.saved, v.output.trim());
+}
+// Fluid's two modes, said under the focused box: which one, and the keys that matter in it
+function modeBar(el, v, focused){
+  const tl = el.closest(".toplevel");
+  let bar = tl.querySelector(".fl-modebar");
+  if(!bar){ bar = document.createElement("div"); bar.className = "fl-modebar"; tl.appendChild(bar) }
+  const nav = v.mode=="NAV";
+  const keys = v.palette ? "type to filter · ↑↓ choose · Enter run · Esc close"
+    : v.menu.length && !nav ? "Enter or Tab accept · ↑↓ choose · Esc NAV"
+    : nav ? "↑↓←→ or j k h l move · i or Enter edit · : actions · v value · e let · E function · Esc leave"
+    : "type to edit · Tab next blank · Esc NAV · Ctrl-\\ actions";
+  bar.innerHTML = '<span class="pill">'+(nav?"NAV":"INSERT")+'</span>'+esc(keys);
+  bar.className = "fl-modebar"+(focused?" show":"")+(nav?" nav":" insert")+(v.dirty?" dirty":"");
+  tl.classList.toggle("fl-insert", focused && !nav);
+  tl.classList.toggle("fl-navmode", focused && nav);
 }
 // Classic's autocomplete list, or with `:`/Ctrl-\ its command palette, under the caret
 function dropdownHtml(v){
