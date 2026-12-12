@@ -1185,6 +1185,56 @@ module CompletionRanksByCase =
           "Dict dict DateTime divide Decimal") ])
 
 
+module HolesKnowTheirType =
+  let holeType(src: String, slot: String): String =
+    match LanguageTools.Parser.Parse.parsePTExpr(src) with
+    | Ok(e) ->
+      match Fluid.PT.holeType(Fluid.PT.toDoc(e), slot) with
+      | Some(t) -> PrettyPrinter.ProgramTypes.typeReference(Fixtures.ctx(), t)
+      | None -> "none"
+    | Error(_) -> "parse error"
+
+
+  let first(typed: String, t: LanguageTools.ProgramTypes.TypeReference): String =
+    Fluid.PT.completeExpr({ Fluid.PT.exprExpect("e") with typ = Some(t) }, typed)
+    |> Stdlib.List.head
+    |> Stdlib.Option.map(fun c -> c.label)
+    |> Stdlib.Option.withDefault("none")
+
+
+  test holesKnowTheirType =
+    Stdlib.Test.all(
+      [ Stdlib.Test.equal(HolesKnowTheirType.holeType("let x: String = 1\nx", "value"), "String")
+        Stdlib.Test.equal(HolesKnowTheirType.holeType("let x = 1\nx", "value"), "none")
+        Stdlib.Test.equal(HolesKnowTheirType.holeType("1 + 2", "right"), "Int64")
+        Stdlib.Test.equal(HolesKnowTheirType.holeType("\"a\" == \"b\"", "right"), "String")
+        Stdlib.Test.equal(HolesKnowTheirType.holeType("1.5 + 2.5", "left"), "Float64")
+        Stdlib.Test.equal(HolesKnowTheirType.holeType("true && false", "left"), "Bool")
+        Stdlib.Test.equal(HolesKnowTheirType.holeType("x == y", "right"), "none")
+
+        // with no type `reverse` offers `Stdlib.List.reverse` first
+        Stdlib.Test.equal(
+          HolesKnowTheirType.first("reverse", LanguageTools.ProgramTypes.TypeReference.TString),
+          "Stdlib.String.reverse")
+
+        // a value of the hole's type comes before functions named exactly what was typed
+        Stdlib.Test.equal(
+          HolesKnowTheirType.first("empty", LanguageTools.ProgramTypes.TypeReference.TString),
+          "Darklang.LanguageTools.AtRestTypeChecker.Tests.Values.annotatedEmpty")
+
+        // the canvas's own `notFound` is nearby, but a hole that wants a response takes the one that
+        // returns one first
+        Stdlib.Test.equal(
+          Fluid.Editor.nearbyFirst(
+            [ "Darklang.Canvas" ],
+            "notFound",
+            [ CompletionRanksByCase.cand("Darklang.Canvas.notFound")
+              { CompletionRanksByCase.cand("Stdlib.Http.notFound") with fitsType = true } ])
+          |> Stdlib.List.map(fun c -> c.label)
+          |> Stdlib.String.join(" "),
+          "Stdlib.Http.notFound Darklang.Canvas.notFound") ])
+
+
 module HomeAndEndAreLineKeys =
   // Both worked and neither was written down, so the INSERT panel now lists them -- and a key the panel
   // advertises should have a test, which these did not. The panel itself is asserted only as

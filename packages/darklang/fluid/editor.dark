@@ -4710,11 +4710,28 @@ let nearbyFirst(nearby: List<String>, typed: String, cs: List<Candidate>): List<
     | Some(name) when t != "" && Stdlib.String.startsWith(Stdlib.String.toLowercase(name), t) -> 1
     | _ -> 2
 
-  Stdlib.List.concat(
-    Stdlib.List.filter(cs, fun c -> tier(c) == 0),
+  let byTier(xs: List<Candidate>): List<Candidate> =
     Stdlib.List.concat(
-      Stdlib.List.filter(cs, fun c -> tier(c) == 1),
-      Stdlib.List.filter(cs, fun c -> tier(c) == 2)))
+      Stdlib.List.filter(xs, fun c -> tier(c) == 0),
+      Stdlib.List.concat(
+        Stdlib.List.filter(xs, fun c -> tier(c) == 1),
+        Stdlib.List.filter(xs, fun c -> tier(c) == 2)))
+
+  // what is of the hole's type still comes first: a nearby name of another type is not what it wants
+  Stdlib.List.concat(
+    byTier(Stdlib.List.filter(cs, fun c -> c.fitsType)),
+    byTier(Stdlib.List.filter(cs, fun c -> Stdlib.Bool.not(c.fitsType))))
+
+
+/// <param e> with the type the hole under the caret must have, when its own Expect has none but the node
+/// around it says: `let x: String = ‸`, a function's body, `1 + ‸`.
+let withHoleType(st: State, e: Expect): Expect =
+  match e.typ, st.caret.part with
+  | None, InSlot(slot) ->
+    match nodeAtPath(st.root, st.caret.node) |> Stdlib.Option.andThen(fun n -> PT.holeType(n, slot)) with
+    | Some(t) -> { e with typ = Some(t) }
+    | None -> e
+  | _ -> e
 
 
 /// Compute the candidate menu for the current caret. A partial filters by what's typed; a fresh empty
@@ -4723,8 +4740,8 @@ let nearbyFirst(nearby: List<String>, typed: String, cs: List<Candidate>): List<
 let computeCandidates(st: State): List<Candidate> =
   match slotUnder(st) with
   | Some(Partial(typed, was)) ->
-    candidatePool(st, Slot.expect(was) |> Stdlib.Option.withDefault(Expect.any("")), typed)
-  | Some(Empty(e)) -> candidatePool(st, e, "")
+    candidatePool(st, withHoleType(st, Slot.expect(was) |> Stdlib.Option.withDefault(Expect.any(""))), typed)
+  | Some(Empty(e)) -> candidatePool(st, withHoleType(st, e), "")
   | _ ->
     // A TEXT slot can have candidates too: the fields of the record you just typed a `.` after. There is
     // no `Expect` to ask, because a text slot is not a hole in the tree -- the node is already there and

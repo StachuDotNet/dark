@@ -199,7 +199,10 @@ type Candidate =
     fromContext: Bool
 
     /// What it is, for a docs panel beside the menu: a function's description. Often empty.
-    doc: String }
+    doc: String
+
+    /// Is it of the type the hole wants? Those lead the menu.
+    fitsType: Bool }
 
 
 /// What typing a character into a hole creates.
@@ -707,6 +710,7 @@ module Spec =
         node = node
         fromContext = false
         doc = ""
+        fitsType = false
         keyword = true
         takesSpace = true }
 
@@ -730,6 +734,7 @@ module Spec =
         node = node
         fromContext = false
         doc = ""
+        fitsType = false
         keyword = true
         takesSpace = false }
 
@@ -742,6 +747,7 @@ module Spec =
         node = node
         fromContext = false
         doc = ""
+        fitsType = false
         keyword = false
         takesSpace = false }
 
@@ -755,6 +761,7 @@ module Spec =
         node = node
         fromContext = true
         doc = ""
+        fitsType = false
         keyword = true
         takesSpace = true }
 

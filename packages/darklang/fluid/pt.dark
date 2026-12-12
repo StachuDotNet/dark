@@ -2059,6 +2059,70 @@ let argExpect(p: LanguageTools.ProgramTypes.PackageFn.Parameter): Expect =
     exprExpect(p.name)
 
 
+/// The type a hole in <param slot> of <param parent> must have, when the parent says so: a let's
+/// annotation, a function's return type, the other side of an operator.
+let holeType(parent: Node, slot: String): Option<LanguageTools.ProgramTypes.TypeReference> =
+  let concrete(t: LanguageTools.ProgramTypes.TypeReference): Option<LanguageTools.ProgramTypes.TypeReference> =
+    if PrettyPrinter.ProgramTypes.typeVariables([], t) == [] then Some(t) else None
+
+  match parent.kind.case, slot with
+  | Some("ELet"), "value" ->
+    match Types.itemTypes(parent, "type") with
+    | Ok([ t ]) -> concrete(t)
+    | _ -> None
+  | Some("EInfix"), _ ->
+    let op = textOf(parent, "op")
+    let other = if slot == "left" then "right" else "left"
+    let otherType =
+      match Node.slot(parent, other) with
+      | Some(Filled(n)) -> literalType(n)
+      | _ -> None
+
+    if op == "&&" || op == "||" then
+      Some(LanguageTools.ProgramTypes.TypeReference.TBool)
+    else if Stdlib.List.contains([ "+", "-", "*", "/", "%", "**" ], op) then
+      Some(otherType |> Stdlib.Option.withDefault(LanguageTools.ProgramTypes.TypeReference.TInt64))
+    else
+      otherType
+  | _, "body" when parent.kind == Fn.fnKind() ->
+    match Types.slotType(parent, "ret") with
+    | Ok(t) -> concrete(t)
+    | Error(_) -> None
+  | _ -> None
+
+
+/// The type of a literal, for the other side of an operator.
+let literalType(n: Node): Option<LanguageTools.ProgramTypes.TypeReference> =
+  match n.kind.case with
+  | Some("EInt64") -> Some(LanguageTools.ProgramTypes.TypeReference.TInt64)
+  | Some("EFloat64") -> Some(LanguageTools.ProgramTypes.TypeReference.TFloat64)
+  | Some("EString") -> Some(LanguageTools.ProgramTypes.TypeReference.TString)
+  | Some("EStringI") -> Some(LanguageTools.ProgramTypes.TypeReference.TString)
+  | Some("EChar") -> Some(LanguageTools.ProgramTypes.TypeReference.TChar)
+  | Some("EBool") -> Some(LanguageTools.ProgramTypes.TypeReference.TBool)
+  | _ -> None
+
+
+/// By what the types print as: the same type written two ways is still the same type.
+let sameType(a: LanguageTools.ProgramTypes.TypeReference, b: LanguageTools.ProgramTypes.TypeReference): Bool =
+  let ctx = PrettyPrinter.ProgramTypes.Context.forModule(SCM.Branch.mainBranchId, [])
+  PrettyPrinter.ProgramTypes.typeReference(ctx, a) == PrettyPrinter.ProgramTypes.typeReference(ctx, b)
+
+
+let returns(t: LanguageTools.ProgramTypes.TypeReference, fn: LanguageTools.ProgramTypes.PackageFn.PackageFn): Bool =
+  sameType(fn.returnType, t)
+
+
+/// Is the stored value at <param h> of type <param want>?
+let valueFits(want: Option<LanguageTools.ProgramTypes.TypeReference>, h: LanguageTools.ProgramTypes.Hash): Bool =
+  match want with
+  | Some(t) ->
+    match LanguageTools.PackageManager.Value.get(h) |> Stdlib.Option.andThen(fun v -> v.typ) with
+    | Some(vt) -> sameType(vt, t)
+    | None -> false
+  | None -> false
+
+
 /// `(String, String) -> String`: a function's parameter types and return type, as Classic's menu
 /// showed them.
 let signatureText(fn: LanguageTools.ProgramTypes.PackageFn.PackageFn): String =
@@ -2208,10 +2272,7 @@ let fnHits(
   match want with
   | None -> found
   | Some(t) ->
-    // by what the types print as: the same type written two ways is still the same type
-    let ctx = PrettyPrinter.ProgramTypes.Context.forModule(SCM.Branch.mainBranchId, [])
-    let wanted = PrettyPrinter.ProgramTypes.typeReference(ctx, t)
-    let fitsWant = fun hit -> PrettyPrinter.ProgramTypes.typeReference(ctx, (Stdlib.Tuple2.second(hit)).returnType) == wanted
+    let fitsWant = fun hit -> returns(t, Stdlib.Tuple2.second(hit))
     let fits = found |> Stdlib.List.filter(fitsWant)
     let rest = found |> Stdlib.List.filter(fun hit -> Stdlib.Bool.not(fitsWant(hit)))
     Stdlib.List.concat(fits, rest) |> Stdlib.List.take(maxSearchCandidates)
@@ -2647,17 +2708,25 @@ let completeExpr(e: Expect, typed: String): List<Candidate> =
       fnHits(typed, e.typ, fnNames)
       |> Stdlib.List.map(fun hit ->
         let (name, fn) = hit
-        { Spec.candidate(displayName(name), signatureText(fn), applyNode(fn, name)) with doc = fn.description })
+        let fits =
+          match e.typ with
+          | Some(t) -> returns(t, fn)
+          | None -> false
+
+        { Spec.candidate(displayName(name), signatureText(fn), applyNode(fn, name)) with
+            doc = fn.description
+            fitsType = fits })
 
     let values =
       valueHits(typed, valueNames)
       |> Stdlib.List.map(fun item ->
         let (name, h) = item
         let hash = LanguageTools.ProgramTypes.hashToString(h)
-        Spec.candidate(
-          displayName(name),
-          "value",
-          Node.make(exprKind("EValue"), [ text("name", name), text("_hash", hash) ])))
+        { Spec.candidate(
+            displayName(name),
+            "value",
+            Node.make(exprKind("EValue"), [ text("name", name), text("_hash", hash) ])) with
+            fitsType = valueFits(e.typ, h) })
 
     // A value named exactly what you typed leads (`Clicks`, a datastore, before `ClicksRow { }`); then a
     // record or a constructor when what you typed looks like one; otherwise functions do.
@@ -2674,10 +2743,16 @@ let completeExpr(e: Expect, typed: String): List<Candidate> =
 
     let fns = fns |> Stdlib.List.filter(fun c -> Stdlib.Bool.not(Stdlib.List.contains(sameName, c)))
 
-    if typeish then
-      Stdlib.List.flatten([ sameName, exact, typeCandidates, fns, others ])
-    else
-      Stdlib.List.flatten([ sameName, exact, fns, others ])
+    // and what is of the hole's type before all of it
+    let byName =
+      if typeish then
+        Stdlib.List.flatten([ sameName, exact, typeCandidates, fns, others ])
+      else
+        Stdlib.List.flatten([ sameName, exact, fns, others ])
+
+    Stdlib.List.concat(
+      Stdlib.List.filter(byName, fun c -> c.fitsType),
+      Stdlib.List.filter(byName, fun c -> Stdlib.Bool.not(c.fitsType)))
 
 
 /// Is the last segment the start of a module's name at its level (`Dar`, `Darklang.Cl`)? Then a
