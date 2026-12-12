@@ -442,6 +442,23 @@ Stdlib.Http.Status.toInt64(Stdlib.Http.Status.tooManyRequests)   // => 429
 Stdlib.Result.isError(Stdlib.Http.Status.fromInt64(99))          // => true
 ```
 
+## Serve a folder of files
+
+@Stdlib.HttpServer.serveDir answers from a folder, for a static site: `/` is
+`index.html`, `/docs/` is `docs/index.html`, `/docs` redirects to `/docs/`, and
+the Content-Type comes from the file's extension (@Stdlib.Http.contentTypeFor). A
+missing file gets the folder's `404.html` if it has one.
+
+```
+let site(req: Stdlib.Http.Request): Stdlib.Http.Response =
+  Stdlib.HttpServer.serveDir("public", req)
+```
+
+```bash
+dark permissions allow file read $PWD/public
+dark serve MyApp.site
+```
+
 ## Store data in a file
 
 A module `val` is fixed, and each request runs as its own process, so a handler

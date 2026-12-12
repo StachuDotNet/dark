@@ -128,6 +128,10 @@ type StatResult =
 
     mtimeSec: Int64
 
+    /// The nanoseconds past {{mtimeSec}}, 0 to 999,999,999: two writes in one second
+    /// still differ here
+    mtimeNsec: Int64
+
     /// The owner's user ID; <fn userNames> gives the names
     uid: Int64 }
 
@@ -361,6 +365,7 @@ let stat(path: String): Result<StatResult, Error> =
       { mode = metadata.mode
         size = metadata.size
         mtimeSec = metadata.mtimeSec
+        mtimeNsec = metadata.mtimeNsec
         uid = metadata.uid })
 
 
@@ -770,6 +775,7 @@ type __KernelMetadata =
   { mode: FileMode
     size: Int64
     mtimeSec: Int64
+    mtimeNsec: Int64
     uid: Int64
     device: Int64
     inode: Int64 }
@@ -782,19 +788,23 @@ let __kernelMetadata(bytes: Bytes): Result<__KernelMetadata, Error> =
     |> Result.andThen(fun size ->
       __kernelSignedField(bytes, __abiStatMtimeOffset(), __abiStatTimeWidth())
       |> Result.andThen(fun mtime ->
-        __kernelField(bytes, __abiStatUidOffset(), 4)
-        |> Result.andThen(fun uid ->
-          __kernelField(bytes, 0, __abiStatDeviceWidth())
-          |> Result.andThen(fun device ->
-            __kernelField(bytes, __abiStatInodeOffset(), 8)
-            |> Result.map(fun inode ->
-              __KernelMetadata
-                { mode = FileMode { __mode = mode }
-                  size = size
-                  mtimeSec = mtime
-                  uid = uid
-                  device = device
-                  inode = inode }))))))
+        // every ABI puts the nanoseconds right after the seconds, in a field as wide
+        __kernelField(bytes, __abiStatMtimeOffset() + __abiStatTimeWidth(), __abiStatTimeWidth())
+        |> Result.andThen(fun mtimeNsec ->
+          __kernelField(bytes, __abiStatUidOffset(), 4)
+          |> Result.andThen(fun uid ->
+            __kernelField(bytes, 0, __abiStatDeviceWidth())
+            |> Result.andThen(fun device ->
+              __kernelField(bytes, __abiStatInodeOffset(), 8)
+              |> Result.map(fun inode ->
+                __KernelMetadata
+                  { mode = FileMode { __mode = mode }
+                    size = size
+                    mtimeSec = mtime
+                    mtimeNsec = mtimeNsec
+                    uid = uid
+                    device = device
+                    inode = inode })))))))
 
 
 /// Decode records within one read, from <param at> to the end of it.

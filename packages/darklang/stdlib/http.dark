@@ -450,6 +450,53 @@ let serverError(error: String): Response =
       body = Utf8.encode(error) }
 
 
+/// The Content-Type for a file, from the extension of <param path> (any case):
+/// {{contentTypeFor("site/index.html")}} is {{"text/html; charset=utf-8"}}. Text types
+/// say UTF-8; an unknown or missing extension gives {{"application/octet-stream"}}.
+let contentTypeFor(path: String): String =
+  let name =
+    match String.splitLast(path, "/") with
+    | Some((_, last)) -> last
+    | None -> path
+
+  let ext =
+    match String.splitLast(name, ".") with
+    | Some((before, e)) when before != "" -> String.toLowercase(e)
+    | _ -> ""
+
+  match ext with
+  | "html" | "htm" -> "text/html; charset=utf-8"
+  | "css" -> "text/css; charset=utf-8"
+  | "js" | "mjs" -> "text/javascript; charset=utf-8"
+  | "json" | "map" -> "application/json"
+  | "xml" -> "application/xml"
+  | "rss" -> "application/rss+xml"
+  | "atom" -> "application/atom+xml"
+  | "txt" | "md" -> "text/plain; charset=utf-8"
+  | "csv" -> "text/csv; charset=utf-8"
+  | "svg" -> "image/svg+xml"
+  | "png" -> "image/png"
+  | "jpg" | "jpeg" -> "image/jpeg"
+  | "gif" -> "image/gif"
+  | "webp" -> "image/webp"
+  | "avif" -> "image/avif"
+  | "ico" -> "image/vnd.microsoft.icon"
+  | "wasm" -> "application/wasm"
+  | "pdf" -> "application/pdf"
+  | "zip" -> "application/zip"
+  | "gz" -> "application/gzip"
+  | "woff" -> "font/woff"
+  | "woff2" -> "font/woff2"
+  | "ttf" -> "font/ttf"
+  | "otf" -> "font/otf"
+  | "mp3" -> "audio/mpeg"
+  | "ogg" -> "audio/ogg"
+  | "wav" -> "audio/wav"
+  | "mp4" -> "video/mp4"
+  | "webm" -> "video/webm"
+  | _ -> "application/octet-stream"
+
+
 type Cookie =
   { expires: DateTime
     maxAge: Int64

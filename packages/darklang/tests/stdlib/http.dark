@@ -1,5 +1,30 @@
 module Darklang.Stdlib.Http.Tests
 
+test contentTypeFor =
+  Stdlib.Test.all(
+    [ Stdlib.Http.contentTypeFor("index.html")
+      |> Stdlib.Test.equal("text/html; charset=utf-8")
+
+      Stdlib.Http.contentTypeFor("site/static/LOGO.PNG")
+      |> Stdlib.Test.equal("image/png")
+
+      Stdlib.Http.contentTypeFor("/a.b/feed.xml")
+      |> Stdlib.Test.equal("application/xml")
+
+      Stdlib.Http.contentTypeFor("archive.tar.gz")
+      |> Stdlib.Test.equal("application/gzip")
+
+      // no extension: a dot file, a folder with a dot, none at all
+      Stdlib.Http.contentTypeFor(".bashrc")
+      |> Stdlib.Test.equal("application/octet-stream")
+
+      Stdlib.Http.contentTypeFor("v1.2/README")
+      |> Stdlib.Test.equal("application/octet-stream")
+
+      Stdlib.Http.contentTypeFor("data.unknownext")
+      |> Stdlib.Test.equal("application/octet-stream") ])
+
+
 // TYPESCLEANUP - re-add all this with proper types
 // Stdlib.Http.setCookie "myCookie" "myVal" {}
 // |> Stdlib.Test.equal { `Set-Cookie` = "myCookie=myVal" }
