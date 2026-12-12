@@ -3120,9 +3120,9 @@ let typeOne(st: State, c: String): State =
                 && Stdlib.List.contains(st.reg.syntax.separators, c)
                 && (match caretSlotPath(caret) with
                     | Some(sp) ->
-                      match labelForSlot(st, sp), slotLeafText(st, sp) with
-                      | Some(label), Some(typed) -> label == typed
-                      | _ -> false
+                      match slotLeafText(st, sp) with
+                      | Some(typed) -> Stdlib.Option.isSome(slotLabelled(st, sp, typed))
+                      | None -> false
                     | None -> false)
               then
                 // The LABEL of this slot, typed again, followed by the separator that is also already drawn. A record
@@ -3142,8 +3142,13 @@ let typeOne(st: State, c: String): State =
                     | Some(Filled(n)) -> Expect.ofKind(Kind.named(Kind.typeName(n.kind)), "value")
                     | _ -> Expect.any("value")
 
+                  let target =
+                    slotLeafText(st, sp)
+                    |> Stdlib.Option.andThen(fun typed -> slotLabelled(st, sp, typed))
+                    |> Stdlib.Option.withDefault(sp)
+
                   let st1 = commit(st, [ Edit.Replace(sp, Slot.Empty(e)) ], caret)
-                  { st1 with caret = navCaretFor(st1.root, sp), mode = Mode.Insert }
+                  { st1 with caret = navCaretFor(st1.root, target), mode = Mode.Insert }
                 | None -> st
               else if c == "," && Stdlib.Bool.not(inStringBody) then
                 // The FALLBACK for `,`, kept deliberately. `sepPunctSibling` above handles every list whose spec says
@@ -3630,7 +3635,7 @@ let typeOneRaw(st: State, c: String): State =
           // local called `width` is a real thing to write and reads identically up to here; the NEXT key
           // says which was meant, `=` for the label (the rule in `typeOne`) and anything else for the
           // variable.
-          let duplicatesLabel = typedText != "" && labelForSlot(st, sp) == Some(typedText)
+          let duplicatesLabel = Stdlib.Option.isSome(slotLabelled(st, sp, typedText))
 
           // The keyword that opens an optional slot of the construct you are standing in. `when` typed in a
           // match arm's right-hand side is the arm's guard, not a variable called `when`, and the arm's
@@ -6014,6 +6019,29 @@ let labelForSlot(st: State, sp: Path): Option<String> =
   | _ -> None
 
 
+/// The value slot labelled `typed` in the list `sp`'s own labelled item sits in: `sp` itself, or a
+/// sibling's. A record's fields can be filled in any order: `height =` typed in `width`'s hole goes to
+/// `height`.
+let slotLabelled(st: State, sp: Path, typed: String): Option<Path> =
+  if typed == "" then
+    None
+  else if labelForSlot(st, sp) == Some(typed) then
+    Some(sp)
+  else
+    match Path.last(sp), Path.parent(sp) with
+    | Some(Into(valueSlot)), Some(itemPath) ->
+      match Path.last(itemPath), Path.parent(itemPath) with
+      | Some(Item(listSlot, _)), Some(listPath) ->
+        match nodeAtPath(st.root, listPath) with
+        | Some(listNode) ->
+          Stdlib.List.range(0, Stdlib.List.length(Node.items(listNode, listSlot)) - 1)
+          |> Stdlib.List.map(fun j -> Path.child(Path.item(listPath, listSlot, j), valueSlot))
+          |> Stdlib.List.findFirst(fun p -> labelForSlot(st, p) == Some(typed))
+        | None -> None
+      | _ -> None
+    | _ -> None
+
+
 /// The bare text sitting in a slot: what is still being typed, or the content of a leaf that settled.
 let slotLeafText(st: State, sp: Path): Option<String> =
   match slotAtPath(st.root, sp) with
@@ -6064,23 +6092,35 @@ let sepPunctSibling(st: State, c: String): Option<State> =
     // `Size { width = ⟨w⟩; height = ⟨h⟩ }` means the height, and inserting a third field between them is
     // not something the type allows. A list is the other way round -- `[1, 2]` and a `,` after the `1` is a
     // new element -- and there the next item has nothing left to fill, so this does not fire.
-    let nextHasHole =
+    let items =
       match nodeAtPath(st.root, parentPath) with
-      | Some(parent) ->
-        match Stdlib.List.getAt(Node.items(parent, slot), i + 1) with
-        | Some(Filled(child)) -> Stdlib.Bool.not(Stdlib.List.isEmpty(holes(Slot.Filled(child))))
-        | _ -> false
-      | None -> false
+      | Some(parent) -> Node.items(parent, slot)
+      | None -> []
 
-    if nextHasHole then
-      match slotAtPath(st.root, Path.item(parentPath, slot, i + 1)) with
+    let hasHole(j: Int64): Bool =
+      match Stdlib.List.getAt(items, j) with
+      | Some(Filled(child)) -> Stdlib.Bool.not(Stdlib.List.isEmpty(holes(Slot.Filled(child))))
+      | _ -> false
+
+    // a full list (a record's fields) filled out of order: on to the first field still empty
+    let next =
+      if hasHole(i + 1) then
+        Some(i + 1)
+      else if listIsFull(st, parentPath, slot) then
+        Stdlib.List.range(0, Stdlib.List.length(items) - 1)
+        |> Stdlib.List.findFirst(fun j -> j != i && hasHole(j))
+      else
+        None
+
+    match next with
+    | Some(j) ->
+      match slotAtPath(st.root, Path.item(parentPath, slot, j)) with
       | Some(Filled(child)) ->
         // To the next HOLE in it, not its first editable text: a record field's first editable is its NAME,
         // which is already written, so `;` landed the caret in `height` and typing put digits in the name.
-        Some({ st with caret = landAfterCommit(Path.item(parentPath, slot, i + 1), child) })
+        Some({ st with caret = landAfterCommit(Path.item(parentPath, slot, j), child) })
       | _ -> addSiblingAt(st, parentPath, slot, i)
-    else
-      addSiblingAt(st, parentPath, slot, i))
+    | None -> addSiblingAt(st, parentPath, slot, i))
 
 
 /// Typing the character a spec draws before each of a list's items, at the end of a finished item, starts

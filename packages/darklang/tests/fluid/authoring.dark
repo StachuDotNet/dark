@@ -2603,6 +2603,26 @@ module SpaceCommitsOnlyWhatIsUnambiguous =
           "Stdlib.Cli.Tui.Size { width = ~⟨width⟩, height = ⟨height⟩ }") ])
 
 
+module ARecordsFieldsGoInAnyOrder =
+  test aRecordsFieldsGoInAnyOrder =
+    Stdlib.Test.all(
+      // typing another field's name and `=` jumps to that field
+      [ Stdlib.Test.equal(
+          Fixtures.screen(Fixtures.chars("Size { height = ")),
+          "Stdlib.Cli.Tui.Size { width = ⟨width⟩, height = ~⟨height⟩ }")
+
+        Stdlib.Test.equal(
+          Fixtures.program(
+            Stdlib.List.concat(Fixtures.chars("Size { height = 2, width = 1 }"), [ "<Esc>", "<Esc>" ])),
+          "Stdlib.Cli.Tui.Size { width = 1, height = 2 }")
+
+        // `,` after the last field goes back to the first one still empty
+        Stdlib.Test.equal(
+          Fixtures.program(
+            Stdlib.List.concat(Fixtures.chars("Size { height = 2, 1"), [ "<Esc>", "<Esc>" ])),
+          "Stdlib.Cli.Tui.Size { width = 1, height = 2 }") ])
+
+
 module APipeTakesTheWholeExpression =
   // `x * 2` then `|>` piped the `2` and left `x * (2 |> _)`. A pipe binds looser than every operator
   // there is, so it takes the whole product, the same way the parser reads `x * 2 |> f`.
