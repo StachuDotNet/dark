@@ -61,6 +61,10 @@ val css: String =
 .pkg-row{cursor:pointer;padding:1px 0;color:#b8b8b8;white-space:nowrap;font-size:13px}
 .pkg-row:hover{color:#fff}
 .pkg-mod{color:#e0e0e0}
+.pkg-pin{float:right;margin-right:12px;font-size:11px}
+#app .pinned .spec-header{padding:3px 8px;gap:16px;border-bottom:1px solid #484848}
+#app .pinned .pkg-close{float:none;margin-left:8px}
+#app .pinned .fluid-editor{cursor:default}
 """
 
 
@@ -197,8 +201,38 @@ function render(){
     };
     if(!selTrace[t.id]){ const ts = tracesFor(t.id); if(ts.length) selTrace[t.id] = ts[0].traceId }
   });
+  (state.pins||[]).forEach(drawPin);
   renderDots();
 }
+// another module's item pinned here: a read-only box, its code drawn by Fluid
+function drawPin(p){
+  const d = document.createElement("div");
+  d.className = "node pinned"; d.dataset.pin = p.name; d.dataset.kind = p.kind; d.style.left = p.x+"px"; d.style.top = p.y+"px";
+  // not focusable: it takes the editor's colours without being an editor
+  d.innerHTML = '<div class="toplevel"><div class="user-fn-toplevel"><div class="spec-header"><span><span class="pkg-kind">'+esc(p.kind)+'</span>'+esc(p.name)+'</span>'
+    + '<span><span class="pkg-ro">read-only</span><a class="pkg-close" href="#" title="Unpin" onclick="unpinItem(\''+p.name+'\');return false">×</a></span></div>'
+    + '<div class="function-body expand"><div class="fluid-ast"><div class="fluid-editor"><div class="fluid-tokens">…</div></div></div></div></div></div>';
+  $("#world").appendChild(d);
+  const fill = html => { const el = d.querySelector(".fluid-tokens"); if(el) el.innerHTML = html };
+  post("/api/c/"+canvasName+"/pin-view", {name: p.name, kind: p.kind, x: COLS}).then(v => {
+    if(v.runs) fill(pinHtml(v));
+    else post("/api/pkg/item", {name: p.name}).then(r => fill(esc((r.source || r.error || "").trim())));
+  });
+}
+function pinHtml(v){
+  const rows = [];
+  v.runs.forEach(r => { (rows[r.row] = rows[r.row] || []).push(r) });
+  return [...rows].map(rs => { let col = 0; return (rs||[]).map(r => {
+    const pad = r.col > col ? " ".repeat(r.col-col) : ""; col = r.col + r.text.length;
+    return pad+'<span class="fluid-entry '+(r.cls||"")+'">'+esc(r.text)+'</span>' }).join("") }).join("\n");
+}
+async function pinItem(name, kind){
+  // each new pin a step down and right of the last, so none hides another's header
+  const n = (state.pins||[]).length;
+  await api("pin", {name, kind, x: Math.round(400 - pan.x + 40*n), y: Math.round(120 - pan.y + 60*n)});
+  closeDocs(); await load();
+}
+async function unpinItem(name){ await api("unpin", {name}); await load() }
 // Classic's DB columns, from the row type's fields
 function dbCols(t){
   const open = t.code.indexOf("{");
@@ -354,7 +388,8 @@ async function docs(name, back){
   const list = (title, xs) => '<div class="pkg-sec">'+title+' ('+xs.length+')</div>'+(xs.length ? xs.slice(0,60).map(link).join("<br>")+(xs.length>60 ? '<br><span class="pkg-none">and '+(xs.length-60)+' more</span>' : '') : '<span class="pkg-none">nothing</span>');
   d.dataset.name = r.name || name;
   d.innerHTML = '<div class="pkg-head">'+(pkgBack.length ? '<a href="#" title="back" onclick="docs(pkgBack.pop(),true);return false">← </a>' : '')
-    + '<span class="pkg-kind">'+esc(r.kind)+'</span>'+esc(r.name || name)+'<span class="pkg-ro">read-only</span><a class="pkg-close" href="#" onclick="closeDocs();return false">×</a></div>'
+    + '<span class="pkg-kind">'+esc(r.kind)+'</span>'+esc(r.name || name)+'<span class="pkg-ro">read-only</span><a class="pkg-close" href="#" onclick="closeDocs();return false">×</a>'
+    + (canvasName && r.source ? '<a class="pkg-pin" href="#" onclick="pinItem(\''+r.name+'\',\''+r.kind+'\');return false">Pin to canvas</a>' : '')+'</div>'
     + (r.source ? '<pre class="pkg-src">'+esc(r.source.trim())+'</pre>' : '<div class="pkg-err">'+esc(r.error)+'</div>')
     + (r.source ? '<div class="pkg-deps"><div>'+list("Uses", r.uses)+'</div><div>'+list("Used by", r.usedBy)+'</div></div>' : '');
   d.style.display = "block";
@@ -382,6 +417,11 @@ async function cloneCanvas(){ const n = prompt("Clone "+canvasName+" as"); if(!n
 let drag = null;
 document.addEventListener("mousedown", e => {
   if(e.target.closest("#sidebar-left, .omnibox, #docs, .group")) return;
+  const pin = e.target.closest("#canvas .pinned");
+  if(pin){
+    if(e.target.closest(".spec-header") && !e.target.closest("a")){ drag = {kind:"pin", el:pin, sx:e.clientX, sy:e.clientY, ox:parseInt(pin.style.left), oy:parseInt(pin.style.top)}; e.preventDefault() }
+    return;
+  }
   const node = e.target.closest("#canvas .node");
   if(node){
     select(node.dataset.id);
@@ -393,12 +433,13 @@ document.addEventListener("mousedown", e => {
 }, true);
 document.addEventListener("mousemove", e => {
   if(!drag) return;
-  if(drag.kind=="tl"){ drag.el.style.left = (drag.ox+e.clientX-drag.sx)+"px"; drag.el.style.top = (drag.oy+e.clientY-drag.sy)+"px" }
+  if(drag.kind!="pan"){ drag.el.style.left = (drag.ox+e.clientX-drag.sx)+"px"; drag.el.style.top = (drag.oy+e.clientY-drag.sy)+"px" }
   else { pan = {x: drag.ox+e.clientX-drag.sx, y: drag.oy+e.clientY-drag.sy}; setPan() }
 });
 document.addEventListener("mouseup", async e => {
   const d = drag; drag = null;
   if(d && d.kind=="tl"){ const x = parseInt(d.el.style.left), y = parseInt(d.el.style.top); if(x!=d.ox || y!=d.oy){ await api("move",{id:d.id, x, y}); const t = state.toplevels.find(t=>t.id==d.id); if(t){ t.x=x; t.y=y } } }
+  if(d && d.kind=="pin"){ const x = parseInt(d.el.style.left), y = parseInt(d.el.style.top), name = d.el.dataset.pin; if(x!=d.ox || y!=d.oy){ await api("pin",{name, kind:d.el.dataset.kind, x, y}); const p = state.pins.find(p=>p.name==name); if(p){ p.x=x; p.y=y } } }
   if(d && d.kind=="pan" && Math.abs(e.clientX-d.sx)<4 && Math.abs(e.clientY-d.sy)<4 && canvasName){
     if($(".omnibox").style.display=="block" || selected){ closeOmni(); deselect(); return }
     omniAt = {x: Math.round(e.clientX - pan.x), y: Math.round(e.clientY - pan.y)};

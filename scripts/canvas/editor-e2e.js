@@ -263,6 +263,35 @@ async function http(method, p, body) {
       await page.keyboard.press('Escape');
       return head;
     }],
+    ['pin a package item to the canvas', async () => {
+      const pins = async () => (await (await fetch(base + '/api/c/' + C)).json()).pins;
+      const box = name => page.evaluate(name => { const b = [...document.querySelectorAll('#canvas .pinned')].find(b => b.dataset.pin == name); return b && { text: b.querySelector('.fluid-tokens').textContent, fluid: b.querySelectorAll('.fluid-entry').length, x: parseInt(b.style.left), y: parseInt(b.style.top) } }, name);
+      await page.evaluate(() => docs('Darklang.Stdlib.Option.map'));
+      await until('pin link', () => page.evaluate(() => document.querySelector('#docs .pkg-pin')));
+      await page.evaluate(() => document.querySelector('#docs .pkg-pin').click());
+      const fn = 'Darklang.Stdlib.Option.map';
+      const drawn = await until('pinned box drawn by Fluid', async () => { const b = await box(fn); return b && b.fluid > 5 && b });
+      if (!drawn.text.includes('let map(')) throw new Error('box shows ' + drawn.text.slice(0, 80));
+      // a value has no Fluid document: its source
+      const val = 'Darklang.Cli.Canvas.Model.Stored.valName';
+      await page.evaluate(() => docs('Darklang.Cli.Canvas.Model.Stored.valName'));
+      await until('pin link', () => page.evaluate(() => document.querySelector('#docs .pkg-pin')));
+      await page.evaluate(() => document.querySelector('#docs .pkg-pin').click());
+      await until('value box', async () => { const b = await box(val); return b && b.text.includes('canvasToplevels') });
+      // dragged by its header, and still there after a reload
+      const h = await page.evaluate(name => { const r = [...document.querySelectorAll('#canvas .pinned')].find(b => b.dataset.pin == name).querySelector('.spec-header').getBoundingClientRect(); return [r.left + 20, r.top + 8] }, fn);
+      await page.mouse.move(h[0], h[1]); await page.mouse.down(); await page.mouse.move(h[0] + 120, h[1] + 80, { steps: 5 }); await page.mouse.up();
+      const moved = await until('moved', async () => { const p = (await pins()).find(p => p.name == fn); return p && p.x == drawn.x + 120 && p.y == drawn.y + 80 && p });
+      await page.reload({ waitUntil: 'networkidle2' }); await sleep(1500);
+      const again = await until('pinned after reload', async () => { const b = await box(fn); return b && b.fluid > 5 && b });
+      if (again.x != moved.x || again.y != moved.y) throw new Error('reloaded at ' + again.x + ',' + again.y);
+      // read-only: typing over it changes nothing
+      await page.mouse.click(h[0] + 140, h[1] + 120); await keys('xyz');
+      if ((await box(fn)).text != again.text) throw new Error('box text changed');
+      for (const name of [fn, val]) await page.evaluate(name => [...document.querySelectorAll('#canvas .pinned')].find(b => b.dataset.pin == name).querySelector('.pkg-close').click(), name);
+      await until('unpinned', async () => (await pins()).length == 0 && !(await page.evaluate(() => document.querySelector('#canvas .pinned'))));
+      return 'fn + value pinned, moved to ' + moved.x + ',' + moved.y + ', kept over a reload, unpinned';
+    }],
     ['search the store from the omnibox', async () => {
       await page.evaluate(() => { closeOmni(); deselect() });
       await page.mouse.click(700, 800); await sleep(300);

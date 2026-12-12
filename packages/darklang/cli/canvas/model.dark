@@ -598,3 +598,35 @@ let clone(state: AppState, from: String, to: String): Result<Canvas, String> =
       let made = change(to, fun c -> { c with toplevels = src.toplevels })
       Stored.sync(state, to)
       Ok(made)
+
+
+/// Another module's fn, type or value shown on the canvas as a read-only box.
+type Pin =
+  { name: String
+    kind: String
+    x: Int64
+    y: Int64 }
+
+
+let pinsPath(canvas: String): String = Darklang.Canvas.canvasDir(canvas) + "/pins.json"
+
+
+let pins(canvas: String): List<Pin> = Darklang.Canvas.readJson<List<Pin>>(pinsPath(canvas), [])
+
+
+/// Pin <param name> at <param x>, <param y>; pinning it again moves it.
+let pin(canvas: String, name: String, kind: String, x: Int64, y: Int64): Unit =
+  let _ =
+    Darklang.Canvas.update<List<Pin>>(pinsPath(canvas), [], fun ps ->
+      let others = Stdlib.List.filter(ps, fun p -> p.name != name)
+      Stdlib.List.append(others, Pin { name = name, kind = kind, x = x, y = y }))
+
+  ()
+
+
+let unpin(canvas: String, name: String): Unit =
+  let _ =
+    Darklang.Canvas.update<List<Pin>>(pinsPath(canvas), [], fun ps ->
+      Stdlib.List.filter(ps, fun p -> p.name != name))
+
+  ()

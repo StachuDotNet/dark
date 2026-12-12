@@ -684,45 +684,71 @@ let open(canvas: String, tlid: String, width: Int64): Result<View, String> =
     | Error(e) -> Error(e)
     | Ok((root, _)) ->
       let id = Stdlib.display(Stdlib.Uuid.generate())
-      let declared = Darklang.Fluid.App.discoveredSpecs(SCM.Branch.mainBranchId) != []
-      let st = Darklang.Fluid.Editor.init(registry(canvas, declared), root, width)
-      let s =
-        fromState(
-          Session
-            { canvas = canvas
-              tlid = tlid
-              fnName = declName
-              isType = isType
-              root = root
-              saved = root
-              caret = st.caret
-              insert = false
-              width = width
-              history = []
-              future = []
-              completionIndex = -1
-              menuDismissed = false
-              paletteOpen = false
-              paletteFilter = ""
-              paletteIndex = 0
-              clipboard = []
-              lastTyped = None
-              lastChar = None
-              message = ""
-              docVersion = 0
-              anchor = None
-              descent = None
-              pinned = ""
-              declaredSpecs = declared
-              valuesFrom = ""
-              values = []
-              menu = []
-              menuAt = "" },
-          st)
-        |> refreshValues
-
+      let (s0, st) = newSession(canvas, tlid, declName, isType, root, width)
+      let s = refreshValues(s0)
       store(id, s)
       Ok(view(id, s, st, false, ""))
+
+
+/// A pinned item (any fn or type in the store, by full name) drawn by Fluid, with no caret and
+/// no session to type into.
+let readOnly(canvas: String, name: String, isType: Bool, width: Int64): Result<View, String> =
+  let found =
+    if isType then Darklang.Fluid.App.typeTarget(name) else Darklang.Fluid.App.fnTarget(name)
+
+  match found with
+  | Error(e) -> Error(e)
+  | Ok((root, _)) ->
+    let (s, st) = newSession(canvas, "", name, isType, root, width)
+    let v = view("", s, st, false, "")
+    Ok({ v with caretRow = -1, menu = [] })
+
+
+let newSession(
+  canvas: String,
+  tlid: String,
+  declName: String,
+  isType: Bool,
+  root: Darklang.Fluid.Slot,
+  width: Int64)
+  : (Session * Darklang.Fluid.Editor.State) =
+  let declared = Darklang.Fluid.App.discoveredSpecs(SCM.Branch.mainBranchId) != []
+  let st = Darklang.Fluid.Editor.init(registry(canvas, declared), root, width)
+  let s =
+    fromState(
+      Session
+        { canvas = canvas
+          tlid = tlid
+          fnName = declName
+          isType = isType
+          root = root
+          saved = root
+          caret = st.caret
+          insert = false
+          width = width
+          history = []
+          future = []
+          completionIndex = -1
+          menuDismissed = false
+          paletteOpen = false
+          paletteFilter = ""
+          paletteIndex = 0
+          clipboard = []
+          lastTyped = None
+          lastChar = None
+          message = ""
+          docVersion = 0
+          anchor = None
+          descent = None
+          pinned = ""
+          declaredSpecs = declared
+          valuesFrom = ""
+          values = []
+          menu = []
+          menuAt = "" },
+      st)
+
+  (s, st)
 
 
 let keyOf(name: String): Stdlib.Cli.Stdin.Key.Key =

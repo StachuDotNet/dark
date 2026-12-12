@@ -238,7 +238,8 @@ type CanvasView =
     traces: List<Darklang.Cli.Canvas.Exec.TraceRow>
     /// the sidebar, rendered here from the rest (`Side.render`)
     side: String
-    canvases: List<String> }
+    canvases: List<String>
+    pins: List<Darklang.Cli.Canvas.Model.Pin> }
 
 
 let kindOf(spec: Darklang.Canvas.Spec): (String * String * String * String * String) =
@@ -359,6 +360,7 @@ let canvasData(state: AppState, canvas: Darklang.Canvas.Canvas): CanvasView =
         |> Stdlib.List.map(fun r ->
           { r with input = redact(canvas.name, r.input), result = redact(canvas.name, r.result) })
       canvases = Darklang.Cli.Canvas.Model.list()
+      pins = Darklang.Cli.Canvas.Model.pins(canvas.name)
       side = "" }
 
 
@@ -643,6 +645,16 @@ let api(state: AppState, req: Stdlib.Http.Request, segs: List<String>): Stdlib.H
     | Some(fn) ->
       message(true, PrettyPrinter.ProgramTypes.packageFn(PrettyPrinter.ProgramTypes.Context.forBranch(state.currentBranchId), fn))
     | None -> message(false, "no function " + body.name)
+  | "POST", ["c", canvas, "pin"] ->
+    Darklang.Cli.Canvas.Model.pin(canvas, body.name, body.kind, body.x, body.y)
+    message(true, "")
+  | "POST", ["c", canvas, "unpin"] ->
+    Darklang.Cli.Canvas.Model.unpin(canvas, body.name)
+    message(true, "")
+  | "POST", ["c", canvas, "pin-view"] ->
+    match Darklang.Cli.Canvas.FluidWeb.readOnly(canvas, body.name, body.kind == "type", if body.x > 20 then body.x else 80) with
+    | Ok(v) -> json<Darklang.Cli.Canvas.FluidWeb.View>(v)
+    | Error(e) -> message(false, e)
   | "POST", ["c", canvas, "db"] ->
     let rows =
       Darklang.Cli.Canvas.Model.find(canvas, body.id)
