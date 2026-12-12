@@ -853,3 +853,168 @@ test aHubThatNeverAnswersIsGivenUpOn = withHub(("me", "me"), fun(hub, a, _) ->
       Instance.says(said(out), "no answer in time", "it says why")
       Instance.says(again, "sent Me.Synced.waited", "and it goes once the hub answers") ]))
 
+
+// Several stores, branches between them
+
+let on(i: Instance.T, branch: String, args: List<String>): String =
+  Instance.said(i, Stdlib.List.concat([ "--branch", branch ], args))
+
+
+let defineOn(i: Instance.T, branch: String, source: String): Unit =
+  let _ = Instance.runWithStdin(i, [ "--branch", branch, "import", "-", "/Me.Synced" ], source)
+  ()
+
+
+let valueOn(i: Instance.T, branch: String, expr: String): String =
+  Stdlib.String.trim(Instance.output(i, [ "--branch", branch, "eval", expr ]))
+
+
+/// The first word of the line in `dark commits` with <param message>: its hash.
+let commitNamed(i: Instance.T, message: String): String =
+  Instance.output(i, [ "--branch", "main", "commits" ])
+  |> Stdlib.String.split("\n")
+  |> Stdlib.List.filter(fun line -> Stdlib.String.contains(line, message))
+  |> Stdlib.List.head
+  |> Stdlib.Option.andThen(fun line ->
+    Stdlib.String.split(Stdlib.String.trim(line), " ") |> Stdlib.List.head)
+  |> Stdlib.Option.withDefault("")
+
+
+/// A commit reads the same on every store: one hash, one message, no commit of the receiver's.
+test aCommitIsTheSameCommitEverywhere = withHub(("me", "me"), fun(_, a, b) ->
+  let _ = define(a, "let one(): Int64 = 41\n")
+  let _ = Instance.run(a, [ "commit", "a's work", "--yes" ])
+  let _ = now(a)
+  let _ = now(b)
+  let onA = commitNamed(a, "a's work")
+  Stdlib.Test.all(
+    [ Stdlib.Test.expect(onA != "", "a lists its commit")
+      Stdlib.Test.equal(commitNamed(b, "a's work"), onA)
+      Stdlib.Test.equal(value(b, "Me.Synced.one()"), "41") ]))
+
+
+/// Two stores syncing at the same moment both land, and each ends with the other's.
+test twoStoresSyncingAtOnceBothLand = withHub(("me", "me"), fun(_, a, b) ->
+  let _ = define(a, "let fromA(): Int64 = 1\n")
+  let _ = define(b, "let fromB(): Int64 = 2\n")
+  let env =
+    Instance.env(a)
+    |> Stdlib.List.map(fun((k, v)) -> Stdlib.Cli.Process.shellQuote($"{k}={v}"))
+    |> Stdlib.String.join(" ")
+
+  let cli = Stdlib.Cli.Process.shellQuote(a.cli)
+  let alongside = Stdlib.Cli.Process.spawn($"exec /usr/bin/env {env} {cli} sync now 2>&1")
+  let fromB = now(b)
+  let fromA = Stdlib.Cli.Process.communicate(alongside, "")
+  let _ = now(a)
+  let _ = now(b)
+  Stdlib.Test.all(
+    [ Instance.doesNotSay(fromB, "Runtime Error", "b's sync didn't crash")
+      Instance.doesNotSay(fromA.stdout + fromA.stderr, "Runtime Error", "nor a's")
+      Stdlib.Test.equal(value(a, "Me.Synced.fromB()"), "2")
+      Stdlib.Test.equal(value(b, "Me.Synced.fromA()"), "1") ]))
+
+
+/// The token is kept beside the store that uses it, and in no store.
+test theTokenIsInNoStore = Instance.withInstance(fun h ->
+  Instance.withInstance(fun a ->
+    let hub = startHub(h)
+    let secret = token(hub, "me", [])
+    let _ = joinWith(hub, a, secret)
+    let _ = define(a, "let carried(): Int64 = 5\n")
+    let _ = now(a)
+    let _ = stopHub(hub)
+    let found =
+      fun dir ->
+        match Stdlib.Cli.Process.run(
+                "/bin/grep",
+                [ "-rl", "--exclude-dir=sync", secret, dir ]) with
+        | Ok(out) -> Stdlib.String.trim(out.stdout)
+        | Error(e) -> Stdlib.display(e)
+
+    Stdlib.Test.all(
+      [ Stdlib.Test.expect(Stdlib.String.length(secret) > 20, $"no token: {secret}")
+        Stdlib.Test.equal(found(h.dir), "")
+        Stdlib.Test.equal(found(a.dir), "") ])))
+
+
+/// A branch made on one store is run and merged on another, and the merge reaches a third on main;
+/// the store it came from no longer lists it as live.
+test aBranchMadeOnOneStoreIsMergedOnAnother = withHub(("me", "me"), fun(hub, a, b) ->
+  Instance.withInstance(fun c ->
+    let _ = join(hub, c, "me")
+    let _ = Instance.run(a, [ "branch", "create", "feat" ])
+    let _ = defineOn(a, "feat", "let onFeat(): Int64 = 77\n")
+    let _ = on(a, "feat", [ "commit", "feat work", "--yes" ])
+    let _ = now(a)
+    let _ = now(b)
+    let onBranch = valueOn(b, "feat", "Me.Synced.onFeat()")
+    let onMain = valueOn(b, "main", "Me.Synced.onFeat()")
+    let merged = on(b, "main", [ "merge", "feat", "--yes" ])
+    let _ = now(b)
+    let _ = now(a)
+    let _ = now(c)
+    Stdlib.Test.all(
+      [ Stdlib.Test.equal(onBranch, "77")
+        Stdlib.Test.expect(onMain != "77", "b's main has the branch's work before the merge")
+        Instance.doesNotSay(merged, "error", $"b merges it: {merged}")
+        Stdlib.Test.equal(valueOn(c, "main", "Me.Synced.onFeat()"), "77")
+        Stdlib.Test.equal(valueOn(a, "main", "Me.Synced.onFeat()"), "77")
+        Instance.doesNotSay(on(a, "main", [ "branches" ]), "feat", "a no longer lists it") ])))
+
+
+/// Work merged after main was synced past it still goes, and four branches merged on one store
+/// all reach another.
+test branchesMergedLaterAllArrive = withHub(("me", "me"), fun(_, a, b) ->
+  let made =
+    Stdlib.List.range(1, 4)
+    |> Stdlib.List.map(fun n ->
+      let name = $"agent-{Stdlib.display(n)}"
+      let _ = Instance.run(a, [ "--branch", "main", "branch", "create", name ])
+      let _ = defineOn(a, name, $"let agent{Stdlib.display(n)}(): Int64 = {Stdlib.display(n * 10)}\n")
+      let _ = on(a, name, [ "commit", $"agent {Stdlib.display(n)}", "--yes" ])
+      name)
+
+  // main moves on and is synced while the branches wait
+  let _ = defineOn(a, "main", "let meanwhile(): Int64 = 1\n")
+  let _ = on(a, "main", [ "commit", "meanwhile", "--yes" ])
+  let _ = now(a)
+  let _ = made |> Stdlib.List.map(fun name -> on(a, "main", [ "merge", name, "--yes" ]))
+  let _ = now(a)
+  let _ = now(b)
+  Stdlib.Test.equal(
+    Stdlib.List.range(1, 4)
+    |> Stdlib.List.map(fun n -> valueOn(b, "main", $"Me.Synced.agent{Stdlib.display(n)}()")),
+    [ "10", "20", "30", "40" ]))
+
+
+/// A name bound three times on a branch reads as the newest on the other store.
+test aBranchEditedThreeTimesReadsTheNewest = withHub(("me", "me"), fun(_, a, b) ->
+  let _ = Instance.run(a, [ "branch", "create", "edited" ])
+  let _ =
+    [ 10, 20, 30 ]
+    |> Stdlib.List.map(fun v ->
+      defineOn(a, "edited", $"let edited(): Int64 = {Stdlib.display(v)}\n"))
+
+  let _ = on(a, "edited", [ "commit", "three versions", "--yes" ])
+  let _ = now(a)
+  let _ = now(b)
+  Stdlib.Test.all(
+    [ Stdlib.Test.equal(valueOn(b, "edited", "Me.Synced.edited()"), "30")
+      Instance.says(on(b, "edited", [ "view", "Me.Synced.edited" ]), "30", "and shows it") ]))
+
+
+/// A deprecation travels.
+test aDeprecationTravels = withHub(("me", "me"), fun(_, a, b) ->
+  let _ = define(a, "let old(): Int64 = 5\n")
+  let _ = Instance.run(a, [ "commit", "something to deprecate", "--yes" ])
+  let _ = now(a)
+  let _ = now(b)
+  let _ = Instance.run(a, [ "deprecate", "Me.Synced.old", "--yes" ])
+  let _ = Instance.run(a, [ "commit", "deprecate it", "--yes" ])
+  let _ = now(a)
+  let _ = now(b)
+  Instance.says(
+    Instance.said(b, [ "undeprecate", "Me.Synced.old" ]),
+    "Undeprecated",
+    "b had it deprecated"))
