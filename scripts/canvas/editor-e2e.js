@@ -65,7 +65,7 @@ async function http(method, p, body) {
     await page.evaluate(([k, m]) => omniRun(omniChoices.findIndex(c => c.kind == k && (!m || c.method == m))), [kind, method]);
     // the new box, and the keyboard in it (not in the box made before)
     const t = await until('new ' + kind, async () => { const n = (await st()).toplevels.find(t => !before.includes(t.id)); return n && n.id });
-    await until('focused', () => page.evaluate(t => document.activeElement && document.activeElement.id == 'fluid-' + t, t));
+    await until('focused', () => page.evaluate(t => document.activeElement && document.activeElement.id == 'fluid-' + t, t)).catch(async e => { throw new Error(e.message + ' on ' + t + '; keyboard in ' + await page.evaluate(() => document.activeElement.id + ', claim ' + pendingFocus)) });
     const id = t;
     await sleep(800);
     return t;

@@ -166,8 +166,11 @@ function renderReturn(id){
 }
 // the header comes rendered from Dark (Classic.Side.header); only the text/fluid label is ours
 function headerHtml(t){ return textMode[t.id] ? t.header.replace('Edit as text', 'Edit structurally') : t.header }
+let refocus = null;
 function render(){
   renderSide();
+  // a redraw keeps the keyboard where it was
+  refocus = document.activeElement && document.activeElement.id;
   const w = $("#world"); w.innerHTML = "";
   setPan();
   state.toplevels.forEach(t=>{
@@ -265,9 +268,23 @@ async function addSpec(b){
   await load();
   // as in Classic, a new toplevel takes the keyboard: caret at the end of its code, ready to type
   const added = state.toplevels.find(t=>!before.has(t.id));
-  if(added){ pendingFocus = added.id; select(added.id) }
+  if(added){ pendingFocus = added.id; select(added.id); claimFocus(added) }
 }
 let pendingFocus = null;
+// A new box takes the keyboard once its editor is open, whichever comes last: the box being made
+// or its editor opening. Kept until the first key or click (a redraw before then opens a fresh
+// session, which has to place the caret again), and only while the keyboard is not somewhere else
+// (the omnibox, another box): going elsewhere drops the claim.
+function claimFocus(t){
+  const el = document.getElementById("fluid-"+t.id), f = fluid[t.id];
+  const free = !document.activeElement || document.activeElement === document.body;
+  if(!el || !f || !f.view || pendingFocus != t.id || !free) return;
+  // a new handler or function opens on a blank body, caret in it; a datastore or type at its end
+  // a datastore's code is hidden behind its columns until it is edited
+  if(t.kind=="db") el.closest(".db").classList.add("editing");
+  el.focus({preventScroll: true});
+  if(t.kind=="db" || t.kind=="type") send(t.id, "click", {x: 0, y: -1}); else send(t.id, "blank", {});
+}
 function setPan(){
   $("#canvas").style.transform = "translate("+pan.x+"px,"+pan.y+"px)";
   $(".overlay").style.transform = "translate("+(-pan.x)+"px,"+(-pan.y)+"px)";
@@ -452,24 +469,19 @@ function glyphLabel(){ return "Lambdas drawn as "+(glyphs ? "\\x ->" : "fun x ->
 function toggleText(id){ textMode[id] = !textMode[id]; delete fluid[id]; render() }
 async function attachFluid(t){
   const el = document.getElementById("fluid-"+t.id);
-  const mine = fluid[t.id] = {queue: Promise.resolve(), view: null, kind: t.kind};
+  // a redraw of a box whose code has not changed keeps its session: keys typed and not yet
+  // saved stay, and so does the caret
+  const prev = fluid[t.id];
+  const reuse = !!(prev && prev.view && prev.code === t.code);
+  const mine = reuse ? prev : (fluid[t.id] = {queue: Promise.resolve(), view: null, kind: t.kind, code: t.code});
   // a busy server can drop a connection: one more try before the box stays plain text
   const open = () => post("/api/c/"+canvasName+"/fluid-open", {id:t.id, x:COLS});
-  const v = await open().catch(() => new Promise(r => setTimeout(r, 700)).then(open));
+  const v = reuse ? prev.view : await open().catch(() => new Promise(r => setTimeout(r, 700)).then(open));
   // a redraw while this one was opening has its own session for the box: this one is stale
   if(fluid[t.id] !== mine || !el.isConnected) return;
   if(v.runs) paint(t.id, v); else { textMode[t.id] = true; render() }
-  // kept until the first key or click: a redraw opens a fresh session and has to place the caret again
-  // only while the keyboard is not somewhere else (the omnibox, another box): a redraw before the
-  // first key opens a fresh session, which takes the focus again; going elsewhere drops the claim
-  const free = !document.activeElement || document.activeElement === document.body;
-  if(v.runs && pendingFocus==t.id && free){
-    // a new handler or function opens on a blank body, caret in it; a datastore or type at its end
-    // a datastore's code is hidden behind its columns until it is edited
-    if(t.kind=="db") el.closest(".db").classList.add("editing");
-    el.focus({preventScroll: true});
-    if(t.kind=="db" || t.kind=="type") send(t.id, "click", {x: 0, y: -1}); else send(t.id, "blank", {});
-  }
+  if(reuse && refocus == el.id && !pendingFocus) el.focus({preventScroll: true});
+  if(v.runs) claimFocus(t);
   el.addEventListener("keydown", e => { pendingFocus = null; onFluidKey(t.id, e) });
   // a paste is typed as one run of characters, as Fluid does in a terminal
   // what was copied from Fluid goes back in as the node it was
