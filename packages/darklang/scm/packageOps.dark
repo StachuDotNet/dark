@@ -113,9 +113,11 @@ let rowTypesBoundBy(
     | _ -> None)
 
 
-/// The rows a save of the type at <param location> (now <param hash>) must keep readable: those
-/// written as any version the name has held, and every row of a datastore declared over it. Rows
-/// keep the hash they were written with, so a discarded draft or a switched branch still finds them.
+/// The rows a save of the type at <param location> (now <param hash>) must keep readable: every row
+/// of each datastore declared over that name. The datastores are found from their rows (written as
+/// any version the name has held) and from the values declared over <param hash>. Rows keep the hash
+/// they were written with, so a discarded draft or a switched branch still finds them; a same-shaped
+/// type elsewhere shares hashes, so a datastore counts only when its declaration names this type.
 let storedRowsOf(
   branchId: Uuid,
   location: LanguageTools.ProgramTypes.PackageLocation,
@@ -132,8 +134,7 @@ let storedRowsOf(
               [])))))
     |> Stdlib.List.map(fun h -> LanguageTools.PackageManager.Value.locations(branchId, h))
     |> Stdlib.List.flatten
-    |> Stdlib.List.map(fun loc -> datastoreRows(PrettyPrinter.ProgramTypes.PackageLocation.packageLocation(loc)))
-    |> Stdlib.List.flatten
+    |> Stdlib.List.map(fun loc -> PrettyPrinter.ProgramTypes.PackageLocation.packageLocation(loc))
 
   let tagged =
     SCM.Propagation.authoringOrder(location)
@@ -141,11 +142,40 @@ let storedRowsOf(
     |> Stdlib.List.unique
     |> Stdlib.List.map(Stdlib.DB.Rows.ofType)
     |> Stdlib.List.flatten
-  let seen = declared |> Stdlib.List.map(fun((d, k, _)) -> (d, k))
+    |> Stdlib.List.map(fun((d, _, _)) -> d)
 
-  Stdlib.List.concat(
-    declared,
-    tagged |> Stdlib.List.filter(fun((d, k, _)) -> Stdlib.Bool.not(Stdlib.List.contains(seen, (d, k)))))
+  Stdlib.List.concat(declared, tagged)
+  |> Stdlib.List.unique
+  |> Stdlib.List.filter(fun d -> declaredOver(branchId, d, location))
+  |> Stdlib.List.map(datastoreRows)
+  |> Stdlib.List.flatten
+
+
+/// Whether the datastore <param name> is declared over the type at <param location>, by the name its
+/// declaration writes.
+let declaredOver(
+  branchId: Uuid,
+  name: String,
+  location: LanguageTools.ProgramTypes.PackageLocation)
+  : Bool =
+  let target = PrettyPrinter.ProgramTypes.PackageLocation.packageLocation(location)
+  let inModule =
+    Stdlib.String.split(name, ".") |> Stdlib.List.dropLast |> Stdlib.String.join(".")
+
+  let declaration =
+    LanguageTools.PackageManager.Value.find(branchId, LanguageTools.ProgramTypes.parsePackageLocation(name))
+    |> Stdlib.Option.andThen(fun h -> LanguageTools.PackageManager.Value.get(h))
+
+  match declaration |> Stdlib.Option.andThen(fun v -> v.typ) with
+  | Some(TDB(TCustomType(nr, _))) ->
+    let written = Stdlib.String.join(nr.originalName, ".")
+    let byLocation =
+      match nr.resolved with
+      | Ok(r) -> r.location == Some(location)
+      | Error(_) -> false
+
+    byLocation || written == target || inModule + "." + written == target
+  | _ -> false
 
 
 /// The rows of the datastore declared as <param name>, as (datastore, key, JSON).

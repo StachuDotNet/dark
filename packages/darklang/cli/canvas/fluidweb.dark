@@ -1281,9 +1281,11 @@ let autosave(state: AppState, id: String): Result<View, String> =
   match load(id) with
   | None -> Error("this editor session is gone; open the toplevel again")
   | Some(s) ->
-    let st = toState(s)
+    let st0 = toState(s)
+    // a row left empty, as Enter after the last column leaves one, is not part of the schema
+    let st = if s.isType then { st0 with root = dropEmptyItems(st0.root) } else st0
     if Darklang.Fluid.Slot.withoutIds(st.root) == Darklang.Fluid.Slot.withoutIds(s.saved) then
-      Ok(view(id, s, st, false, ""))
+      Ok(view(id, s, st0, false, ""))
     else
       let location = location(s.canvas, s.fnName)
       let complete =
@@ -1301,6 +1303,48 @@ let autosave(state: AppState, id: String): Result<View, String> =
         | Error(e) -> Error(e)
       else
         Ok(view(id, s, st, false, ""))
+
+
+/// <param slot> without the list items that are nothing but blanks.
+let dropEmptyItems(slot: Darklang.Fluid.Slot): Darklang.Fluid.Slot =
+  match slot with
+  | Filled(n) ->
+    let fields =
+      n.fields
+      |> Stdlib.List.map(fun f ->
+        let (name, field) = f
+        match field with
+        | One(c) -> (name, Darklang.Fluid.Field.One(dropEmptyItems(c)))
+        | Many(items, each) ->
+          let kept =
+            items
+            |> Stdlib.List.filter(fun c -> Stdlib.Bool.not(allBlank(c)))
+            |> Stdlib.List.map(fun c -> dropEmptyItems(c))
+
+          (name, Darklang.Fluid.Field.Many(kept, each))
+        | Text(_) -> f)
+
+    Darklang.Fluid.Slot.Filled({ n with fields = fields })
+  | _ -> slot
+
+
+/// A filled node whose every slot is a blank, like a record row with no name and no type.
+let allBlank(slot: Darklang.Fluid.Slot): Bool =
+  match slot with
+  | Filled(n) ->
+    let slots =
+      n.fields
+      |> Stdlib.List.filterMap(fun f ->
+        match Stdlib.Tuple2.second(f) with
+        | One(c) -> Some(c)
+        | _ -> None)
+
+    Stdlib.Bool.not(Stdlib.List.isEmpty(slots))
+    && Stdlib.List.all(slots, fun c ->
+      match c with
+      | Empty(_) -> true
+      | _ -> false)
+  | _ -> false
 
 
 /// <fn autosave> without taking a typed name first.

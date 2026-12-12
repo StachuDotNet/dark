@@ -24,3 +24,11 @@ test aDiscardedChangeStillGuardsTheRows =
   change("type Row = { name: String, team: String }")
   |> Darklang.Stdlib.Result.isError
   |> Darklang.Stdlib.Test.equal(true)
+
+
+// `Tests.DbSchema.Row` has the same shape, so the same hash; its change is not this datastore's
+test aSameShapedTypeElsewhereIsNotGuarded =
+  let _ = plant()
+
+  Darklang.SCM.Tests.Authoring.author("DbSchema", "type Row = { name: String, age: Int64 }")
+  |> Darklang.Stdlib.Test.equal(Darklang.Stdlib.Result.Result.Ok())

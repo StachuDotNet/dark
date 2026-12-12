@@ -408,6 +408,8 @@ async function attachFluid(t){
   // kept until the first key or click: a redraw opens a fresh session and has to place the caret again
   if(v.runs && pendingFocus==t.id){
     // a new handler or function opens on a blank body, caret in it; a datastore or type at its end
+    // a datastore's code is hidden behind its columns until it is edited
+    if(t.kind=="db") el.closest(".db").classList.add("editing");
     el.focus({preventScroll: true});
     if(t.kind=="db" || t.kind=="type") send(t.id, "click", {x: 0, y: -1}); else send(t.id, "blank", {});
   }
