@@ -2249,21 +2249,29 @@ let recordCandidates(typed: String): List<Candidate> =
   if Stdlib.Bool.not(shouldSearch(typed)) || Stdlib.Bool.not(looksLikeATypeName(typed)) then
     []
   else
-    let query =
-      LanguageTools.ProgramTypes.Search.SearchQuery
-        { currentModule = []
-          text =
-            Stdlib.String.split(typed, ".")
-            |> Stdlib.List.last
-            |> Stdlib.Option.withDefault(typed)
-          searchDepth = LanguageTools.ProgramTypes.Search.SearchDepth.AllDescendants
-          entityTypes = [ LanguageTools.ProgramTypes.Search.EntityType.Type ]
-          exactMatch = false }
+    // Under the modules typed, as functions are searched: `Stdlib.In` is on its way to `Stdlib.Int64.`,
+    // not a type named In-something anywhere in the store.
+    let segments = Stdlib.String.split(typed, ".")
+    let modules = Stdlib.List.dropLast(segments)
+    let types =
+      searchRoots(modules)
+      |> Stdlib.List.map(fun root ->
+        let query =
+          LanguageTools.ProgramTypes.Search.SearchQuery
+            { currentModule = Stdlib.List.concat(root, modules)
+              text = Stdlib.List.last(segments) |> Stdlib.Option.withDefault(typed)
+              searchDepth = LanguageTools.ProgramTypes.Search.SearchDepth.AllDescendants
+              entityTypes = [ LanguageTools.ProgramTypes.Search.EntityType.Type ]
+              exactMatch = false }
+
+        let (_, found, _, _, _, _, _) =
+          LanguageTools.PackageManager.Search.searchNamesAndHashes(SCM.Branch.mainBranchId, query)
+
+        found)
+      |> Stdlib.List.flatten
 
     // Ranked the same way function candidates are, so `Size` offers Size before it offers Stamp.
     // Names first; only the best few are read whole.
-    let (_, types, _, _, _, _, _) =
-      LanguageTools.PackageManager.Search.searchNamesAndHashes(SCM.Branch.mainBranchId, query)
 
     typeHits(typed, 10, types)
     |> Stdlib.List.filterMap(fun pair ->

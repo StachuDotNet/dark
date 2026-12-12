@@ -8,7 +8,9 @@ module Darklang.Cli.Classic.Ui
 /// The few things Classic's stylesheet has no rule for: the caret Fluid draws, the text fallback,
 /// the canvas menu and the docs panel.
 val css: String =
-  """#canvas{position:absolute;left:0;top:0}
+  """html,body{overflow:hidden}
+#canvas{position:absolute;left:0;top:0}
+#canvas .overlay{pointer-events:none}
 .omnibox{z-index:20001}
 #app .fluid-editor{outline:none;cursor:text}
 #app .fluid-editor .fluid-tokens{white-space:pre}
@@ -181,7 +183,7 @@ function dbCols(t){
 }
 function editDb(id, i){
   const f = document.getElementById("fluid-"+id); if(!f) return;
-  f.closest(".db").classList.add("editing"); f.focus();
+  f.closest(".db").classList.add("editing"); f.focus({preventScroll: true});
   send(id, "click", {x: 4, y: i+1});
 }
 document.addEventListener("focusout", e => { const db = e.target.closest && e.target.closest(".db"); if(db && !db.contains(e.relatedTarget)) db.classList.remove("editing") });
@@ -219,7 +221,7 @@ function editSpec(id, field){
   const t = state.toplevels.find(x=>x.id==id); if(!t) return;
   const el = document.querySelector('#tl-'+id+' .spec-header .blankOr[onclick*="\''+field+'\'"]'); if(!el) return;
   const input = document.createElement("input"); input.className = "spec-edit"; input.value = t[field]; input.spellcheck = false;
-  el.replaceWith(input); input.focus(); input.select();
+  el.replaceWith(input); input.focus({preventScroll: true}); input.select();
   let done = false;
   const finish = keep => { if(done) return; done = true; if(keep && input.value.trim() && input.value != t[field]) setSpec(id, {[field]: input.value.trim()}); else render() };
   input.onkeydown = e => { e.stopPropagation(); if(e.key=="Enter") finish(true); if(e.key=="Escape") finish(false) };
@@ -345,7 +347,7 @@ function openOmni(x, y){
   // where clicked, kept on screen with room for the choices
   if(x!==undefined){ o.style.left = Math.min(x, innerWidth-460)+"px"; o.style.top = Math.min(y, innerHeight-320)+"px" } else { o.style.left = "calc(50% - 150px)"; o.style.top = "80px" }
   $("#overlay-omni").classList.add("show");
-  $("#entry-box").value = ""; $("#fluidWidthSpan").textContent = ""; $("#entry-box").focus(); omniUpdate();
+  $("#entry-box").value = ""; $("#fluidWidthSpan").textContent = ""; $("#entry-box").focus({preventScroll: true}); omniUpdate();
 }
 function closeOmni(){ $(".omnibox").style.display="none"; $("#overlay-omni").classList.remove("show") }
 async function omniUpdate(){
@@ -396,7 +398,7 @@ async function attachFluid(t){
   if(v.runs) paint(t.id, v); else { textMode[t.id] = true; render() }
   // kept until the first key or click: a redraw opens a fresh session and has to place the caret again
   if(v.runs && pendingFocus==t.id){
-    el.focus(); send(t.id, "click", {x: 0, y: -1});
+    el.focus({preventScroll: true}); send(t.id, "click", {x: 0, y: -1});
   }
   el.addEventListener("keydown", e => { pendingFocus = null; onFluidKey(t.id, e) });
   // a paste is typed as one run of characters, as Fluid does in a terminal
@@ -411,7 +413,7 @@ async function attachFluid(t){
     pendingFocus = null;
     if(e.target.closest("#fluid-dropdown, .command-palette")) return;
     const hit = hitTest(el, e);
-    if(hit){ e.preventDefault(); el.focus(); send(t.id, "click", {x: hit.col, y: hit.row}) }
+    if(hit){ e.preventDefault(); el.focus({preventScroll: true}); send(t.id, "click", {x: hit.col, y: hit.row}) }
   });
 }
 // which cell a click is on: the token under the mouse knows its row and column; the offset in it
