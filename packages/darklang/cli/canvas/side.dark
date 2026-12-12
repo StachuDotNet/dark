@@ -303,9 +303,10 @@ let header(canvas: String, t: Darklang.Cli.Canvas.Server.TlView): Stdlib.Html.No
     handler("repl", "REPL", None, blankOr("toplevel-name", t.id, "name", t.name), [ trigger("Run", call("run", [ t.id ])), menu(common) ])
   | "db" ->
     let items = Stdlib.List.prepend(common, ("database", "Show entries", call("rows", [ t.id, t.name ])))
+    // Classic locked a datastore with rows: its columns then change only as the rows allow
     el(
       "div",
-      "spec-header lock",
+      if t.count > 0 then "spec-header lock" else "spec-header unlock",
       [ ("data-id", t.id) ],
       [ el("span", "toplevel-type", [], [ fa("database"), text("DB") ])
         el("span", "toplevel-name", [], [ text(t.name), el("span", "version", [], [ text(" (" + Stdlib.display(t.count) + ")") ]) ])

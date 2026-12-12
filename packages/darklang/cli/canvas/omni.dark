@@ -68,15 +68,19 @@ let candidates(canvas: String, q: String): List<Choice> =
           |> Stdlib.List.map(fun m ->
             { choice("New " + (if m == "GET" then "HTTP" else m) + " handler named " + route, "add") with kind = "http", method = m, route = route })
 
-        Stdlib.List.flatten(
-          [ Stdlib.List.take(https, 1)
-            [ { choice("New DB named " + typeName, "add") with kind = "db", name = typeName }
-              { choice("New Function named " + ident, "add") with kind = "function", name = ident }
-              { choice("New Worker named " + ident, "add") with kind = "worker", name = ident }
-              { choice("New Cron named " + ident, "add") with kind = "cron", name = ident, interval = "Daily" }
-              { choice("New REPL named " + ident, "add") with kind = "repl", name = ident }
-              { choice("New Type named " + typeName, "add") with kind = "type", name = typeName } ]
-            Stdlib.List.drop(https, 1) ])
+        // a route is only ever a handler's: no "New DB named /hello"
+        if Stdlib.String.startsWith(text, "/") then
+          https
+        else
+          Stdlib.List.flatten(
+            [ Stdlib.List.take(https, 1)
+              [ { choice("New DB named " + typeName, "add") with kind = "db", name = typeName }
+                { choice("New Function named " + ident, "add") with kind = "function", name = ident }
+                { choice("New Worker named " + ident, "add") with kind = "worker", name = ident }
+                { choice("New Cron named " + ident, "add") with kind = "cron", name = ident, interval = "Daily" }
+                { choice("New REPL named " + ident, "add") with kind = "repl", name = ident }
+                { choice("New Type named " + typeName, "add") with kind = "type", name = typeName } ]
+              Stdlib.List.drop(https, 1) ])
 
   // anything in the store, opened read-only
   let found =

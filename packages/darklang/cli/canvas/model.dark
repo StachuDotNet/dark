@@ -297,7 +297,8 @@ let captured(f: Unit -> 'a): ('a * String) =
   if owned then (value, Builtin.stdoutCaptureStop()) else (value, "")
 
 
-type Saved = { ok: Bool, output: String }
+/// <field stored>: the code is in the store, even when not <field ok> (a draft that fails the type check)
+type Saved = { ok: Bool, stored: Bool, output: String }
 
 
 /// One undo, kept so it can be redone: the code before it and the code it left.
@@ -334,11 +335,11 @@ let undo(state: AppState, canvas: String, t: Toplevel): Saved =
 /// Put back what the last undo took away, unless the code changed since.
 let redo(state: AppState, canvas: String, t: Toplevel): Saved =
   match Darklang.Canvas.readJson<List<Undone>>(redoPath(canvas, t.id), []) with
-  | [] -> Saved { ok = false, output = "nothing to redo" }
+  | [] -> Saved { ok = false, stored = false, output = "nothing to redo" }
   | [ top, ...rest ] ->
     if source(state, canvas, t) != top.after then
       let _ = Darklang.Canvas.writeJson<List<Undone>>(redoPath(canvas, t.id), [])
-      Saved { ok = false, output = "the code changed since the undo; nothing to redo" }
+      Saved { ok = false, stored = false, output = "the code changed since the undo; nothing to redo" }
     else
       let saved = saveCode(state, canvas, top.before)
       let _ = Darklang.Canvas.writeJson<List<Undone>>(redoPath(canvas, t.id), rest)
@@ -383,12 +384,14 @@ let saveCode(state: AppState, canvas: String, code0: String): Saved =
         Stdlib.String.contains(l, "from an earlier save")
         || Stdlib.String.contains(l, "takes one out")))
 
-  Saved { ok = after.exitCode == 0, output = Stdlib.String.join(lines, "\n") }
+  let ok = after.exitCode == 0
+  let out = Stdlib.String.join(lines, "\n")
+  Saved { ok = ok, stored = ok || Stdlib.String.contains(out, "Saved as a draft"), output = out }
 
 
 let runCommand(state: AppState, name: String, args: List<String>): Saved =
   let (after, output) = captured(fun () -> Darklang.Cli.Registry.executeCommand(name, state, args))
-  Saved { ok = after.exitCode == 0, output = output }
+  Saved { ok = after.exitCode == 0, stored = after.exitCode == 0, output = output }
 
 
 let deleteCode(state: AppState, canvas: String, t: Toplevel): Unit =
@@ -466,7 +469,7 @@ let move(canvas: String, id: String, x: Int64, y: Int64): Unit =
 let rename(state: AppState, canvas: String, t: Toplevel, spec: Spec): Saved =
   let newName = baseName(spec)
   if newName == t.fnName then
-    Saved { ok = true, output = "" }
+    Saved { ok = true, stored = true, output = "" }
   else
     let ran = runCommand(state, "rename", [ fullName(canvas, t.fnName), fullName(canvas, newName) ])
     if ran.ok then

@@ -800,8 +800,9 @@ let applyKey(
       match made with
       | Ok((_, source)) ->
         let result = Darklang.Cli.Canvas.Model.saveCode(state, s.canvas, source)
-        // a refused save (a row type that breaks rows) is put back, so the document is still unsaved
-        let s2 = if result.ok then { fromKey(s, st2) with saved = root } else fromKey(s, st2)
+        // a refused save (a row type that breaks rows) is put back, so the document is still unsaved;
+        // a draft that fails the type check is saved, its errors shown below the box
+        let s2 = if result.stored then { fromKey(s, st2) with saved = root } else fromKey(s, st2)
         store(id, s2)
         Ok(view(id, s2, st2, result.ok, Darklang.Cli.Canvas.Server.stripAnsi(result.output)))
       | Error(e) ->
