@@ -58,7 +58,7 @@ let private idOf (store : string) : string =
   |> Option.defaultValue ""
 
 /// <param count> copies of the test store, each with an instance id of its own.
-let private withStores (count : int) (run : List<string> -> unit) : unit =
+let private withStores (count : int) (run : List<string> -> 'a) : 'a =
   let directory = System.IO.Directory.CreateTempSubdirectory("sync-store-")
   let stores =
     [ 1..count ]
@@ -88,6 +88,26 @@ let private loc (name : string) : PT.PackageLocation =
 let private fnOps (name : string) (n : int64) : List<PT.PackageOp> =
   let fn =
     { testPackageFn [] (NEList.singleton "unit") PT.TInt64 (PT.EInt64(gid (), n)) with
+        hash = PT.Hash(System.Guid.NewGuid().ToString("N") + $"{n:x16}") }
+  [ PT.PackageOp.AddFn fn
+    PT.PackageOp.SetName(loc name, PT.Reference.PackageFn fn.hash, None) ]
+
+/// A fn under <param name> calling the fn <param callee> (a hash), as the two ops that add and name
+/// it.
+let private callerOps
+  (name : string)
+  (callee : string)
+  (n : int64)
+  : List<PT.PackageOp> =
+  let call =
+    PT.EApply(
+      gid (),
+      PT.EFnName(gid (), PT.NameResolution.ok (PT.FQFnName.fqPackage callee), [], []),
+      [],
+      NEList.singleton (PT.EInt64(gid (), n))
+    )
+  let fn =
+    { testPackageFn [] (NEList.singleton "unit") PT.TInt64 call with
         hash = PT.Hash(System.Guid.NewGuid().ToString("N") + $"{n:x16}") }
   [ PT.PackageOp.AddFn fn
     PT.PackageOp.SetName(loc name, PT.Reference.PackageFn fn.hash, None) ]
@@ -131,6 +151,15 @@ let private liveBranches (store : string) : List<string> =
     store
     "SELECT id FROM branches WHERE id <> $m AND merged_at IS NULL AND archived_at IS NULL ORDER BY id"
     [ "$m", box mainId ]
+    (fun r -> r.GetString 0)
+
+/// The ops in <param store>'s main draft that define nothing.
+let private mainDraftNaming (store : string) : List<string> =
+  rowsAt
+    store
+    "SELECT id FROM package_ops
+     WHERE commit_hash IS NULL AND branch_id = $b AND op_kind NOT LIKE 'add-%'"
+    [ "$b", box mainId ]
     (fun r -> r.GetString 0)
 
 /// Drop the main draft's ops <param ids> and what they wrote, as a discard does.
@@ -185,6 +214,31 @@ let private fnAt (store : string) (name : string) : Option<string> =
     r.GetString 0)
   |> List.tryHead
   |> Option.filter (fun h -> h <> "")
+
+/// The fn committed under <param name> on <param store>'s main, not one still in its draft.
+let private committedFnAt (store : string) (name : string) : Option<string> =
+  rowsAt store "SELECT item_hash FROM locations
+     WHERE owner = 'Tests' AND modules = 'Synced' AND name = $n AND branch_id = $b AND live = 1
+       AND draft = 0" [ "$n", box name; "$b", box mainId ] (fun r -> r.GetString 0)
+  |> List.tryHead
+  |> Option.filter (fun h -> h <> "")
+
+let private waitingAt (store : string) : int64 =
+  countAt
+    store
+    "SELECT COUNT(*) FROM sync_waiting w JOIN package_ops p ON p.rowid = w.seq"
+    []
+
+/// The names on <param store>'s main that point at a fn it doesn't hold.
+let private danglingAt (store : string) : List<string> =
+  rowsAt
+    store
+    "SELECT name FROM locations l
+     WHERE owner = 'Tests' AND modules = 'Synced' AND branch_id = $b AND live = 1
+       AND item_hash <> '' AND item_type = 'fn'
+       AND NOT EXISTS (SELECT 1 FROM package_functions f WHERE f.hash = l.item_hash)"
+    [ "$b", box mainId ]
+    (fun r -> r.GetString 0)
 
 let private applyAt (store : string) (changes : S.Changes) : S.Applied =
   match S.apply store changes [] S.Again with
@@ -482,6 +536,52 @@ let anOlderRemovalArrivingLateKeepsTheNewer =
       let _ = applyAt b (since a aMid)
       Expect.equal (fnAt b "gone") None "the newest removal stands")
 
+let aNameWaitsForItsFn =
+  testCase "a name that arrives before its fn waits for it"
+  <| fun () ->
+    withStores 2 (fun stores ->
+      let a, b = stores[0], stores[1]
+      let start = S.cursor a
+      let _ = author a (fnOps "early" 21L)
+      let naming, rest =
+        pages a start []
+        |> List.partition (fun p ->
+          p.ops |> List.exists (fun o -> not o.namings.IsEmpty))
+      Expect.isNonEmpty naming "the name came on a page of its own"
+      let first = naming |> List.map (applyAt b)
+      Expect.isNone (fnAt b "early") "the name waits"
+      Expect.equal
+        (List.last first |> Option.map (fun a -> a.waiting))
+        (Some 1L)
+        "one op waits"
+      let after = rest |> List.map (applyAt b)
+      Expect.equal (fnAt b "early") (fnAt a "early") "and binds once its fn arrives"
+      Expect.equal
+        (List.last after |> Option.map (fun a -> a.waiting))
+        (Some 0L)
+        "nothing waits now"
+      Expect.equal (waitingAt b) 0L "nor is kept waiting")
+
+let aCallerWaitsForItsCallee =
+  testCase "a fn whose callee hasn't arrived waits for it, and its name with it"
+  <| fun () ->
+    withStores 2 (fun stores ->
+      let a, b = stores[0], stores[1]
+      let start = S.cursor a
+      let _ = author a (fnOps "callee" 22L)
+      let callee = fnAt a "callee" |> Option.get
+      let mid = S.cursor a
+      let _ = author a (callerOps "caller" callee 1L)
+      let first = applyAt b (since a mid)
+      Expect.equal first.waiting 2L "the caller and its name wait"
+      Expect.isNone (fnAt b "caller") "unbound while the callee is missing"
+      let again = applyAt b (since a mid)
+      Expect.equal again.waiting 2L "and keep waiting"
+      let all = applyAt b (since a start)
+      Expect.equal all.waiting 0L "nothing waits once the callee came"
+      Expect.equal (fnAt b "caller") (fnAt a "caller") "the caller binds"
+      Expect.equal (fnAt b "callee") (fnAt a "callee") "and so does the callee")
+
 // ------------------
 // the protocol, with faults
 // ------------------
@@ -507,6 +607,8 @@ type private World =
     sent : List<string * S.Changes>
     /// Per client, the stores whose drafts the hub keeps from it: another person's.
     skip : Map<string, List<string>>
+    /// How many times something arrived before what it needs.
+    waited : int
   }
 
 let private faultOf (rng : System.Random) : Fault =
@@ -557,11 +659,30 @@ let private pull
   (client : string)
   : World =
   let page = int64 (1 + rng.Next 40)
-  let changes = S.changesSince w.hub w.acked[client] (idOf client) w.skip[client] page
+  let changes =
+    S.changesSince w.hub w.acked[client] (idOf client) w.skip[client] page
   let moved = deliver rng fault client changes
   { w with
       acked = if moved then Map.add client changes.upTo w.acked else w.acked
       sent = (client, changes) :: w.sent }
+
+/// A later page that overtakes an earlier one, either way between <param client> and the hub: it
+/// applies, and the cursor stays where it was, as the earlier page is still to come.
+let private ahead (rng : System.Random) (w : World) (client : string) : World =
+  let skipped = int64 (1 + rng.Next 10)
+  let page = int64 (1 + rng.Next 40)
+  let (target, changes) =
+    if rng.Next 2 = 0 then
+      let from = { S.Cursor.journal = w.received[client].journal + skipped }
+      (w.hub, S.changesSince client from (idOf w.hub) [] page)
+    else
+      let from = { S.Cursor.journal = w.acked[client].journal + skipped }
+      (client, S.changesSince w.hub from (idOf client) w.skip[client] page)
+  let applied = applyAt target changes
+  Expect.equal (danglingAt target) [] "no name points at a fn that hasn't arrived"
+  { w with
+      sent = (target, changes) :: w.sent
+      waited = if applied.waiting > 0L then w.waited + 1 else w.waited }
 
 /// <param client> lost its place in the hub (a lost link file): it meets the hub as the first time.
 let private rejoin (w : World) (client : string) : World =
@@ -656,7 +777,9 @@ let private branchStep
     execAt
       client
       "INSERT INTO branches (id, name, parent_id) VALUES ($id, $n, $p)"
-      [ "$id", box (string (System.Guid.NewGuid())); "$n", box $"b{i}"; "$p", box mainId ]
+      [ "$id", box (string (System.Guid.NewGuid()))
+        "$n", box $"b{i}"
+        "$p", box mainId ]
     []
   | _ when List.isEmpty live -> []
   | 1 ->
@@ -683,8 +806,22 @@ let private nameOps
   | Some h ->
     let target = PT.Reference.PackageFn(PT.Hash h)
     match rng.Next 4 with
-    | 0 -> [ PT.PackageOp.Deprecate(loc name, target, PT.DeprecationKind.Deprecated, $"old {i}", None) ]
-    | 1 -> [ PT.PackageOp.UpdateDoc(loc name, PT.DocPart.WholeItem, $"doc {i}", None, None) ]
+    | 0 ->
+      [ PT.PackageOp.Deprecate(
+          loc name,
+          target,
+          PT.DeprecationKind.Deprecated,
+          $"old {i}",
+          None
+        ) ]
+    | 1 ->
+      [ PT.PackageOp.UpdateDoc(
+          loc name,
+          PT.DocPart.WholeItem,
+          $"doc {i}",
+          None,
+          None
+        ) ]
     | 2 -> [ PT.PackageOp.Unbind(loc name, Some(PT.Hash h)) ]
     | _ ->
       let other = names[rng.Next names.Length]
@@ -707,100 +844,153 @@ let private converges
   (people : bool)
   (branches : bool)
   : unit =
-  for seed in seeds do
-    withStores 3 (fun stores ->
-      let rng = System.Random seed
-      let hub, clients = stores[0], [ stores[1]; stores[2] ]
-      let skip =
-        clients
-        |> List.map (fun c ->
-          c,
-          if people then
-            clients |> List.filter (fun o -> o <> c) |> List.map idOf
+  let waits =
+    seeds
+    |> List.sumBy (fun seed ->
+      withStores 3 (fun stores ->
+        let rng = System.Random seed
+        let hub, clients = stores[0], [ stores[1]; stores[2] ]
+        let skip =
+          clients
+          |> List.map (fun c ->
+            c,
+            if people then
+              clients |> List.filter (fun o -> o <> c) |> List.map idOf
+            else
+              [])
+          |> Map.ofList
+        let start =
+          { hub = hub
+            clients = clients
+            received = clients |> List.map (fun c -> c, S.cursor c) |> Map.ofList
+            acked = clients |> List.map (fun c -> c, S.cursor hub) |> Map.ofList
+            sent = []
+            skip = skip
+            waited = 0 }
+        let names = [ "n1"; "n2"; "n3"; "n4" ]
+        let step
+          (w : World, authored : Set<string>, discarded : Set<string>)
+          (i : int)
+          =
+          let client = clients[rng.Next 2]
+          if branches && rng.Next 5 = 0 then
+            let ids = branchStep rng client names i
+            (w, Set.union authored (Set.ofList ids), discarded)
+          else if rng.Next 6 = 0 then
+            // a fn calling a committed one, and pages that overtake the ones before them
+            match
+              rng.Next 2, committedFnAt client names[rng.Next names.Length]
+            with
+            | 0, Some callee ->
+              let ids =
+                author
+                  client
+                  (callerOps names[rng.Next names.Length] callee (int64 i))
+              (w, Set.union authored (Set.ofList ids), discarded)
+            | _ -> (ahead rng w client, authored, discarded)
           else
-            [])
-        |> Map.ofList
-      let start =
-        { hub = hub
-          clients = clients
-          received = clients |> List.map (fun c -> c, S.cursor c) |> Map.ofList
-          acked = clients |> List.map (fun c -> c, S.cursor hub) |> Map.ofList
-          sent = []
-          skip = skip }
-      let names = [ "n1"; "n2"; "n3"; "n4" ]
-      let step (w : World, authored : Set<string>, discarded : Set<string>) (i : int) =
-        let client = clients[rng.Next 2]
-        if branches && rng.Next 5 = 0 then
-          let ids = branchStep rng client names i
-          (w, Set.union authored (Set.ofList ids), discarded)
-        else
-        match rng.Next(if people then 14 else 12) with
-        | 0
-        | 1
-        | 2 ->
-          let ids =
-            author client (fnOps names[rng.Next names.Length] (int64 (seed * 1000 + i)))
-          (w, Set.union authored (Set.ofList ids), discarded)
-        | 3 ->
-          let some = mainDraft client |> List.filter (fun _ -> rng.Next 3 = 0)
-          discard client some
-          (w, authored, Set.union discarded (Set.ofList some))
-        | 4 ->
-          commit client $"c{i}"
-          (w, authored, discarded)
-        | 5
-        | 6 -> (push rng (faultOf rng) w client, authored, discarded)
-        | 7
-        | 8 -> (pull rng (faultOf rng) w client, authored, discarded)
-        | 10 ->
-          trimAll w
-          (w, authored, discarded)
-        | 11 when rng.Next 4 = 0 -> (rejoin w client, authored, discarded)
-        | 12
-        | 13 ->
-          let ids = author client (nameOps rng client names i)
-          (w, Set.union authored (Set.ofList ids), discarded)
-        | _ ->
-          if not (List.isEmpty w.sent) then
-            let (target, old) = w.sent[rng.Next(List.length w.sent)]
-            applyAt target old |> ignore<S.Applied>
-          (w, authored, discarded)
-      let (w, authored, discarded) =
-        [ 1..steps ] |> List.fold step (start, Set.empty, Set.empty)
-      let w = settle w 10
-      // Two people's drafts meet only once committed.
-      let w =
-        if people then
-          for c in clients do
-            commit c "the rest"
-          settle w 10
-        else
-          w
-      let all = hub :: clients
-      let ops = all |> List.map opsOf
-      let names = all |> List.map namesOf
-      let same (i : int) =
+            match rng.Next(if people then 14 else 12) with
+            | 0
+            | 1
+            | 2 ->
+              let ids =
+                author
+                  client
+                  (fnOps names[rng.Next names.Length] (int64 (seed * 1000 + i)))
+              (w, Set.union authored (Set.ofList ids), discarded)
+            | 3 ->
+              // the whole draft, or some of what it says about names, as a discard of a name does:
+              // a definition only goes with everything else
+              let some =
+                if rng.Next 4 = 0 then
+                  mainDraft client
+                else
+                  mainDraftNaming client |> List.filter (fun _ -> rng.Next 3 = 0)
+              discard client some
+              (w, authored, Set.union discarded (Set.ofList some))
+            | 4 ->
+              commit client $"c{i}"
+              (w, authored, discarded)
+            | 5
+            | 6 -> (push rng (faultOf rng) w client, authored, discarded)
+            | 7
+            | 8 -> (pull rng (faultOf rng) w client, authored, discarded)
+            | 10 ->
+              trimAll w
+              (w, authored, discarded)
+            | 11 when rng.Next 4 = 0 -> (rejoin w client, authored, discarded)
+            | 12
+            | 13 ->
+              let ids = author client (nameOps rng client names i)
+              (w, Set.union authored (Set.ofList ids), discarded)
+            | _ ->
+              if not (List.isEmpty w.sent) then
+                let (target, old) = w.sent[rng.Next(List.length w.sent)]
+                applyAt target old |> ignore<S.Applied>
+              (w, authored, discarded)
+        let (w, authored, discarded) =
+          [ 1..steps ] |> List.fold step (start, Set.empty, Set.empty)
+        let w = settle w 10
+        // Two people's drafts meet only once committed.
+        let w =
+          if people then
+            for c in clients do
+              commit c "the rest"
+            settle w 10
+          else
+            w
+        let all = hub :: clients
+        let ops = all |> List.map opsOf
+        let names = all |> List.map namesOf
+        let same (i : int) =
+          Expect.equal
+            (Set.difference ops[i] ops[0], Set.difference ops[0] ops[i])
+            (Set.empty, Set.empty)
+            $"seed {seed}: client {i} holds the hub's ops (only there, only on the hub)"
+        same 1
+        same 2
         Expect.equal
-          (Set.difference ops[i] ops[0], Set.difference ops[0] ops[i])
-          (Set.empty, Set.empty)
-          $"seed {seed}: client {i} holds the hub's ops (only there, only on the hub)"
-      same 1
-      same 2
-      Expect.equal names[1] names[0] $"seed {seed}: client 1 binds the hub's names"
-      Expect.equal names[2] names[0] $"seed {seed}: client 2 binds the hub's names"
-      if branches then
-        let made = all |> List.map branchesOf
-        Expect.equal made[1] made[0] $"seed {seed}: client 1 has the hub's branches, merged alike"
-        Expect.equal made[2] made[0] $"seed {seed}: client 2 has the hub's branches, merged alike"
-        Expect.isNonEmpty made[0] $"seed {seed}: some branch was made"
-      if people then
-        let notes = all |> List.map notesOf
-        Expect.equal notes[1] notes[0] $"seed {seed}: client 1 has the hub's deprecations and docs"
-        Expect.equal notes[2] notes[0] $"seed {seed}: client 2 has the hub's deprecations and docs"
-      let held = ops[0] |> Set.map (fun (id, _, _) -> id)
-      let lost = Set.difference (Set.difference authored discarded) held
-      Expect.isEmpty lost $"seed {seed}: no op that was never discarded is gone"
-      ignore<World> w)
+          names[1]
+          names[0]
+          $"seed {seed}: client 1 binds the hub's names"
+        Expect.equal
+          names[2]
+          names[0]
+          $"seed {seed}: client 2 binds the hub's names"
+        if branches then
+          let made = all |> List.map branchesOf
+          Expect.equal
+            made[1]
+            made[0]
+            $"seed {seed}: client 1 has the hub's branches, merged alike"
+          Expect.equal
+            made[2]
+            made[0]
+            $"seed {seed}: client 2 has the hub's branches, merged alike"
+          Expect.isNonEmpty made[0] $"seed {seed}: some branch was made"
+        if people then
+          let notes = all |> List.map notesOf
+          Expect.equal
+            notes[1]
+            notes[0]
+            $"seed {seed}: client 1 has the hub's deprecations and docs"
+          Expect.equal
+            notes[2]
+            notes[0]
+            $"seed {seed}: client 2 has the hub's deprecations and docs"
+        let held = ops[0] |> Set.map (fun (id, _, _) -> id)
+        let lost = Set.difference (Set.difference authored discarded) held
+        Expect.isEmpty lost $"seed {seed}: no op that was never discarded is gone"
+        for store in all do
+          Expect.equal
+            (waitingAt store)
+            0L
+            $"seed {seed}: nothing still waits once all arrived"
+        w.waited))
+  Expect.isGreaterThan
+    waits
+    0
+    "something arrived before what it needs, at least once"
 
 let convergesWhateverTheNetworkDoes =
   testCase
@@ -834,6 +1024,8 @@ let tests =
       oneOpCommittedOnTwoStoresEndsInOneCommit
       anOlderRemovalArrivingLateKeepsTheNewer
       anOlderEditThatArrivesLateShowsWhenTheNewerGoes
+      aNameWaitsForItsFn
+      aCallerWaitsForItsCallee
       convergesWhateverTheNetworkDoes
       twoPeopleConvergeWhateverTheNetworkDoes
       branchesConvergeWhateverTheNetworkDoes ]

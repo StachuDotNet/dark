@@ -1014,10 +1014,14 @@ let foldOn
         "INSERT OR IGNORE INTO branch_name_bases (branch_id, owner, modules, name, base_hash)
          SELECT @p, owner, modules, name, base_hash FROM branch_name_bases WHERE branch_id = @b"
         [ "@p", box (string parent); "@b", b ]
-    let _ = exec conn "DELETE FROM branch_name_bases WHERE branch_id = @b" [ "@b", b ]
+    let _ =
+      exec conn "DELETE FROM branch_name_bases WHERE branch_id = @b" [ "@b", b ]
     ()
   let _ =
-    exec conn "UPDATE branches SET merged_at = datetime('now') WHERE id = @b" [ "@b", b ]
+    exec
+      conn
+      "UPDATE branches SET merged_at = datetime('now') WHERE id = @b"
+      [ "@b", b ]
   step "merge.marked"
   // Filed against the PARENT: the merge folded into it, and the branch is finished.
   recordConflictsOn conn parent conflicts

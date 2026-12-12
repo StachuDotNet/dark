@@ -205,6 +205,7 @@ let refused(r: Session.Refusal): Stdlib.Http.Response =
     | ReadOnly -> 403
     | Owner(_) -> 403
     | Apply(_) -> 503
+    | Read(_) -> 503
     | _ -> 409
 
   json(status, Stdlib.Json.serialize<Session.Refusal>(r))
@@ -235,7 +236,9 @@ let nowMs(): Int64 =
 /// What the hub logs about one request, as one JSON line on stdout.
 type LogLine =
   { at: String
+
     route: String
+
     peer: String
 
     /// The store's name and person, as the hub knows them.
@@ -271,6 +274,7 @@ let refusalIn(response: Stdlib.Http.Response): String =
         | Owner(_) -> "owner"
         | NoHello -> "no-hello"
         | Apply(_) -> "apply"
+        | Read(_) -> "read"
       | Error(_) -> Stdlib.String.first(text, 80)
     | Error(_) -> ""
 
@@ -282,13 +286,22 @@ let log(route: String, peerId: String, response: Stdlib.Http.Response, startedMs
       { at = Stdlib.DateTime.toStringISO8601BasicDateTime(Stdlib.DateTime.now())
         route = route
         peer = peerId
-        name = known |> Stdlib.Option.map(fun p -> p.name) |> Stdlib.Option.withDefault("")
-        person = known |> Stdlib.Option.map(fun p -> p.person) |> Stdlib.Option.withDefault("")
+        name =
+          known
+          |> Stdlib.Option.map(fun p -> p.name)
+          |> Stdlib.Option.withDefault("")
+        person =
+          known
+          |> Stdlib.Option.map(fun p -> p.person)
+          |> Stdlib.Option.withDefault("")
         status = response.statusCode
         refused = refusalIn(response)
         behind =
           match known with
-          | Some(p) when route == "pull" -> Stdlib.max(0, (Store.cursor()).journal - p.sent)
+          | Some(p) when route == "pull" ->
+            match Store.cursor() with
+            | Ok(c) -> Stdlib.max(0, c.journal - p.sent)
+            | Error(_) -> 0
           | _ -> 0
         ms = nowMs() - startedMs }
 
@@ -312,7 +325,10 @@ let answer(route: String, req: Stdlib.Http.Request, token: Token): (String * Std
           let _ = savePeer(p)
           let _ = backupIfDue()
           (h.id, json(200, Stdlib.Json.serialize<Session.Welcome>(w)))
-  | "have" -> ("", json(200, Stdlib.Json.serialize<Store.Holdings>(Store.holdings())))
+  | "have" ->
+    match Store.holdings() with
+    | Ok(have) -> ("", json(200, Stdlib.Json.serialize<Store.Holdings>(have)))
+    | Error(e) -> ("", refused(Session.Refusal.Read(e)))
   | "push" ->
     match parsed<Session.PushRequest>(req) with
     | Error(r) -> ("", r)

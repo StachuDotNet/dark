@@ -179,7 +179,8 @@ let portFor(h: Instance.T): Int64 =
   20000 + n % 10000
 
 
-let startHub(h: Instance.T): Hub = startHubAt(h, portFor(h), 20)
+let startHub(h: Instance.T): Hub =
+  startHubAt(h, portFor(h), 20)
 
 
 /// The hub on <param port>, or the next free one: another test's hub can hold a port first.
@@ -213,7 +214,9 @@ let spawnHub(h: Instance.T, port: Int64, redirect: String): Hub =
 /// another process answering on its port. False once it says the port is taken.
 let listening(hub: Hub, before: Int64, tries: Int64): Bool =
   let log = hubLog(hub)
-  let said = (Stdlib.String.split(log, "syncing through") |> Stdlib.List.length) - 1
+  let said =
+    (Stdlib.String.split(log, "syncing through") |> Stdlib.List.length) - 1
+
   if said > before then
     true
   else if Stdlib.String.contains(log, "already in use") || tries <= 0 then
@@ -302,9 +305,11 @@ let withHub(
       let joinedB = join(hub, b, pb)
       let result =
         if joinedA.exitCode != 0 then
-          Stdlib.Test.fail($"a couldn't join: {said(joinedA)}\nhub: {hubLog(hub)}")
+          Stdlib.Test.fail(
+            $"a couldn't join: {said(joinedA)}\nhub: {hubLog(hub)}")
         else if joinedB.exitCode != 0 then
-          Stdlib.Test.fail($"b couldn't join: {said(joinedB)}\nhub: {hubLog(hub)}")
+          Stdlib.Test.fail(
+            $"b couldn't join: {said(joinedB)}\nhub: {hubLog(hub)}")
         else
           f(hub, a, b)
 
@@ -380,8 +385,13 @@ test aTokenTheHubDoesNotKnowIsRefused = Instance.withInstance(fun h ->
           "it says why")
 
         Instance.says(status, "sync is off", "nothing was kept")
+
         Instance.says(hubLog(hub), "\"refused\":\"token\"", "the hub logs why")
-        Instance.doesNotSay(said(out), "in the background", "no watcher started")
+        Instance.doesNotSay(
+          said(out),
+          "in the background",
+          "no watcher started")
+
         Stdlib.Test.expect(
           Stdlib.Bool.not(Stdlib.Cli.File.exists($"{a.dir}/sync/watch.pid")),
           "no watcher started") ])))
@@ -389,7 +399,9 @@ test aTokenTheHubDoesNotKnowIsRefused = Instance.withInstance(fun h ->
 
 /// An `add` the hub turns away keeps the link that works.
 test aRefusedAddKeepsTheWorkingLink = withHub(("me", "me"), fun(hub, a, _) ->
-  let out = client(a, [ "sync", "add", hub.url ], Some(token(hub, "someone-else", [])))
+  let out =
+    client(a, [ "sync", "add", hub.url ], Some(token(hub, "someone-else", [])))
+
   let status = said(client(a, [ "sync" ], None))
   let again = client(a, [ "sync", "now" ], None)
   Stdlib.Test.all(
@@ -415,7 +427,8 @@ test aWatcherStopsOnARevokedToken = withHub(("me", "me"), fun(hub, a, _) ->
 
 
 let hubLog(hub: Hub): String =
-  Stdlib.Cli.File.readText($"{hub.instance.dir}/hub.log") |> Stdlib.Result.withDefault("")
+  Stdlib.Cli.File.readText($"{hub.instance.dir}/hub.log")
+  |> Stdlib.Result.withDefault("")
 
 
 /// What arrives, and losing the hub, are logged; the hub lists who syncs with it.
@@ -427,11 +440,24 @@ test whatSyncDidIsLogged = withHub(("me", "me"), fun(hub, a, b) ->
   let _ = stopHub(hub)
   let _ = now(a)
   Stdlib.Test.all(
-    [ Instance.says(said(client(b, [ "sync", "log" ], None)), "took Me.Synced.logged", "b logs what it took")
-      Instance.says(said(client(a, [ "sync", "log" ], None)), "can't reach", "a logs losing the hub")
+    [ Instance.says(
+        said(client(b, [ "sync", "log" ], None)),
+        "took Me.Synced.logged",
+        "b logs what it took")
+
+      Instance.says(
+        said(client(a, [ "sync", "log" ], None)),
+        "can't reach",
+        "a logs losing the hub")
+
       Instance.says(stores, "me", "the hub lists the stores")
+
       Instance.says(stores, "up to date", "and how far behind each is")
-      Instance.says(hubLog(hub), "\"person\":\"me\"", "the hub logs whose store asked") ]))
+
+      Instance.says(
+        hubLog(hub),
+        "\"person\":\"me\"",
+        "the hub logs whose store asked") ]))
 
 
 /// Background conflicts, a refusal and a long outage are each told once.
@@ -449,7 +475,11 @@ test aNoticeIsToldOnce =
         noticed = "" }
 
   let told = Sync.Client.noticeFor(s, "h", 100)
-  let afterConflicts = told |> Stdlib.Option.map(fun((t, _)) -> t) |> Stdlib.Option.withDefault(s)
+  let afterConflicts =
+    told
+    |> Stdlib.Option.map(fun((t, _)) -> t)
+    |> Stdlib.Option.withDefault(s)
+
   let offline = { afterConflicts with state = "offline", since = 0 }
   let early = Sync.Client.noticeFor(offline, "h", 300)
   let late = Sync.Client.noticeFor(offline, "h", 700)
@@ -459,15 +489,21 @@ test aNoticeIsToldOnce =
 
   Stdlib.Test.all(
     [ Instance.says(
-        told |> Stdlib.Option.map(fun((_, text)) -> text) |> Stdlib.Option.withDefault(""),
+        told
+        |> Stdlib.Option.map(fun((_, text)) -> text)
+        |> Stdlib.Option.withDefault(""),
         "2 names changed",
         "conflicts are told")
+
       Stdlib.Test.equal(Sync.Client.noticeFor(afterConflicts, "h", 100), None)
       Stdlib.Test.equal(early, None)
       Instance.says(
-        late |> Stdlib.Option.map(fun((_, text)) -> text) |> Stdlib.Option.withDefault(""),
+        late
+        |> Stdlib.Option.map(fun((_, text)) -> text)
+        |> Stdlib.Option.withDefault(""),
         "out of reach",
         "ten minutes away is told")
+
       Stdlib.Test.equal(again, None) ])
 
 
@@ -534,10 +570,14 @@ let startHubOn(hub: Hub): Hub =
   let port =
     Stdlib.String.split(hub.url, ":")
     |> Stdlib.List.last
-    |> Stdlib.Option.andThen(fun p -> Stdlib.Int64.parse(p) |> Stdlib.Result.toOption)
+    |> Stdlib.Option.andThen(fun p ->
+      Stdlib.Int64.parse(p) |> Stdlib.Result.toOption)
     |> Stdlib.Option.withDefault(0)
 
-  let before = (Stdlib.String.split(hubLog(hub), "syncing through") |> Stdlib.List.length) - 1
+  let before =
+    (Stdlib.String.split(hubLog(hub), "syncing through") |> Stdlib.List.length)
+      - 1
+
   let started = spawnHub(hub.instance, port, ">>")
   let _ = listening(started, before, 240)
   started
@@ -657,7 +697,10 @@ test aVersionRefusalNamesTheSideToUpdate =
   let mine = Sync.Session.versions()
   let newer = { mine with wire = "99" }
   let older = { mine with ops = mine.ops - 1 }
-  let h = Sync.Session.Hello { versions = newer, id = "ab", name = "x", now = Sync.Session.now() }
+  let h =
+    Sync.Session.Hello
+      { versions = newer, id = "ab", name = "x", now = Sync.Session.now() }
+
   let caller = Sync.Session.Caller { person = "me", readOnly = false }
   match Sync.Session.welcome(h, caller, None) with
   | Error(r) ->
@@ -667,12 +710,15 @@ test aVersionRefusalNamesTheSideToUpdate =
           Sync.Client.refusalText(Sync.Session.Refusal.Versions(newer)),
           "update dark on this machine",
           "behind a newer hub, this machine updates")
+
         Instance.says(
           Sync.Client.refusalText(Sync.Session.Refusal.Versions(older)),
           "update the hub",
           "ahead of an older hub, the hub updates")
+
         Instance.says(
-          Sync.Client.refusalText(Sync.Session.Refusal.Versions({ mine with hashes = "x" })),
+          Sync.Client.refusalText(
+            Sync.Session.Refusal.Versions({ mine with hashes = "x" })),
           "hashes differently",
           "a hash change says so") ])
   | Ok(_) -> Stdlib.Test.fail("wire 99 was welcomed")
@@ -687,14 +733,20 @@ test aVersionRefusalNamesTheSideToUpdate =
 
 /// A hub speaking this build, standing at journal <param cursor>, holding this store up to
 /// <param received>.
-let welcome(readOnly: Bool, received: Option<Int64>, cursor: Int64): Sync.Session.Welcome =
+let welcome(
+  readOnly: Bool,
+  received: Option<Int64>,
+  cursor: Int64)
+  : Sync.Session.Welcome =
   Sync.Session.Welcome
     { versions = Sync.Session.versions()
       id = "hostile"
       name = "hostile"
       now = Sync.Session.now()
       readOnly = readOnly
-      received = received |> Stdlib.Option.map(fun j -> Sync.Store.Cursor { journal = j })
+      received =
+        received
+        |> Stdlib.Option.map(fun j -> Sync.Store.Cursor { journal = j })
       cursor = Sync.Store.Cursor { journal = cursor } }
 
 
@@ -733,10 +785,12 @@ let exchangeWith(
   w: Sync.Session.Welcome,
   link: Sync.Session.Link)
   : Result<Sync.Session.Outcome, Sync.Session.Problem> =
-  Sync.Session.exchange(link, (fun c -> hostileAnswer(w, c)), (fun _ -> ()))
+  Sync.Session.exchange(link, (fun c -> hostileAnswer(w, c)), fun _ -> ())
 
 
-let problemIn(result: Result<Sync.Session.Outcome, Sync.Session.Problem>): String =
+let problemIn(
+  result: Result<Sync.Session.Outcome, Sync.Session.Problem>)
+  : String =
   match result with
   | Error(p) -> Sync.Client.problemText(p)
   | Ok(_) -> "it went through"
@@ -756,48 +810,74 @@ test aReceiptForOtherThanWasSentIsNotTaken =
         bases = []
         blobs = [] }
 
-  let receipt =
-    fun j ->
-      Sync.Session.Reply.Took(
-        Sync.Session.Pushed
-          { received = Sync.Store.Cursor { journal = j }
-            applied =
-              Sync.Store.Applied
-                { ops = 0
-                  dropped = 0
-                  committed = 0
-                  commits = 0
-                  branches = 0
-                  blobs = 0
-                  entries = 0
-                  settled = 0
-                  conflicts = []
-                  cursor = Sync.Store.Cursor { journal = 0 } } })
+  let receipt = fun j ->
+    Sync.Session.Reply.Took(
+      Sync.Session.Pushed
+        { received = Sync.Store.Cursor { journal = j }
+          applied =
+            Sync.Store.Applied
+              { ops = 0
+                dropped = 0
+                committed = 0
+                commits = 0
+                branches = 0
+                blobs = 0
+                entries = 0
+                settled = 0
+                waiting = 0
+                conflicts = []
+                cursor = Sync.Store.Cursor { journal = 0 } } })
 
-  let problem =
-    fun j ->
-      match Sync.Session.took(receipt(j), sent) with
-      | Error(p) -> Sync.Client.problemText(p)
-      | Ok(_) -> "taken"
+  let problem = fun j ->
+    match Sync.Session.took(receipt(j), sent) with
+    | Error(p) -> Sync.Client.problemText(p)
+    | Ok(_) -> "taken"
 
   Stdlib.Test.all(
-    [ Instance.says(problem(1000), "the hub's receipt", "a receipt for more is refused")
+    [ Instance.says(
+        problem(1000),
+        "the hub's receipt",
+        "a receipt for more is refused")
+
       Instance.says(problem(11), "the hub's receipt", "and one for less")
       Stdlib.Test.equal(problem(12), "taken") ])
+
+
+/// Ops waiting for a definition that hasn't arrived are said, beside what moved.
+test whatWaitsIsSaid =
+  let o =
+    Sync.Session.Outcome
+      { link = Sync.Session.newLink("http://127.0.0.1:1")
+        sent = Sync.Session.nothingMoved()
+        took = { Sync.Session.nothingMoved() with waiting = 2 }
+        conflicts = []
+        readOnly = false }
+
+  Stdlib.Test.equal(
+    Sync.Client.outcomeText(o),
+    Some("2 changes waiting for definitions not here yet"))
 
 
 /// A page that says more follows without moving on is not asked for again forever.
 test aPageThatNeverMovesOnEndsTheExchange =
   let result = exchangeWith(welcome(true, None, 50), hostileLink(40))
-  Instance.says(problemIn(result), "without moving on", "the exchange stops and says why")
+  Instance.says(
+    problemIn(result),
+    "without moving on",
+    "the exchange stops and says why")
 
 
 /// A hub on a newer wire is refused before anything is sent to it.
 test aHubOnANewerWireIsRefusedBeforeSending =
   let mine = Sync.Session.versions()
-  let newer = { welcome(false, None, 0) with versions = { mine with wire = "99" } }
+  let newer =
+    { welcome(false, None, 0) with versions = { mine with wire = "99" } }
+
   let result = exchangeWith(newer, hostileLink(0))
-  Instance.says(problemIn(result), "update dark on this machine", "it names the side to update")
+  Instance.says(
+    problemIn(result),
+    "update dark on this machine",
+    "it names the side to update")
 
 
 /// An answer that doesn't parse is a problem with the hub, and what it said isn't repeated.
@@ -820,6 +900,7 @@ test anAnswerThatDoesntParseIsNotRepeated =
         [ "the hub's answer to have isn't one this build reads"
           "the hub's answer to have isn't one this build reads"
           "the hub's answer to have isn't one this build reads" ])
+
       Stdlib.Test.equal(failed, "the hub answered 500") ])
 
 
@@ -830,9 +911,14 @@ test aRefusalCantDriveTheTerminal =
     |> Stdlib.Option.map(fun c -> Stdlib.display(c))
     |> Stdlib.Option.withDefault("")
 
-  let text = Sync.Client.refusalText(Sync.Session.Refusal.Owner($"{esc}[2Jmallory"))
+  let text =
+    Sync.Client.refusalText(Sync.Session.Refusal.Owner($"{esc}[2Jmallory"))
+
   Stdlib.Test.all(
-    [ Stdlib.Test.expect(Stdlib.Bool.not(Stdlib.String.contains(text, esc)), "ESC got through")
+    [ Stdlib.Test.expect(
+        Stdlib.Bool.not(Stdlib.String.contains(text, esc)),
+        "ESC got through")
+
       Instance.says(text, "[2Jmallory", "the rest is kept") ])
 
 
@@ -851,7 +937,11 @@ test aHubThatNeverAnswersIsGivenUpOn = withHub(("me", "me"), fun(hub, a, _) ->
   Stdlib.Test.all(
     [ Instance.exitedWith(out.exitCode, 1, "the sync fails")
       Instance.says(said(out), "no answer in time", "it says why")
-      Instance.says(again, "sent Me.Synced.waited", "and it goes once the hub answers") ]))
+
+      Instance.says(
+        again,
+        "sent Me.Synced.waited",
+        "and it goes once the hub answers") ]))
 
 
 // Several stores, branches between them
@@ -861,7 +951,12 @@ let on(i: Instance.T, branch: String, args: List<String>): String =
 
 
 let defineOn(i: Instance.T, branch: String, source: String): Unit =
-  let _ = Instance.runWithStdin(i, [ "--branch", branch, "import", "-", "/Me.Synced" ], source)
+  let _ =
+    Instance.runWithStdin(
+      i,
+      [ "--branch", branch, "import", "-", "/Me.Synced" ],
+      source)
+
   ()
 
 
@@ -903,14 +998,21 @@ test twoStoresSyncingAtOnceBothLand = withHub(("me", "me"), fun(_, a, b) ->
     |> Stdlib.String.join(" ")
 
   let cli = Stdlib.Cli.Process.shellQuote(a.cli)
-  let alongside = Stdlib.Cli.Process.spawn($"exec /usr/bin/env {env} {cli} sync now 2>&1")
+  let alongside =
+    Stdlib.Cli.Process.spawn($"exec /usr/bin/env {env} {cli} sync now 2>&1")
+
   let fromB = now(b)
   let fromA = Stdlib.Cli.Process.communicate(alongside, "")
   let _ = now(a)
   let _ = now(b)
   Stdlib.Test.all(
     [ Instance.doesNotSay(fromB, "Runtime Error", "b's sync didn't crash")
-      Instance.doesNotSay(fromA.stdout + fromA.stderr, "Runtime Error", "nor a's")
+
+      Instance.doesNotSay(
+        fromA.stdout + fromA.stderr,
+        "Runtime Error",
+        "nor a's")
+
       Stdlib.Test.equal(value(a, "Me.Synced.fromB()"), "2")
       Stdlib.Test.equal(value(b, "Me.Synced.fromA()"), "1") ]))
 
@@ -924,43 +1026,53 @@ test theTokenIsInNoStore = Instance.withInstance(fun h ->
     let _ = define(a, "let carried(): Int64 = 5\n")
     let _ = now(a)
     let _ = stopHub(hub)
-    let found =
-      fun dir ->
-        match Stdlib.Cli.Process.run(
-                "/bin/grep",
-                [ "-rl", "--exclude-dir=sync", secret, dir ]) with
-        | Ok(out) -> Stdlib.String.trim(out.stdout)
-        | Error(e) -> Stdlib.display(e)
+    let found = fun dir ->
+      match Stdlib.Cli.Process.run(
+              "/bin/grep",
+              [ "-rl", "--exclude-dir=sync", secret, dir ]) with
+      | Ok(out) -> Stdlib.String.trim(out.stdout)
+      | Error(e) -> Stdlib.display(e)
 
     Stdlib.Test.all(
-      [ Stdlib.Test.expect(Stdlib.String.length(secret) > 20, $"no token: {secret}")
+      [ Stdlib.Test.expect(
+          Stdlib.String.length(secret) > 20,
+          $"no token: {secret}")
+
         Stdlib.Test.equal(found(h.dir), "")
         Stdlib.Test.equal(found(a.dir), "") ])))
 
 
 /// A branch made on one store is run and merged on another, and the merge reaches a third on main;
 /// the store it came from no longer lists it as live.
-test aBranchMadeOnOneStoreIsMergedOnAnother = withHub(("me", "me"), fun(hub, a, b) ->
-  Instance.withInstance(fun c ->
-    let _ = join(hub, c, "me")
-    let _ = Instance.run(a, [ "branch", "create", "feat" ])
-    let _ = defineOn(a, "feat", "let onFeat(): Int64 = 77\n")
-    let _ = on(a, "feat", [ "commit", "feat work", "--yes" ])
-    let _ = now(a)
-    let _ = now(b)
-    let onBranch = valueOn(b, "feat", "Me.Synced.onFeat()")
-    let onMain = valueOn(b, "main", "Me.Synced.onFeat()")
-    let merged = on(b, "main", [ "merge", "feat", "--yes" ])
-    let _ = now(b)
-    let _ = now(a)
-    let _ = now(c)
-    Stdlib.Test.all(
-      [ Stdlib.Test.equal(onBranch, "77")
-        Stdlib.Test.expect(onMain != "77", "b's main has the branch's work before the merge")
-        Instance.doesNotSay(merged, "error", $"b merges it: {merged}")
-        Stdlib.Test.equal(valueOn(c, "main", "Me.Synced.onFeat()"), "77")
-        Stdlib.Test.equal(valueOn(a, "main", "Me.Synced.onFeat()"), "77")
-        Instance.doesNotSay(on(a, "main", [ "branches" ]), "feat", "a no longer lists it") ])))
+test aBranchMadeOnOneStoreIsMergedOnAnother = withHub(
+  ("me", "me"),
+  fun(hub, a, b) ->
+    Instance.withInstance(fun c ->
+      let _ = join(hub, c, "me")
+      let _ = Instance.run(a, [ "branch", "create", "feat" ])
+      let _ = defineOn(a, "feat", "let onFeat(): Int64 = 77\n")
+      let _ = on(a, "feat", [ "commit", "feat work", "--yes" ])
+      let _ = now(a)
+      let _ = now(b)
+      let onBranch = valueOn(b, "feat", "Me.Synced.onFeat()")
+      let onMain = valueOn(b, "main", "Me.Synced.onFeat()")
+      let merged = on(b, "main", [ "merge", "feat", "--yes" ])
+      let _ = now(b)
+      let _ = now(a)
+      let _ = now(c)
+      Stdlib.Test.all(
+        [ Stdlib.Test.equal(onBranch, "77")
+          Stdlib.Test.expect(
+            onMain != "77",
+            "b's main has the branch's work before the merge")
+
+          Instance.doesNotSay(merged, "error", $"b merges it: {merged}")
+          Stdlib.Test.equal(valueOn(c, "main", "Me.Synced.onFeat()"), "77")
+          Stdlib.Test.equal(valueOn(a, "main", "Me.Synced.onFeat()"), "77")
+          Instance.doesNotSay(
+            on(a, "main", [ "branches" ]),
+            "feat",
+            "a no longer lists it") ])))
 
 
 /// Work merged after main was synced past it still goes, and four branches merged on one store
@@ -971,7 +1083,12 @@ test branchesMergedLaterAllArrive = withHub(("me", "me"), fun(_, a, b) ->
     |> Stdlib.List.map(fun n ->
       let name = $"agent-{Stdlib.display(n)}"
       let _ = Instance.run(a, [ "--branch", "main", "branch", "create", name ])
-      let _ = defineOn(a, name, $"let agent{Stdlib.display(n)}(): Int64 = {Stdlib.display(n * 10)}\n")
+      let _ =
+        defineOn(
+          a,
+          name,
+          $"let agent{Stdlib.display(n)}(): Int64 = {Stdlib.display(n * 10)}\n")
+
       let _ = on(a, name, [ "commit", $"agent {Stdlib.display(n)}", "--yes" ])
       name)
 
@@ -979,29 +1096,38 @@ test branchesMergedLaterAllArrive = withHub(("me", "me"), fun(_, a, b) ->
   let _ = defineOn(a, "main", "let meanwhile(): Int64 = 1\n")
   let _ = on(a, "main", [ "commit", "meanwhile", "--yes" ])
   let _ = now(a)
-  let _ = made |> Stdlib.List.map(fun name -> on(a, "main", [ "merge", name, "--yes" ]))
+  let _ =
+    made
+    |> Stdlib.List.map(fun name -> on(a, "main", [ "merge", name, "--yes" ]))
+
   let _ = now(a)
   let _ = now(b)
   Stdlib.Test.equal(
     Stdlib.List.range(1, 4)
-    |> Stdlib.List.map(fun n -> valueOn(b, "main", $"Me.Synced.agent{Stdlib.display(n)}()")),
+    |> Stdlib.List.map(fun n ->
+      valueOn(b, "main", $"Me.Synced.agent{Stdlib.display(n)}()")),
     [ "10", "20", "30", "40" ]))
 
 
 /// A name bound three times on a branch reads as the newest on the other store.
-test aBranchEditedThreeTimesReadsTheNewest = withHub(("me", "me"), fun(_, a, b) ->
-  let _ = Instance.run(a, [ "branch", "create", "edited" ])
-  let _ =
-    [ 10, 20, 30 ]
-    |> Stdlib.List.map(fun v ->
-      defineOn(a, "edited", $"let edited(): Int64 = {Stdlib.display(v)}\n"))
+test aBranchEditedThreeTimesReadsTheNewest = withHub(
+  ("me", "me"),
+  fun(_, a, b) ->
+    let _ = Instance.run(a, [ "branch", "create", "edited" ])
+    let _ =
+      [ 10, 20, 30 ]
+      |> Stdlib.List.map(fun v ->
+        defineOn(a, "edited", $"let edited(): Int64 = {Stdlib.display(v)}\n"))
 
-  let _ = on(a, "edited", [ "commit", "three versions", "--yes" ])
-  let _ = now(a)
-  let _ = now(b)
-  Stdlib.Test.all(
-    [ Stdlib.Test.equal(valueOn(b, "edited", "Me.Synced.edited()"), "30")
-      Instance.says(on(b, "edited", [ "view", "Me.Synced.edited" ]), "30", "and shows it") ]))
+    let _ = on(a, "edited", [ "commit", "three versions", "--yes" ])
+    let _ = now(a)
+    let _ = now(b)
+    Stdlib.Test.all(
+      [ Stdlib.Test.equal(valueOn(b, "edited", "Me.Synced.edited()"), "30")
+        Instance.says(
+          on(b, "edited", [ "view", "Me.Synced.edited" ]),
+          "30",
+          "and shows it") ]))
 
 
 /// A deprecation travels.

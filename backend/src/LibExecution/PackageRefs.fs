@@ -694,7 +694,7 @@ module Type =
     let found = p [] "Found"
     let contact = p [] "Contact"
     let applied = p [] "Applied"
-    let applyError = p [] "ApplyError"
+    let failure = p [] "Failure"
     let formats = p [] "Formats"
 
 

@@ -4024,8 +4024,6 @@ module RuntimeError =
       | PolicyChanges
       /// `dark backups`.
       | StoreBackups
-      /// `dark sync`.
-      | Sync
       /// `dark config set` of a key in `LibDB.Config.personOnly`.
       | PersonOnlySetting of key : string
 

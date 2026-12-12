@@ -68,7 +68,9 @@ let checkUrl(url: String): Result<String, String> =
   | Some(("https", rest)) when rest != "" -> Ok(base)
   | Some(("http", rest)) when rest != "" ->
     let authority =
-      Stdlib.String.split(rest, "/") |> Stdlib.List.head |> Stdlib.Option.withDefault("")
+      Stdlib.String.split(rest, "/")
+      |> Stdlib.List.head
+      |> Stdlib.Option.withDefault("")
 
     let host =
       match Stdlib.String.splitFirst(authority, "]") with
@@ -106,8 +108,8 @@ let reply(c: Session.Call, text: String): Result<Session.Reply, Session.Problem>
     | Push(_) -> "push"
     | Pull(_) -> "pull"
 
-  let garbled =
-    fun _ -> Session.Problem.Garbled($"the hub's answer to {path} isn't one this build reads")
+  let garbled = fun _ ->
+    Session.Problem.Garbled($"the hub's answer to {path} isn't one this build reads")
 
   match c with
   | Hello(_) ->
@@ -253,8 +255,8 @@ let __refusalText(r: Session.Refusal): String =
   | ReadOnly -> "the token only reads"
   | Owner(person) -> $"this store already syncs as {person}"
   | NoHello -> "the hub lost track of this store; it will say hello again"
-  | Apply(Busy) -> "the hub's store stayed busy"
-  | Apply(Failed(m)) -> $"the hub couldn't apply what this store sent: {m}"
+  | Apply(e) -> $"the hub couldn't apply what this store sent: {failureText(e)}"
+  | Read(e) -> $"the hub couldn't read its store: {failureText(e)}"
 
 
 let problemText(p: Session.Problem): String =
@@ -262,8 +264,15 @@ let problemText(p: Session.Problem): String =
   | Refused(r) -> refusalText(r)
   | Unreachable(m) -> Session.shown(m)
   | Garbled(m) -> m
-  | NotApplied(Busy) -> "this store stayed busy with another write"
-  | NotApplied(Failed(m)) -> $"what arrived didn't apply here: {m}"
+  | NotApplied(e) -> $"what arrived didn't apply here: {failureText(e)}"
+  | NotRead(e) -> $"couldn't read this store: {failureText(e)}"
+
+
+let failureText(e: Store.Failure): String =
+  match e with
+  | NotTrusted -> "only dark itself may sync the store"
+  | Busy -> "the store stayed busy with another write"
+  | Failed(m) -> m
 
 
 /// Record how <param result> left things, and log what changed. <param shown> says the conflicts it
@@ -296,7 +305,6 @@ let record(result: Result<Session.Outcome, Session.Problem>, shown: Bool): State
     | _ -> 0
 
   let _ = logChange(before, name, detail, hub, result)
-
   let s =
     State
       { state = name
@@ -307,9 +315,14 @@ let record(result: Result<Session.Outcome, Session.Problem>, shown: Bool): State
         detail = detail
         refusal = refusal
         unseenConflicts =
-          (before |> Stdlib.Option.map(fun s -> s.unseenConflicts) |> Stdlib.Option.withDefault(0))
+          (before
+           |> Stdlib.Option.map(fun s -> s.unseenConflicts)
+           |> Stdlib.Option.withDefault(0))
           + arrived
-        noticed = before |> Stdlib.Option.map(fun s -> s.noticed) |> Stdlib.Option.withDefault("") }
+        noticed =
+          before
+          |> Stdlib.Option.map(fun s -> s.noticed)
+          |> Stdlib.Option.withDefault("") }
 
   let _ = Hub.writePrivate(statePath(), Stdlib.Json.serialize<State>(s))
   s
@@ -339,9 +352,9 @@ let count(n: Int64, what: String): String =
 let movedText(verb: String, m: Session.Moved): Option<String> =
   let parts =
     [ namesText(m)
-      (if m.dropped == 0 then None else Some(count(m.dropped, "removal")))
-      (if m.commits == 0 then None else Some(count(m.commits, "commit")))
-      (if m.settled == 0 then None else Some(count(m.settled, "resolution"))) ]
+      if m.dropped == 0 then None else Some(count(m.dropped, "removal"))
+      if m.commits == 0 then None else Some(count(m.commits, "commit"))
+      if m.settled == 0 then None else Some(count(m.settled, "resolution")) ]
     |> Stdlib.List.filterMap(fun p -> p)
 
   match parts with
@@ -351,7 +364,13 @@ let movedText(verb: String, m: Session.Moved): Option<String> =
 
 /// What one exchange did, or None when nothing went either way.
 let outcomeText(o: Session.Outcome): Option<String> =
-  match [ movedText("sent", o.sent), movedText("took", o.took) ]
+  let waiting =
+    if o.took.waiting == 0 then
+      None
+    else
+      Some($"{count(o.took.waiting, "change")} waiting for definitions not here yet")
+
+  match [ movedText("sent", o.sent), movedText("took", o.took), waiting ]
         |> Stdlib.List.filterMap(fun p -> p) with
   | [] -> None
   | parts -> Some(Stdlib.String.join(parts, "; "))
@@ -368,7 +387,9 @@ let logLines(n: Int64): List<(Int64 * String)> =
     |> Stdlib.List.filterMap(fun line ->
       match Stdlib.String.splitFirst(line, "\t") with
       | Some((at, what)) ->
-        Stdlib.Int64.parse(at) |> Stdlib.Result.toOption |> Stdlib.Option.map(fun t -> (t, what))
+        Stdlib.Int64.parse(at)
+        |> Stdlib.Result.toOption
+        |> Stdlib.Option.map(fun t -> (t, what))
       | None -> None)
 
 
@@ -391,7 +412,11 @@ let logChange(
   hub: String,
   result: Result<Session.Outcome, Session.Problem>)
   : Unit =
-  let was = before |> Stdlib.Option.map(fun s -> s.state) |> Stdlib.Option.withDefault("")
+  let was =
+    before
+    |> Stdlib.Option.map(fun s -> s.state)
+    |> Stdlib.Option.withDefault("")
+
   match result with
   | Ok(o) ->
     let _ = if was != "" && was != "up" then log($"back in touch with {hub}") else ()
@@ -410,9 +435,12 @@ let logChange(
 
       log($"changed here and there, kept the newer: {names}")
   | Error(_) ->
-    if was == name then ()
-    else if name == "refused" then log($"turned away by {hub}: {detail}")
-    else log($"can't reach {hub}: {detail}")
+    if was == name then
+      ()
+    else if name == "refused" then
+      log($"turned away by {hub}: {detail}")
+    else
+      log($"can't reach {hub}: {detail}")
 
 
 /// Something sync did in the background that a person should hear once: conflicts it recorded,
@@ -452,7 +480,10 @@ let notice(): Option<String> =
 /// Changes made here the hub hasn't said it holds yet.
 let behind(): Int64 =
   match link() with
-  | Some(l) -> Stdlib.max(0, (Store.cursor()).journal - l.acked)
+  | Some(l) ->
+    match Store.cursor() with
+    | Ok(c) -> Stdlib.max(0, c.journal - l.acked)
+    | Error(_) -> 0
   | None -> 0
 
 

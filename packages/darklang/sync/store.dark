@@ -185,6 +185,9 @@ type Applied =
     /// Conflicts settled here because they were settled where the changes came from.
     settled: Int64
 
+    /// Ops here that arrived before the definitions they need, held back until those come.
+    waiting: Int64
+
     /// The conflicts recorded here for the first time.
     conflicts: List<SCM.Conflicts.Conflict>
 
@@ -192,14 +195,18 @@ type Applied =
     cursor: Cursor }
 
 
-type ApplyError =
+/// Why a store call didn't go through.
+type Failure =
+  /// Only the CLI itself may make these calls, not code it runs.
+  | NotTrusted
+
   /// Another writer held the store too long.
   | Busy
 
+  /// What the store said.
   | Failed(message: String)
 
 
-/// Where this store stands now.
 /// What a build writes ops in (`ops`, reading back to `oldestOps`), and a fingerprint of how it
 /// hashes content. Two stores exchange ops only when both agree.
 type Formats =
@@ -212,39 +219,45 @@ let formats(): Formats =
   Builtin.syncFormats()
 
 
-let cursor(): Cursor =
+/// Where this store stands now.
+let cursor(): Result<Cursor, Failure> =
   Builtin.syncCursor()
 
 
 /// What changed here after <param since>, for the store <param peer>: at most <param limit>
 /// journal entries and what they name, never what came from <param peer>, and no draft that came
 /// from a store in <param skipDraftsFrom>.
-let changesSince(since: Cursor, peer: String, skipDraftsFrom: List<String>, limit: Int64): Changes =
+let changesSince(
+  since: Cursor,
+  peer: String,
+  skipDraftsFrom: List<String>,
+  limit: Int64)
+  : Result<Changes, Failure> =
   Builtin.syncChangesSince(since, peer, skipDraftsFrom, limit)
 
 
 /// What this store holds, for a store meeting it for the first time.
-let holdings(): Holdings =
+let holdings(): Result<Holdings, Failure> =
   Builtin.syncHoldings()
 
 
 /// Everything here the store holding <param have> lacks, but drafts that came from a store in
 /// <param skipDraftsFrom>.
-let changesFor(have: Holdings, skipDraftsFrom: List<String>): Changes =
+let changesFor(have: Holdings, skipDraftsFrom: List<String>): Result<Changes, Failure> =
   Builtin.syncChangesFor(have, skipDraftsFrom)
 
 
 /// Each change to a name in <param changes> that is new here, with what this store holds there.
-let incoming(changes: Changes, contact: Contact): List<Incoming> =
+let incoming(changes: Changes, contact: Contact): Result<List<Incoming>, Failure> =
   Builtin.syncIncoming(changes, contact)
 
 
 /// Apply <param changes> in one transaction, recording <param found> first. Applying the same
-/// changes again changes nothing.
-let apply(changes: Changes, found: List<Found>, contact: Contact): Result<Applied, ApplyError> =
+/// changes again changes nothing. An op that needs a definition that hasn't arrived waits for it.
+let apply(changes: Changes, found: List<Found>, contact: Contact): Result<Applied, Failure> =
   Builtin.syncApply(changes, found, contact)
 
 
 /// Drop the journal entries up to <param heldByAll> that a later entry replaced. How many went.
-let trim(heldByAll: Int64): Int64 =
+let trim(heldByAll: Int64): Result<Int64, Failure> =
   Builtin.syncTrim(heldByAll)

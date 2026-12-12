@@ -131,6 +131,7 @@ let exportFrom (sourcePath : string) (outputPath : string) (cutAt : string) : un
       -- are journalled too.
       DELETE FROM sync_branch_aliases;
       DELETE FROM sync_journal;
+      DELETE FROM sync_waiting;
       """
     + AppliedOps.reset
   Telemetry.count "sql.seed"

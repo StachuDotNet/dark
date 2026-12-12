@@ -18,15 +18,6 @@ module PT = LibExecution.ProgramTypes
 module Hashing = LibSerialization.Hashing.Hashing
 
 
-/// Only the trusted CLI may send the store away or rewrite it from what arrived. Answers this
-/// process's store, with its identity settled first: a copy takes a new one.
-let private requireHost (state : ExecutionState) : string =
-  if not state.canManagePolicies then
-    RuntimeError.TrustedCommandOnly RuntimeError.TrustedCommands.Sync |> raiseRTE
-  LibDB.Config.ensureInstance ()
-  LibDB.Sqlite.currentDbPath
-
-
 let private tn (f : unit -> string) = FQTypeName.fqPackage (f ())
 let private kt (f : unit -> string) : KnownType = KTCustomType(tn f, [])
 let private tref (f : unit -> string) : TypeReference = TCustomType(NR.ok (tn f), [])
@@ -264,14 +255,40 @@ let private appliedToDT (a : S.Applied) : Dval =
       "blobs", DInt64 a.blobs
       "entries", DInt64 a.entries
       "settled", DInt64 a.settled
+      "waiting", DInt64 a.waiting
       "conflicts", a.conflicts |> List.map conflictToDT |> dlist ScmRefs.conflict
       "cursor", cursorToDT a.cursor ]
 
-let private applyErrorToDT (e : S.ApplyError) : Dval =
-  let name = tn Refs.applyError
+let private failureToDT (e : Option<S.Failure>) : Dval =
+  let name = tn Refs.failure
   match e with
-  | S.Busy -> DEnum(name, name, [], "Busy", [])
-  | S.Failed message -> DEnum(name, name, [], "Failed", [ DString message ])
+  | None -> DEnum(name, name, [], "NotTrusted", [])
+  | Some S.Busy -> DEnum(name, name, [], "Busy", [])
+  | Some(S.Failed message) -> DEnum(name, name, [], "Failed", [ DString message ])
+
+/// <param f>'s answer on this process's store, as a Result. Only the trusted CLI may send the store
+/// away or rewrite it from what arrived. The store's identity is settled first: a copy takes a new
+/// one.
+let private onStore
+  (state : ExecutionState)
+  (ok : KnownType)
+  (f : string -> Result<Dval, S.Failure>)
+  : Dval =
+  let answer =
+    if not state.canManagePolicies then
+      Error None
+    else
+      S.guard (fun () ->
+        LibDB.Config.ensureInstance ()
+        f LibDB.Sqlite.currentDbPath)
+      |> Result.bind (fun r -> r)
+      |> Result.mapError Some
+  match answer with
+  | Ok v -> Dval.resultOk ok (kt Refs.failure) v
+  | Error e -> Dval.resultError ok (kt Refs.failure) (failureToDT e)
+
+let private answers (t : TypeReference) : TypeReference =
+  TypeReference.result t (tref Refs.failure)
 
 
 // --- from Dark -------------------------------------------------------------------------------
@@ -423,7 +440,10 @@ let private contactFromDT (d : Dval) : S.Contact =
 /// how content or ops hash changes it.
 let private formats () : Dval =
   let value : PT.PackageValue.PackageValue =
-    { hash = PT.Hash ""; description = ""; typ = Some PT.TInt64; body = PT.EInt64(0UL, 7L) }
+    { hash = PT.Hash ""
+      description = ""
+      typ = Some PT.TInt64
+      body = PT.EInt64(0UL, 7L) }
   let op =
     PT.PackageOp.Unbind({ owner = "Sync"; modules = []; name = "probe" }, None)
   let (PT.Hash v) = Hashing.computeValueHash Hashing.Normal value
@@ -432,7 +452,8 @@ let private formats () : Dval =
   record
     Refs.formats
     [ "ops", DInt64(int64 LibSerialization.Binary.BaseFormat.CurrentVersion)
-      "oldestOps", DInt64(int64 LibSerialization.Binary.BaseFormat.OldestReadableVersion)
+      "oldestOps",
+      DInt64(int64 LibSerialization.Binary.BaseFormat.OldestReadableVersion)
       "hashes", DString(both.Substring(0, 16)) ]
 
 
@@ -441,7 +462,8 @@ let fns () : List<BuiltInFn> =
       typeParams = []
       parameters = [ Param.make "unit" TUnit "" ]
       returnType = tref Refs.formats
-      description = "What this build writes ops in, and a fingerprint of how it hashes content."
+      description =
+        "What this build writes ops in, and a fingerprint of how it hashes content."
       fn =
         (function
         | _, _, _, [| DUnit |] -> formats ()
@@ -453,14 +475,16 @@ let fns () : List<BuiltInFn> =
     { name = fn "syncCursor" 0
       typeParams = []
       parameters = [ Param.make "unit" TUnit "" ]
-      returnType = tref Refs.cursor
+      returnType = answers (tref Refs.cursor)
       description = "Where this store's sync journal stands now."
       fn =
         (function
-        | state, _, _, [| DUnit |] -> cursorToDT (S.cursor (requireHost state))
+        | state, _, _, [| DUnit |] ->
+          onStore state (kt Refs.cursor) (fun store ->
+            Ok(cursorToDT (S.cursor store)))
         | _ -> incorrectArgs ())
       previewable = Impure
-      callEffects = set [ Effect.PackageRead; Effect.Raise ]
+      callEffects = set [ Effect.PackageRead ]
       deprecated = NotDeprecated }
 
     { name = fn "syncChangesSince" 0
@@ -470,38 +494,41 @@ let fns () : List<BuiltInFn> =
           Param.make "peer" TString "the store the changes go to"
           Param.make "skipDraftsFrom" (TList TString) ""
           Param.make "limit" TInt64 "most journal entries" ]
-      returnType = tref Refs.changes
+      returnType = answers (tref Refs.changes)
       description =
         "What changed in this store after a cursor, for one other store: journal entries, the "
         + "ops, commits and blobs they name."
       fn =
         (function
         | state, _, _, [| since; DString peer; DList(_, Items skip); DInt64 limit |] ->
-          let store = requireHost state
-          S.changesSince
-            store
-            (cursorFromDT since)
-            peer
-            (List.map stringFromDT skip)
-            limit
-          |> changesToDT
+          onStore state (kt Refs.changes) (fun store ->
+            S.changesSince
+              store
+              (cursorFromDT since)
+              peer
+              (List.map stringFromDT skip)
+              limit
+            |> changesToDT
+            |> Ok)
         | _ -> incorrectArgs ())
       previewable = Impure
-      callEffects = set [ Effect.PackageRead; Effect.Raise ]
+      callEffects = set [ Effect.PackageRead ]
       deprecated = NotDeprecated }
 
     { name = fn "syncHoldings" 0
       typeParams = []
       parameters = [ Param.make "unit" TUnit "" ]
-      returnType = tref Refs.holdings
+      returnType = answers (tref Refs.holdings)
       description =
         "What this store holds: op, commit, branch, blob and journal keys."
       fn =
         (function
-        | state, _, _, [| DUnit |] -> holdingsToDT (S.holdings (requireHost state))
+        | state, _, _, [| DUnit |] ->
+          onStore state (kt Refs.holdings) (fun store ->
+            Ok(holdingsToDT (S.holdings store)))
         | _ -> incorrectArgs ())
       previewable = Impure
-      callEffects = set [ Effect.PackageRead; Effect.Raise ]
+      callEffects = set [ Effect.PackageRead ]
       deprecated = NotDeprecated }
 
     { name = fn "syncChangesFor" 0
@@ -509,17 +536,18 @@ let fns () : List<BuiltInFn> =
       parameters =
         [ Param.make "have" (tref Refs.holdings) "what the other store holds"
           Param.make "skipDraftsFrom" (TList TString) "" ]
-      returnType = tref Refs.changes
+      returnType = answers (tref Refs.changes)
       description = "Everything in this store the store holding `have` lacks."
       fn =
         (function
         | state, _, _, [| have; DList(_, Items skip) |] ->
-          let store = requireHost state
-          S.changesFor store (holdingsFromDT have) (List.map stringFromDT skip)
-          |> changesToDT
+          onStore state (kt Refs.changes) (fun store ->
+            S.changesFor store (holdingsFromDT have) (List.map stringFromDT skip)
+            |> changesToDT
+            |> Ok)
         | _ -> incorrectArgs ())
       previewable = Impure
-      callEffects = set [ Effect.PackageRead; Effect.Raise ]
+      callEffects = set [ Effect.PackageRead ]
       deprecated = NotDeprecated }
 
     { name = fn "syncIncoming" 0
@@ -527,19 +555,20 @@ let fns () : List<BuiltInFn> =
       parameters =
         [ Param.make "changes" (tref Refs.changes) ""
           Param.make "contact" (tref Refs.contact) "" ]
-      returnType = TList(tref Refs.incoming)
+      returnType = answers (TList(tref Refs.incoming))
       description =
         "Each change to a name in `changes` that is new here, with what this store holds there."
       fn =
         (function
         | state, _, _, [| changes; contact |] ->
-          let store = requireHost state
-          S.incoming store (changesFromDT changes) (contactFromDT contact)
-          |> List.map incomingToDT
-          |> dlist Refs.incoming
+          onStore state (KTList(ValueType.Known(kt Refs.incoming))) (fun store ->
+            S.incoming store (changesFromDT changes) (contactFromDT contact)
+            |> List.map incomingToDT
+            |> dlist Refs.incoming
+            |> Ok)
         | _ -> incorrectArgs ())
       previewable = Impure
-      callEffects = set [ Effect.PackageRead; Effect.Raise ]
+      callEffects = set [ Effect.PackageRead ]
       deprecated = NotDeprecated }
 
     { name = fn "syncApply" 0
@@ -548,46 +577,38 @@ let fns () : List<BuiltInFn> =
         [ Param.make "changes" (tref Refs.changes) ""
           Param.make "found" (TList(tref Refs.found)) "the conflicts to record"
           Param.make "contact" (tref Refs.contact) "" ]
-      returnType = TypeReference.result (tref Refs.applied) (tref Refs.applyError)
+      returnType = answers (tref Refs.applied)
       description =
         "Apply changes another store sent, in one transaction with the fold, recording the "
         + "conflicts found in them first."
       fn =
         (function
         | state, _, _, [| changes; DList(_, Items found); contact |] ->
-          let store = requireHost state
-          match
+          onStore state (kt Refs.applied) (fun store ->
             S.apply
               store
               (changesFromDT changes)
               (List.map foundFromDT found)
               (contactFromDT contact)
-          with
-          | Ok a ->
-            Dval.resultOk (kt Refs.applied) (kt Refs.applyError) (appliedToDT a)
-          | Error e ->
-            Dval.resultError
-              (kt Refs.applied)
-              (kt Refs.applyError)
-              (applyErrorToDT e)
+            |> Result.map appliedToDT)
         | _ -> incorrectArgs ())
       previewable = Impure
-      callEffects = set [ Effect.PackageRead; Effect.PackageWrite; Effect.Raise ]
+      callEffects = set [ Effect.PackageRead; Effect.PackageWrite ]
       deprecated = NotDeprecated }
 
     { name = fn "syncTrim" 0
       typeParams = []
       parameters = [ Param.make "heldByAll" TInt64 "" ]
-      returnType = TInt64
+      returnType = answers TInt64
       description =
         "Drop the journal entries up to `heldByAll` that a later entry replaced; how many went."
       fn =
         (function
         | state, _, _, [| DInt64 heldByAll |] ->
-          DInt64(S.trim (requireHost state) heldByAll)
+          onStore state KTInt64 (fun store -> Ok(DInt64(S.trim store heldByAll)))
         | _ -> incorrectArgs ())
       previewable = Impure
-      callEffects = set [ Effect.PackageWrite; Effect.Raise ]
+      callEffects = set [ Effect.PackageWrite ]
       deprecated = NotDeprecated } ]
 
 

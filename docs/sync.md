@@ -36,7 +36,9 @@ Every change to the op log, the commits, the branches and the conflict records i
 triggers in `sync_journal`. An exchange sends the entries past the other side's cursor and the
 rows they name; the first exchange between two stores compares what each holds instead. Applying
 is one transaction with the fold, and applying the same changes twice changes nothing, so an
-exchange cut short resumes from its cursors and a repeated one costs bytes, not correctness.
+exchange cut short resumes from its cursors and a repeated one costs bytes, not correctness. An op
+that arrives before the definition it needs (a name bound to a function not here yet, or a function
+calling one) waits in the log, unapplied, until the definition comes.
 
 A name both stores changed while apart is a conflict. Each store finds it when the other's change
 arrives (`Darklang.Sync.Conflicts`), records it under the same id with the same winner (the later

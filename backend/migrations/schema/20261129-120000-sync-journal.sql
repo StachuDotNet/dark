@@ -53,6 +53,13 @@ CREATE TABLE IF NOT EXISTS sync_branch_aliases (
   local_id TEXT NOT NULL
 );
 
+-- Ops that arrived before the content they need: a name bound to a definition that hasn't come
+-- yet, or a definition calling one. Held in the log, unfolded, until it comes; the fold of the
+-- next arrival takes them. `seq` is the op's row in `package_ops`.
+CREATE TABLE IF NOT EXISTS sync_waiting (
+  seq INTEGER PRIMARY KEY
+);
+
 CREATE INDEX IF NOT EXISTS idx_sync_journal_at ON sync_journal(at);
 CREATE INDEX IF NOT EXISTS idx_sync_journal_key ON sync_journal(key, at);
 

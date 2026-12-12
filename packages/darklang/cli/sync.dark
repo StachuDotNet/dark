@@ -27,10 +27,10 @@ let printConflicts(conflicts: List<SCM.Conflicts.Conflict>): Unit =
     printHint("  `dark conflicts` to see both sides and choose.")
 
 
-let applyErrorText(e: Sync.Store.ApplyError): String =
+let applyErrorText(e: Sync.Store.Failure): String =
   match e with
   | Busy -> "the store stayed busy with another write; nothing was changed. Run it again."
-  | Failed(m) -> $"nothing was changed: {m}"
+  | _ -> $"nothing was changed: {Sync.Client.failureText(e)}"
 
 
 let writeJson(state: AppState, path: String, json: String, what: String): AppState =
@@ -50,8 +50,13 @@ let readJson(path: String): Result<String, String> =
 
 /// `dark sync have <file>`: what this store holds, for another store's `export`.
 let executeHave(state: AppState, path: String): AppState =
-  let json = Stdlib.Json.serialize<Sync.Store.Holdings>(Sync.Store.holdings())
-  writeJson(state, path, json, "what this store holds")
+  match Sync.Store.holdings() with
+  | Error(e) ->
+    printErr($"couldn't read this store: {Sync.Client.failureText(e)}")
+    failed(state)
+  | Ok(have) ->
+    let json = Stdlib.Json.serialize<Sync.Store.Holdings>(have)
+    writeJson(state, path, json, "what this store holds")
 
 
 /// `dark sync export <have-file> <file>`: everything here the store that wrote <have-file> lacks.
@@ -66,9 +71,13 @@ let executeExport(state: AppState, havePath: String, path: String): AppState =
       printErr($"{havePath} isn't what `dark sync have` writes: {Stdlib.display(e)}")
       failed(state)
     | Ok(have) ->
-      let changes = Sync.Store.changesFor(have, [])
-      let json = Stdlib.Json.serialize<Sync.Store.Changes>(changes)
-      writeJson(state, path, json, Text.plural(Stdlib.List.length(changes.ops), "op"))
+      match Sync.Store.changesFor(have, []) with
+      | Error(e) ->
+        printErr($"couldn't read this store: {Sync.Client.failureText(e)}")
+        failed(state)
+      | Ok(changes) ->
+        let json = Stdlib.Json.serialize<Sync.Store.Changes>(changes)
+        writeJson(state, path, json, Text.plural(Stdlib.List.length(changes.ops), "op"))
 
 
 /// `dark sync import <file>`: apply what another store exported, recording what conflicts.
@@ -287,23 +296,37 @@ let executeLog(state: AppState): AppState =
 /// `dark sync stores`, on the hub: each store that syncs here, how far behind it is and when it
 /// was last heard from.
 let executeStores(state: AppState): AppState =
-  let here = (Sync.Store.cursor()).journal
-  let now = Sync.Session.now()
-  match Sync.Hub.peers() with
-  | [] ->
-    Stderr.ok("no store syncs here yet.")
-    state
-  | peers ->
-    Stderr.line(Stdlib.Cli.UI.Colors.hint($"journal at {Stdlib.display(here)}; trimmed to {Stdlib.display(Sync.Hub.trimmedTo())}"))
-    peers
-    |> Stdlib.List.sortBy(fun p -> 0 - p.seenAt)
-    |> Stdlib.List.iter(fun p ->
-      let behind = Stdlib.max(0, here - p.sent)
-      let lag = if behind == 0 then "up to date" else $"{Stdlib.display(behind)} behind"
-      let seen = if now - p.seenAt < 60 then "just now" else $"{Sync.Client.span(now - p.seenAt)} ago"
-      Stdlib.printLine($"{p.name}\t{p.person}\t{Stdlib.String.first(p.id, 8)}\t{lag}\t{seen}"))
+  match Sync.Store.cursor() with
+  | Error(e) ->
+    printErr($"couldn't read this store: {Sync.Client.failureText(e)}")
+    failed(state)
+  | Ok(c) ->
+    let here = c.journal
+    let now = Sync.Session.now()
+    match Sync.Hub.peers() with
+    | [] ->
+      Stderr.ok("no store syncs here yet.")
+      state
+    | peers ->
+      Stderr.line(
+        Stdlib.Cli.UI.Colors.hint(
+          $"journal at {Stdlib.display(here)}; trimmed to {Stdlib.display(Sync.Hub.trimmedTo())}"))
 
-    state
+      peers
+      |> Stdlib.List.sortBy(fun p -> 0 - p.seenAt)
+      |> Stdlib.List.iter(fun p ->
+        let behind = Stdlib.max(0, here - p.sent)
+        let lag = if behind == 0 then "up to date" else $"{Stdlib.display(behind)} behind"
+
+        let seen =
+          if now - p.seenAt < 60 then
+            "just now"
+          else
+            $"{Sync.Client.span(now - p.seenAt)} ago"
+
+        Stdlib.printLine($"{p.name}\t{p.person}\t{Stdlib.String.first(p.id, 8)}\t{lag}\t{seen}"))
+
+      state
 
 
 let executeOff(state: AppState): AppState =
@@ -396,7 +419,18 @@ let help(_state: AppState): String =
 let complete(_state: AppState, args: List<String>): List<Completion.CompletionItem> =
   match args with
   | [] ->
-    [ "status", "add", "now", "off", "watch", "log", "have", "export", "import", "serve", "stores", "token" ]
+    [ "status"
+      "add"
+      "now"
+      "off"
+      "watch"
+      "log"
+      "have"
+      "export"
+      "import"
+      "serve"
+      "stores"
+      "token" ]
     |> Stdlib.List.map(Completion.simple)
   | ["token"] -> [ "new", "list", "revoke" ] |> Stdlib.List.map(Completion.simple)
   | _ -> []

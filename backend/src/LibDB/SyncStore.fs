@@ -141,15 +141,28 @@ type Applied =
     blobs : int64
     entries : int64
     settled : int64
+    /// Ops here waiting for content that hasn't arrived.
+    waiting : int64
     /// The conflicts recorded here for the first time.
     conflicts : List<Detect.Conflict>
     cursor : Cursor
   }
 
-type ApplyError =
+/// Why a store call didn't go through.
+type Failure =
   /// Another writer held the store too long.
   | Busy
+  /// What the store said.
   | Failed of message : string
+
+/// <param f>'s answer, or why the store didn't give one.
+let guard (f : unit -> 'a) : Result<'a, Failure> =
+  try
+    Ok(f ())
+  with
+  | :? SqliteException as e when e.SqliteErrorCode = 5 || e.SqliteErrorCode = 6 ->
+    Error Busy
+  | e -> Error(Failed e.Message)
 
 
 // ------------------
@@ -749,14 +762,111 @@ let incoming
 // applying
 // ------------------
 
-/// Fold every op not yet applied, on the caller's transaction, the way `Seed.foldRead` does: each
-/// run of consecutive ops on one branch into that branch, in log order, and the mark moved past
-/// them. An op this build cannot read stays unapplied, for a build that can.
-let private foldPending (conn : SqliteConnection) : unit =
+/// The content <param op> defines, if it defines any.
+let private defines (op : PT.PackageOp) : Option<PT.Reference> =
+  match op with
+  | PT.PackageOp.AddFn fn -> Some(PT.Reference.PackageFn fn.hash)
+  | PT.PackageOp.AddType t -> Some(PT.Reference.PackageType t.hash)
+  | PT.PackageOp.AddValue v -> Some(PT.Reference.PackageValue v.hash)
+  | PT.PackageOp.AddTrait t -> Some(PT.Reference.PackageTrait t.hash)
+  | PT.PackageOp.AddTraitImpl i -> Some(PT.Reference.PackageTraitImpl i.hash)
+  | PT.PackageOp.AddTest t -> Some(PT.Reference.PackageTest t.hash)
+  | _ -> None
+
+/// The content <param op> can't apply without: what a name it binds points at, or what a
+/// definition refers to.
+let private needs (op : PT.PackageOp) : List<PT.Reference> =
+  let refs (deps : List<DependencyExtractor.Dependency>) =
+    deps |> List.map (fun d -> PT.Reference.fromHashAndKind (d.hash, d.itemKind))
+  let found =
+    match op with
+    | PT.PackageOp.AddFn fn -> refs (DependencyExtractor.extractFromFn fn)
+    | PT.PackageOp.AddType t -> refs (DependencyExtractor.extractFromType t)
+    | PT.PackageOp.AddValue v -> refs (DependencyExtractor.extractFromValue v)
+    | PT.PackageOp.AddTrait t -> refs (DependencyExtractor.extractFromTrait t)
+    | PT.PackageOp.AddTraitImpl i -> refs (DependencyExtractor.extractFromImpl i)
+    | PT.PackageOp.AddTest t -> refs (DependencyExtractor.extractFromTest t)
+    | PT.PackageOp.SetName(_, target, _)
+    | PT.PackageOp.Rename(_, _, target, _, _)
+    | PT.PackageOp.Decision(_, _, _, PT.DecisionKind.Override target)
+    | PT.PackageOp.Decision(_, _, _, PT.DecisionKind.Restore(_, target, _)) ->
+      [ target ]
+    | _ -> []
+  found
+  |> List.filter (fun (r : PT.Reference) ->
+    Some r <> defines op && r.hash <> PT.Hash "")
+
+let private contentTable (kind : PT.ItemKind) : string =
+  match kind with
+  | PT.ItemKind.Fn -> "package_functions"
+  | PT.ItemKind.Type -> "package_types"
+  | PT.ItemKind.Value -> "package_values"
+  | PT.ItemKind.Trait -> "package_traits"
+  | PT.ItemKind.TraitImpl -> "package_trait_impls"
+  | PT.ItemKind.Test -> "package_tests"
+
+/// Which of <param ops> wait for content: each needs something neither this store holds nor another
+/// of them that doesn't wait defines. Ops that need each other apply together.
+let private waitingOf
+  (conn : SqliteConnection)
+  (ops : List<int64 * PT.PackageOp>)
+  : Set<int64> =
+  let needed = ops |> List.map (fun (seq, op) -> (seq, needs op))
+  let wanted = needed |> List.collect snd |> List.distinct
+  let held =
+    wanted
+    |> List.groupBy (fun (r : PT.Reference) -> r.kind)
+    |> Map.toList
+    |> List.collect (fun (kind, refs) ->
+      let hashes =
+        refs |> List.map (fun (r : PT.Reference) -> let (PT.Hash h) = r.hash in h)
+      rows
+        conn
+        $"SELECT hash FROM {contentTable kind}
+          WHERE hash IN (SELECT value FROM json_each($hashes))"
+        [ "$hashes", box (Sqlite.jsonStrings hashes) ]
+        (fun r -> PT.Reference.fromHashAndKind (PT.Hash(r.GetString 0), kind)))
+    |> Set.ofList
+  let missing = needed |> List.filter (fun (_, refs) -> not (List.isEmpty refs))
+  let definedBy =
+    ops
+    |> List.choose (fun (seq, op) -> defines op |> Option.map (fun r -> (r, seq)))
+  let rec settle (waiting : Set<int64>) =
+    let available =
+      definedBy
+      |> List.filter (fun (_, seq) -> not (Set.contains seq waiting))
+      |> List.map fst
+      |> Set.ofList
+      |> Set.union held
+    let next =
+      missing
+      |> List.filter (fun (_, refs) ->
+        refs |> List.exists (fun r -> not (Set.contains r available)))
+      |> List.map fst
+      |> Set.ofList
+    if next = waiting then waiting else settle next
+  settle Set.empty
+
+/// The ops waiting for content, each with its row.
+let private waitingRows (conn : SqliteConnection) : List<int64 * PT.PackageOp> =
+  rows conn "SELECT p.rowid, p.id, p.op_blob FROM sync_waiting w
+     CROSS JOIN package_ops p ON p.rowid = w.seq" [] (fun r ->
+    (r.GetInt64 0, System.Guid.Parse(r.GetString 1), r.GetFieldValue<byte[]>(2)))
+  |> List.choose (fun (rowid, id, blob) ->
+    LibSerialization.Binary.Serialization.PT.PackageOp.tryDeserialize id blob
+    |> Option.map (fun op -> (rowid, op)))
+
+/// Fold every op not yet applied, and every op still waiting for content, on the caller's
+/// transaction, the way `Seed.foldRead` does: each run of consecutive ops on one branch into that
+/// branch, in log order, and the mark moved past them. An op this build cannot read stays
+/// unapplied, for a build that can; one whose content hasn't arrived waits for it. How many wait.
+let private foldPending (conn : SqliteConnection) : int64 =
+  let columns = "p.rowid AS seq, p.branch_id, p.id, p.op_blob"
   let pending =
     rows
       conn
-      (AppliedOps.pending "p.rowid AS seq, p.branch_id, p.id, p.op_blob"
+      (AppliedOps.pending columns
+       + $" UNION SELECT {columns} FROM sync_waiting w CROSS JOIN package_ops p ON p.rowid = w.seq"
        + " ORDER BY seq")
       []
       (fun r ->
@@ -764,11 +874,14 @@ let private foldPending (conn : SqliteConnection) : unit =
          r.GetString 1,
          System.Guid.Parse(r.GetString 2),
          r.GetFieldValue<byte[]>(3)))
-  let readable =
+  let read =
     pending
     |> List.choose (fun (rowid, branch, id, blob) ->
       LibSerialization.Binary.Serialization.PT.PackageOp.tryDeserialize id blob
       |> Option.map (fun op -> (rowid, PT.BranchId.ParseUnsafe branch, op)))
+  let waiting = waitingOf conn (read |> List.map (fun (rowid, _, op) -> (rowid, op)))
+  let readable =
+    read |> List.filter (fun (rowid, _, _) -> not (Set.contains rowid waiting))
   let runs =
     readable
     |> List.fold
@@ -782,7 +895,7 @@ let private foldPending (conn : SqliteConnection) : unit =
   for (branch, ops) in runs do
     PackageOpPlayback.applyOpsOnConnection conn branch ops
   if not (List.isEmpty pending) then
-    let readRows = readable |> List.map (fun (rowid, _, _) -> rowid) |> Set.ofList
+    let readRows = read |> List.map (fun (rowid, _, _) -> rowid) |> Set.ofList
     let skipped =
       pending
       |> List.map (fun (rowid, _, _, _) -> rowid)
@@ -795,6 +908,11 @@ let private foldPending (conn : SqliteConnection) : unit =
         "$skipped",
         box ("[" + (skipped |> List.map string |> String.concat ",") + "]") ]
     |> ignore<int64>
+  exec conn "DELETE FROM sync_waiting" [] |> ignore<int64>
+  for rowid in waiting do
+    exec conn "INSERT INTO sync_waiting (seq) VALUES ($seq)" [ "$seq", box rowid ]
+    |> ignore<int64>
+  int64 (Set.count waiting)
 
 let private isEmpty (c : Changes) : bool =
   List.isEmpty c.entries
@@ -1104,7 +1222,7 @@ let private applyOn
   match ops |> List.map (fun o -> o.originTs) |> List.sort |> List.tryLast with
   | Some newest when newest <> "" -> OriginTs.observe newest
   | _ -> ()
-  foldPending conn
+  let waiting = foldPending conn
 
   // Settled over there, so settled here. A divergence this store hasn't seen yet is recorded
   // settled, without its details, so that finding it later finds it decided.
@@ -1143,6 +1261,7 @@ let private applyOn
     blobs = blobs
     entries = addedEntries
     settled = settled
+    waiting = waiting
     conflicts = recorded
     cursor = cursorOn conn }
 
@@ -1155,22 +1274,33 @@ let apply
   (changes : Changes)
   (found : List<Found>)
   (contact : Contact)
-  : Result<Applied, ApplyError> =
-  if isEmpty changes && List.isEmpty found then
-    use conn = openStore store
-    Ok
-      { Applied.ops = 0L
-        dropped = 0L
-        committed = 0L
-        commits = 0L
-        branches = 0L
-        blobs = 0L
-        entries = 0L
-        settled = 0L
-        conflicts = []
-        cursor = cursorOn conn }
-  else
-    try
+  : Result<Applied, Failure> =
+  guard (fun () ->
+    let nothing =
+      if isEmpty changes && List.isEmpty found then
+        use conn = openStore store
+        let waiting = waitingRows conn
+        // what a waiting op needs can also come another way (a newer build's seed)
+        if Set.count (waitingOf conn waiting) = List.length waiting then
+          Some
+            { Applied.ops = 0L
+              dropped = 0L
+              committed = 0L
+              commits = 0L
+              branches = 0L
+              blobs = 0L
+              entries = 0L
+              settled = 0L
+              waiting = int64 (List.length waiting)
+              conflicts = []
+              cursor = cursorOn conn }
+        else
+          None
+      else
+        None
+    match nothing with
+    | Some applied -> applied
+    | None ->
       let applied =
         Sqlite.WriteGate.hold (fun () ->
           use conn = openStore store
@@ -1182,11 +1312,7 @@ let apply
           tx.Commit()
           applied)
       Caching.invalidateAll ()
-      Ok applied
-    with
-    | :? SqliteException as e when e.SqliteErrorCode = 5 || e.SqliteErrorCode = 6 ->
-      Error Busy
-    | e -> Error(Failed e.Message)
+      applied)
 
 
 // ------------------

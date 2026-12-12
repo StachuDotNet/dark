@@ -34,10 +34,7 @@ type Versions =
 let versions(): Versions =
   let f = Store.formats()
   Versions
-    { wire = format
-      ops = f.ops
-      hashes = f.hashes
-      build = Cli.Installation.Helpers.buildHash() }
+    { wire = format, ops = f.ops, hashes = f.hashes, build = Cli.Installation.Helpers.buildHash() }
 
 
 /// Why two builds can't sync, or None when they can. Both sides ask it of the other.
@@ -45,7 +42,8 @@ let mismatch(here: Versions, there: Versions): Option<String> =
   if here.wire != there.wire then
     Some($"sync format {there.wire} there, {here.wire} here")
   else if here.ops != there.ops then
-    Some($"ops written in format {Stdlib.display(there.ops)} there, {Stdlib.display(here.ops)} here")
+    Some(
+      $"ops written in format {Stdlib.display(there.ops)} there, {Stdlib.display(here.ops)} here")
   else if here.hashes != there.hashes then
     Some("code hashes differently there")
   else
@@ -106,7 +104,10 @@ type Refusal =
   | NoHello
 
   /// What it sent did not apply.
-  | Apply(Store.ApplyError)
+  | Apply(Store.Failure)
+
+  /// The hub couldn't read its store.
+  | Read(Store.Failure)
 
 
 /// A refusal that holds until a person acts: a new token, another build, a clock set right. The
@@ -115,6 +116,7 @@ let lasting(r: Refusal): Bool =
   match r with
   | NoHello -> false
   | Apply(_) -> false
+  | Read(_) -> false
   | _ -> true
 
 
@@ -180,7 +182,7 @@ let shown(text: String): String =
   |> Stdlib.String.toCodepoints
   |> Stdlib.List.filterMap(fun n ->
     let i = Stdlib.UInt32.toInt64(n)
-    if i < 32 || (i >= 127 && i < 160) then
+    if i < 32 || i >= 127 && i < 160 then
       None
     else
       Stdlib.Char.fromCodepoint(n) |> Stdlib.Option.map(fun c -> Stdlib.display(c)))
@@ -213,10 +215,11 @@ let receive(
   contact: Store.Contact,
   localLabel: String,
   incomingLabel: String)
-  : Result<Store.Applied, Store.ApplyError> =
-  let arrived = Store.incoming(changes, contact)
-  let found = Conflicts.find(arrived, localLabel, incomingLabel)
-  Store.apply(changes, found, contact)
+  : Result<Store.Applied, Store.Failure> =
+  Store.incoming(changes, contact)
+  |> Stdlib.Result.andThen(fun arrived ->
+    let found = Conflicts.find(arrived, localLabel, incomingLabel)
+    Store.apply(changes, found, contact))
 
 
 /// Changes that carry nothing at all.
@@ -256,18 +259,21 @@ let welcome(h: Hello, caller: Caller, known: Option<Peer>): Result<(Welcome * Pe
     if peer.person != caller.person then
       Error(Refusal.Owner(peer.person))
     else
-      let peer = { peer with name = shown(h.name), seenAt = here }
-      let w =
-        Welcome
-          { versions = mine
-            id = id()
-            name = name()
-            now = here
-            readOnly = caller.readOnly
-            received = peer.received
-            cursor = Store.cursor() }
+      match Store.cursor() with
+      | Error(e) -> Error(Refusal.Read(e))
+      | Ok(cursor) ->
+        let peer = { peer with name = shown(h.name), seenAt = here }
+        let w =
+          Welcome
+            { versions = mine
+              id = id()
+              name = name()
+              now = here
+              readOnly = caller.readOnly
+              received = peer.received
+              cursor = cursor }
 
-      Ok((w, peer))
+        Ok((w, peer))
 
 
 /// Take what a store sent. The record moves on only once it has applied.
@@ -318,17 +324,20 @@ let pulled(
 
       match req.since with
       | Some(since) ->
-        let changes = Store.changesSince(since, peer.id, skip, pageSize)
-        let acked = Stdlib.max(peer.acked, since.journal)
-        Ok((changes, { peer with acked = acked, sent = changes.upTo.journal }))
+        match Store.changesSince(since, peer.id, skip, pageSize) with
+        | Error(e) -> Error(Refusal.Read(e))
+        | Ok(changes) ->
+          let acked = Stdlib.max(peer.acked, since.journal)
+          Ok((changes, { peer with acked = acked, sent = changes.upTo.journal }))
       | None ->
         let have =
           req.have
           |> Stdlib.Option.withDefault(
             Store.Holdings { ops = [], commits = [], branches = [], blobs = [], entries = [] })
 
-        let changes = Store.changesFor(have, skip)
-        Ok((changes, { peer with sent = changes.upTo.journal }))
+        match Store.changesFor(have, skip) with
+        | Error(e) -> Error(Refusal.Read(e))
+        | Ok(changes) -> Ok((changes, { peer with sent = changes.upTo.journal }))
 
 
 /// How far into this store's journal every store that still syncs holds everything: a store not
@@ -398,7 +407,10 @@ type Problem =
   | Garbled(message: String)
 
   /// What arrived did not apply here.
-  | NotApplied(Store.ApplyError)
+  | NotApplied(Store.Failure)
+
+  /// This store couldn't be read.
+  | NotRead(Store.Failure)
 
 
 /// What went one way in an exchange.
@@ -413,11 +425,14 @@ type Moved =
 
     commits: Int64
 
-    settled: Int64 }
+    settled: Int64
+
+    /// Ops here waiting for definitions that haven't arrived, after the last page.
+    waiting: Int64 }
 
 
 let nothingMoved(): Moved =
-  Moved { ops = 0, names = [], dropped = 0, commits = 0, settled = 0 }
+  Moved { ops = 0, names = [], dropped = 0, commits = 0, settled = 0, waiting = 0 }
 
 
 /// The names <param c>'s ops bind or unbind, each once.
@@ -426,7 +441,10 @@ let namesIn(c: Store.Changes): List<String> =
   |> Stdlib.List.map(fun o ->
     o.namings
     |> Stdlib.List.map(fun n ->
-      if n.modules == "" then $"{n.owner}.{n.name}" else $"{n.owner}.{n.modules}.{n.name}"))
+      if n.modules == "" then
+        $"{n.owner}.{n.name}"
+      else
+        $"{n.owner}.{n.modules}.{n.name}"))
   |> Stdlib.List.flatten
   |> Stdlib.List.unique
 
@@ -444,14 +462,16 @@ let more(m: Moved, c: Store.Changes, applied: Option<Store.Applied>): Moved =
             Stdlib.List.unique(Stdlib.List.concat(m.names, namesIn(c)))
         dropped = m.dropped + a.dropped
         commits = m.commits + a.commits
-        settled = m.settled + a.settled }
+        settled = m.settled + a.settled
+        waiting = a.waiting }
   | None ->
     Moved
       { ops = m.ops + Stdlib.List.length(c.ops)
         names = Stdlib.List.unique(Stdlib.List.concat(m.names, namesIn(c)))
         dropped = m.dropped
         commits = m.commits + Stdlib.List.length(c.commits)
-        settled = m.settled }
+        settled = m.settled
+        waiting = m.waiting }
 
 
 /// What one exchange did.
@@ -500,28 +520,32 @@ let __push(
   send: Call -> Result<Reply, Problem>)
   : Result<(Store.Cursor * Moved), Problem> =
   let me = id()
-  let here = Store.cursor()
-  // A cursor past where this store stands was handed out by a copy of it (a restored backup).
-  let received =
-    match w.received with
-    | Some(c) when c.journal <= here.journal -> Some(c)
-    | _ -> None
+  match Store.cursor() with
+  | Error(e) -> Error(Problem.NotRead(e))
+  | Ok(here) ->
+    // A cursor past where this store stands was handed out by a copy of it (a restored backup).
+    let received =
+      match w.received with
+      | Some(c) when c.journal <= here.journal -> Some(c)
+      | _ -> None
 
-  match received with
-  | None ->
-    match send(Call.Have) with
-    | Error(e) -> Error(e)
-    | Ok(Holding(have)) ->
-      let changes = Store.changesFor(have, [])
-      match send(
-              Call.Push(
-                PushRequest { id = me, contact = Store.Contact.First, changes = changes })) with
+    match received with
+    | None ->
+      match send(Call.Have) with
       | Error(e) -> Error(e)
-      | Ok(answer) ->
-        took(answer, changes)
-        |> Stdlib.Result.map(fun p -> (p.received, more(nothingMoved(), changes, None)))
-    | Ok(other) -> Error(__unexpected(other))
-  | Some(since) -> __pushSince(since, w.id, send, nothingMoved())
+      | Ok(Holding(have)) ->
+        match Store.changesFor(have, []) with
+        | Error(e) -> Error(Problem.NotRead(e))
+        | Ok(changes) ->
+          match send(
+                  Call.Push(
+                    PushRequest { id = me, contact = Store.Contact.First, changes = changes })) with
+          | Error(e) -> Error(e)
+          | Ok(answer) ->
+            took(answer, changes)
+            |> Stdlib.Result.map(fun p -> (p.received, more(nothingMoved(), changes, None)))
+      | Ok(other) -> Error(__unexpected(other))
+    | Some(since) -> __pushSince(since, w.id, send, nothingMoved())
 
 
 let __pushSince(
@@ -530,10 +554,10 @@ let __pushSince(
   send: Call -> Result<Reply, Problem>,
   sent: Moved)
   : Result<(Store.Cursor * Moved), Problem> =
-  let changes = Store.changesSince(since, hubId, [], pageSize)
-  if changes.upTo == since then
-    Ok((since, sent))
-  else
+  match Store.changesSince(since, hubId, [], pageSize) with
+  | Error(e) -> Error(Problem.NotRead(e))
+  | Ok(changes) when changes.upTo == since -> Ok((since, sent))
+  | Ok(changes) ->
     let req = PushRequest { id = id(), contact = Store.Contact.Again, changes = changes }
     match send(Call.Push(req)) |> Stdlib.Result.andThen(fun a -> took(a, changes)) with
     | Error(e) -> Error(e)
@@ -562,31 +586,34 @@ let __pull(
   took: Moved,
   conflicts: List<SCM.Conflicts.Conflict>)
   : Result<(Link * Moved * List<SCM.Conflicts.Conflict>), Problem> =
-  let (contact, have) =
+  let start =
     match link.received with
-    | Some(_) -> (Store.Contact.Again, None)
-    | None -> (Store.Contact.First, Some(Store.holdings()))
+    | Some(_) -> Ok((Store.Contact.Again, None))
+    | None -> Store.holdings() |> Stdlib.Result.map(fun h -> (Store.Contact.First, Some(h)))
 
-  let req = PullRequest { id = id(), since = link.received, have = have }
-  match send(Call.Pull(req)) with
-  | Error(e) -> Error(e)
-  | Ok(Sent(changes)) when __stuck(link, changes) ->
-    Error(Problem.Garbled("the hub keeps saying there's more without moving on"))
-  | Ok(Sent(changes)) ->
-    // What came from the hub is what this store knows it as, whatever the changes say.
-    let changes = { changes with from = link.hubId }
-    match receive(changes, contact, name(), link.hubName) with
-    | Error(e) -> Error(Problem.NotApplied(e))
-    | Ok(applied) ->
-      let link = { link with received = Some(changes.upTo) }
-      let _ = save(link)
-      let took = more(took, changes, Some(applied))
-      let conflicts = Stdlib.List.concat(conflicts, applied.conflicts)
-      if changes.more then
-        __pull(link, send, save, took, conflicts)
-      else
-        Ok((link, took, conflicts))
-  | Ok(other) -> Error(__unexpected(other))
+  match start with
+  | Error(e) -> Error(Problem.NotRead(e))
+  | Ok((contact, have)) ->
+    let req = PullRequest { id = id(), since = link.received, have = have }
+    match send(Call.Pull(req)) with
+    | Error(e) -> Error(e)
+    | Ok(Sent(changes)) when __stuck(link, changes) ->
+      Error(Problem.Garbled("the hub keeps saying there's more without moving on"))
+    | Ok(Sent(changes)) ->
+      // What came from the hub is what this store knows it as, whatever the changes say.
+      let changes = { changes with from = link.hubId }
+      match receive(changes, contact, name(), link.hubName) with
+      | Error(e) -> Error(Problem.NotApplied(e))
+      | Ok(applied) ->
+        let link = { link with received = Some(changes.upTo) }
+        let _ = save(link)
+        let took = more(took, changes, Some(applied))
+        let conflicts = Stdlib.List.concat(conflicts, applied.conflicts)
+        if changes.more then
+          __pull(link, send, save, took, conflicts)
+        else
+          Ok((link, took, conflicts))
+    | Ok(other) -> Error(__unexpected(other))
 
 
 /// One whole exchange with the hub: hello, send what it lacks, take what this store lacks, and trim
@@ -613,7 +640,9 @@ let exchange(
       if sameHub then
         ({ link with hubName = shown(w.name) }, w)
       else
-        ({ link with hubId = w.id, hubName = shown(w.name), received = None }, { w with received = None })
+        (
+          { link with hubId = w.id, hubName = shown(w.name), received = None },
+          { w with received = None })
 
     let pushed =
       if w.readOnly then

@@ -55,7 +55,8 @@ let tables : List<string> =
 
     // The sync journal records changes to the log, and the deletes above are written to it, so
     // it goes last. Kept, it would send the emptying to another store as a removal of every op.
-    "sync_journal" ]
+    "sync_journal"
+    "sync_waiting" ]
 
 
 let purge () : unit =

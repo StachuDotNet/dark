@@ -1949,7 +1949,6 @@ module RuntimeError =
         | RuntimeError.TrustedCommands.EvalApprovals -> "EvalApprovals", []
         | RuntimeError.TrustedCommands.PolicyChanges -> "PolicyChanges", []
         | RuntimeError.TrustedCommands.StoreBackups -> "StoreBackups", []
-        | RuntimeError.TrustedCommands.Sync -> "Sync", []
         | RuntimeError.TrustedCommands.PersonOnlySetting key ->
           "PersonOnlySetting", [ DString key ]
 
@@ -1965,7 +1964,6 @@ module RuntimeError =
         RuntimeError.TrustedCommands.PolicyChanges
       | DEnum(_, _, [], "StoreBackups", []) ->
         RuntimeError.TrustedCommands.StoreBackups
-      | DEnum(_, _, [], "Sync", []) -> RuntimeError.TrustedCommands.Sync
       | DEnum(_, _, [], "PersonOnlySetting", [ DString key ]) ->
         RuntimeError.TrustedCommands.PersonOnlySetting key
       | _ -> Exception.raiseInternal "Invalid TrustedCommands.Action" []
