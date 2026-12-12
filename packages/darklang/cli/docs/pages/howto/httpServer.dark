@@ -447,7 +447,8 @@ Stdlib.Result.isError(Stdlib.Http.Status.fromInt64(99))          // => true
 @Stdlib.HttpServer.serveDir answers from a folder, for a static site: `/` is
 `index.html`, `/docs/` is `docs/index.html`, `/docs` redirects to `/docs/`, and
 the Content-Type comes from the file's extension (@Stdlib.Http.contentTypeFor). A
-missing file gets the folder's `404.html` if it has one.
+missing file gets the folder's `404.html` if it has one. A relative folder is
+under the folder `dark serve` started in.
 
 ```
 let site(req: Stdlib.Http.Request): Stdlib.Http.Response =
