@@ -295,6 +295,21 @@ test builtinTypeNamesAreRefused =
       clean("type TempUnit =\n  | Celsius\n  | Fahrenheit\n1") ])
 
 
+test dbDeclarationsBelongInPackages =
+  Stdlib.Test.all(
+    [ says(
+        "[<DB>] type Counter = Int64",
+        "only allowed in test and package files")
+
+      cleanPackage("module Darklang.Foo\n\n[<DB>] type Counter = Int64")
+
+      rejectsPackage(
+        "module Darklang.Foo\n\n[<DB>] type Visits = { page: String }")
+
+      rejectsPackage(
+        "module Darklang.Foo\n\n[<DB>] type Shape = | Dot | Line") ])
+
+
 // The refused operator is the only mistake reported: the parse reads on past it.
 test operatorsDarkLacksDoNotCascade =
   Stdlib.Test.all(

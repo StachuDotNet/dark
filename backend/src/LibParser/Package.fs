@@ -146,6 +146,7 @@ type private PkgItem =
   | PTrait of WT.PackageTrait.PackageTrait
   | PImpl of WT.PackageTraitImpl.PackageTraitImpl
   | PTest of WT.PackageTest.PackageTest
+  | PDB of List<string> * WT.TypeDecl
   | PErr of WT.Range * string
 
 let private noOwner (kind : string) (name : string) : string =
@@ -179,8 +180,43 @@ let private packageItem (item : WTSourceFile.Item) : PkgItem =
     | [] -> PErr(test.range, noOwner "test" test.name.name)
   | WTSourceFile.Expr(_, e) ->
     PErr(WT.exprRange e, "expressions are not allowed in package files")
+  | WTSourceFile.TypeDB(path, t) ->
+    match path with
+    | _ :: _ -> PDB(path, t)
+    | [] -> PErr(t.range, noOwner "DB" t.name.name)
   | WTSourceFile.Assertion(_, t) ->
     PErr(t.range, "test assertions are not allowed in package files")
+
+/// `[<DB>] type Signups = Signup` declares the datastore `Signups`: a value of type
+/// `DB<Signup>` that carries its full name.
+let private dbValue
+  (owner : string)
+  (modules : List<string>)
+  (t : WT.TypeDecl)
+  : WT.PackageValue.PackageValue =
+  let r = WT.synthRange
+  let ident name : WT.Identifier = { range = r; name = name }
+  let rowType =
+    match t.definition with
+    | WT.TDAlias row -> row
+    | _ -> WT.TUnit r // refused by validation
+  let dbType =
+    WT.TCustom { range = r; modules = []; typ = ident "DB"; typeArgs = [ rowType ] }
+  let fullName = String.concat "." (owner :: modules @ [ t.name.name ])
+  let dbNamed =
+    WT.EFnName(r, { range = r; modules = [ (ident "Builtin", r) ]; fn = ident "dbNamed" })
+  let body =
+    WT.EApply(r, dbNamed, [ rowType ], [ WT.EString(r, None, [ WT.StringText(r, fullName) ], r, r) ])
+  WT.packageValue
+    owner
+    modules
+    { range = t.range
+      name = t.name
+      typ = Some dbType
+      body = body
+      description = t.description
+      keywordVal = r
+      symbolEquals = r }
 
 /// Lower a parsed package file to module-qualified package declarations, plus
 /// errors for declarations a package file can't hold.
@@ -203,6 +239,7 @@ let private packageDecls
     items
     |> List.choose (function
       | PValue v -> Some v
+      | PDB(owner :: modules, t) -> Some(dbValue owner modules t)
       | _ -> None)
   let traits =
     items

@@ -43,7 +43,8 @@ module private FreeTVars =
     match tr with
     | TVariable name -> Set.add name acc
     | TList inner
-    | TStream inner -> collect acc inner
+    | TStream inner
+    | TDB inner -> collect acc inner
     | TDict(key, value) -> collect (collect acc key) value
     | TTuple(a, b, rest) ->
       let acc = collect acc a
@@ -61,7 +62,8 @@ module private FreeTVars =
     match tr with
     | TVariable _ -> true
     | TList inner
-    | TStream inner -> mentions inner
+    | TStream inner
+    | TDB inner -> mentions inner
     | TDict(key, value) -> mentions key || mentions value
     | TTuple(a, b, rest) -> mentions a || mentions b || mentionsAny rest
     | TCustomType(_, args) -> mentionsAny args
@@ -288,7 +290,8 @@ let rec private isFullyKnown (vt : ValueType) : bool =
     | KTDateTime
     | KTBytes -> true
     | KTList inner
-    | KTStream inner -> isFullyKnown inner
+    | KTStream inner
+    | KTDB inner -> isFullyKnown inner
     | KTDict(key, value) -> isFullyKnown key && isFullyKnown value
     | KTTuple(a, b, rest) ->
       isFullyKnown a && isFullyKnown b && List.forall isFullyKnown rest
@@ -335,6 +338,10 @@ let rec private inferTVarsFromArg
   | TStream tr' ->
     match vt with
     | ValueType.Known(KTStream vt') -> inferTVarsFromArg acc tr' vt'
+    | _ -> acc
+  | TDB tr' ->
+    match vt with
+    | ValueType.Known(KTDB vt') -> inferTVarsFromArg acc tr' vt'
     | _ -> acc
   | TDict(keyT, valueT) ->
     match vt with
@@ -2654,7 +2661,8 @@ let rec private sameType
   | TCustomType(aName, aArgs), TCustomType(bName, bArgs) ->
     if aName.resolved = bName.resolved then sameTypes vars aArgs bArgs else None
   | TStream x, TStream y
-  | TList x, TList y -> sameType vars x y
+  | TList x, TList y
+  | TDB x, TDB y -> sameType vars x y
   | TDict(aKey, aValue), TDict(bKey, bValue) ->
     sameTypes vars [ aKey; aValue ] [ bKey; bValue ]
   | TTuple(a1, a2, aRest), TTuple(b1, b2, bRest) ->

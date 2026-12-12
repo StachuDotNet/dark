@@ -656,6 +656,8 @@ and Declaration =
   | DTest of TestDecl
   /// A trailing expression inside a module body (`module M = … \n expr`).
   | DExpr of Expr
+  /// `[<DB>] type Name = RowType`: a user datastore; an inline record also defines its row type.
+  | DTypeDB of TypeDecl
   /// `actual = expected` assertion accepted only by Test validation.
   | DAssertion of Assertion
 

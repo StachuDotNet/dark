@@ -210,6 +210,7 @@ let walk(subst: Dict<Model.Var, Model.Ty>, ty: Model.Ty): Model.Ty =
 let zonk(subst: Dict<Model.Var, Model.Ty>, ty: Model.Ty): Model.Ty =
   match walk(subst, ty) with
   | TStream(inner) -> Model.Ty.TStream(zonk(subst, inner))
+  | TDB(inner) -> Model.Ty.TDB(zonk(subst, inner))
   | TList(inner) -> Model.Ty.TList(zonk(subst, inner))
   | TTuple(first, second, rest) ->
     Model.Ty.TTuple(
@@ -233,6 +234,7 @@ let substitute(mapping: Dict<Model.Var, Model.Ty>, ty: Model.Ty): Model.Ty =
     | Some(replacement) -> replacement
     | None -> ty
   | TStream(inner) -> Model.Ty.TStream(substitute(mapping, inner))
+  | TDB(inner) -> Model.Ty.TDB(substitute(mapping, inner))
   | TList(inner) -> Model.Ty.TList(substitute(mapping, inner))
   | TTuple(first, second, rest) ->
     Model.Ty.TTuple(
@@ -255,6 +257,7 @@ let varsInto(found: Dict<Model.Var, Bool>, ty: Model.Ty): Dict<Model.Var, Bool> 
   match ty with
   | TVar(v) -> Stdlib.Dict.set(found, v, true)
   | TStream(inner) -> varsInto(found, inner)
+  | TDB(inner) -> varsInto(found, inner)
   | TList(inner) -> varsInto(found, inner)
   | TTuple(first, second, rest) ->
     Stdlib.List.fold(rest, varsInto(varsInto(found, first), second), fun(found, t) ->
@@ -289,6 +292,7 @@ let freeVarsInto(
     freeVarsAll(subst, found, rest)
   | TDict(key, value) -> freeVarsInto(subst, freeVarsInto(subst, found, key), value)
   | TStream(inner) -> freeVarsInto(subst, found, inner)
+  | TDB(inner) -> freeVarsInto(subst, found, inner)
   | _ -> found
 
 
@@ -309,6 +313,7 @@ let hasError(ty: Model.Ty): Bool =
   match ty with
   | TError -> true
   | TStream(inner) -> hasError(inner)
+  | TDB(inner) -> hasError(inner)
   | TList(inner) -> hasError(inner)
   | TTuple(first, second, rest) ->
     hasError(first) || hasError(second) || Stdlib.List.any(rest, fun t -> hasError(t))
@@ -340,6 +345,7 @@ let occurs(subst: Dict<Model.Var, Model.Ty>, v: Model.Var, ty: Model.Ty): Bool =
     occurs(subst, v, first) || occurs(subst, v, second) || occursIn(subst, v, rest)
   | TDict(key, value) -> occurs(subst, v, key) || occurs(subst, v, value)
   | TStream(inner) -> occurs(subst, v, inner)
+  | TDB(inner) -> occurs(subst, v, inner)
   | _ -> false
 
 
@@ -371,6 +377,7 @@ let substituteRigid(mapping: Dict<String, Model.Ty>, ty: Model.Ty): Model.Ty =
   | TDict(key, value) ->
     Model.Ty.TDict(substituteRigid(mapping, key), substituteRigid(mapping, value))
   | TStream(inner) -> Model.Ty.TStream(substituteRigid(mapping, inner))
+  | TDB(inner) -> Model.Ty.TDB(substituteRigid(mapping, inner))
   | _ -> ty
 
 
@@ -415,6 +422,7 @@ let headMatches(a: Model.Ty, b: Model.Ty): Bool =
   | TCustom(aHash, _), TCustom(bHash, _) -> aHash == bHash
   | TList(_), TList(_) -> true
   | TStream(_), TStream(_) -> true
+  | TDB(_), TDB(_) -> true
   | TDict(_, _), TDict(_, _) -> true
   | TTuple(_, _, _), TTuple(_, _, _) -> true
   | TFn(_, _), TFn(_, _) -> true
@@ -494,6 +502,9 @@ let fromReferenceInto(
   | TStream(inner) ->
     let (inner, found) = fromReferenceInto(mapping, at, found, inner)
     (Model.Ty.TStream(inner), found)
+  | TDB(inner) ->
+    let (inner, found) = fromReferenceInto(mapping, at, found, inner)
+    (Model.Ty.TDB(inner), found)
   | TTuple(first, second, rest) ->
     let (first, found) = fromReferenceInto(mapping, at, found, first)
     let (second, found) = fromReferenceInto(mapping, at, found, second)
@@ -762,6 +773,7 @@ let expandDeep(
         | _ -> Ok(Model.Ty.TCustom(name, args))
   | TList(inner) -> Stdlib.Result.map(one(inner), fun t -> Model.Ty.TList(t))
   | TStream(inner) -> Stdlib.Result.map(one(inner), fun t -> Model.Ty.TStream(t))
+  | TDB(inner) -> Stdlib.Result.map(one(inner), fun t -> Model.Ty.TDB(t))
   | TDict(key, value) ->
     match expandDeepAll(env, subst, at, seen, [ key, value ], []) with
     | Ok([key, value]) -> Ok(Model.Ty.TDict(key, value))
@@ -875,6 +887,7 @@ let typeVariablesThatReachValues(
   | TVariable(name) -> [ name ]
   | TList(inner) -> recurse(inner)
   | TStream(inner) -> recurse(inner)
+  | TDB(inner) -> recurse(inner)
   | TDict(key, value) -> Stdlib.List.concat(recurse(key), recurse(value))
   | TTuple(first, second, rest) ->
     Stdlib.List.flatten(
@@ -924,6 +937,7 @@ let isUsableDictKey(env: Model.Environment, seen: List<ProgramTypes.Hash>, ty: M
   match ty with
   | TFn(_, _) -> false
   | TStream(_) -> false
+  | TDB(_) -> false
   | TList(inner) -> isUsableDictKey(env, seen, inner)
   | TDict(key, value) -> isUsableDictKey(env, seen, key) && isUsableDictKey(env, seen, value)
   | TTuple(first, second, rest) ->
@@ -995,6 +1009,7 @@ let isUsableDictKeyReference(
   match typ with
   | TFn(_, _) -> false
   | TStream(_) -> false
+  | TDB(_) -> false
   | TList(inner) -> recurse(inner)
   | TDict(key, value) -> recurse(key) && recurse(value)
   | TTuple(first, second, rest) ->
@@ -1054,6 +1069,7 @@ let implApplies(self: Model.Ty, subject: Model.Ty): Bool =
   | _, TError -> true
   | TList(a), TList(b) -> implApplies(a, b)
   | TStream(a), TStream(b) -> implApplies(a, b)
+  | TDB(a), TDB(b) -> implApplies(a, b)
   | TDict(ak, av), TDict(bk, bv) -> implApplies(ak, bk) && implApplies(av, bv)
   | TTuple(a1, a2, aRest), TTuple(b1, b2, bRest) ->
     implApplies(a1, b1)
@@ -1101,6 +1117,7 @@ let toStatic(ty: Model.Ty): StaticType =
   | TDateTime -> StaticType.TDateTime
   | TBytes -> StaticType.TBytes
   | TStream(inner) -> StaticType.TStream(toStatic(inner))
+  | TDB(inner) -> StaticType.TDB(toStatic(inner))
   | TList(inner) -> StaticType.TList(toStatic(inner))
   | TTuple(first, second, rest) ->
     StaticType.TTuple(

@@ -334,3 +334,4 @@ type Error =
   /// Something the person running the program can resolve once told, with the sentence that tells
   /// them: an approval names a version the store no longer holds, the policy file cannot be trusted.
   | Condition(message: String)
+

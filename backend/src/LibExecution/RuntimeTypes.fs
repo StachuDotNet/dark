@@ -353,7 +353,10 @@ type KnownType =
   /// `[z1, z2]` is allowed now but might not be allowed later
   | KTFn of args : NEList<ValueType> * ret : ValueType
 
-  /// let n = None          // type args: [Unknown]
+  /// A user datastore; the row type may be Unknown
+  | KTDB of ValueType
+
+  /// let n = None         // type args: [Unknown]
   /// let s = Some(5)       // type args: [Known KTInt64]
   /// let o = Ok (5)        // type args: [Known KTInt64, Unknown]
   /// let e = Error ("str") // type args: [Unknown, Known KTString]
@@ -547,6 +550,7 @@ type TypeReference =
     NameResolution<FQTypeName.FQTypeName> *
     typeArgs : List<TypeReference>
   | TVariable of string
+  | TDB of TypeReference
 
 
   member this.isFn() : bool =
@@ -590,6 +594,8 @@ type TypeReference =
       | TCustomType(_, ts) -> List.forall isConcrete ts
 
       | TFn(ts, t) -> NEList.forall isConcrete ts && isConcrete t
+
+      | TDB t -> isConcrete t
 
       | TVariable _ -> false
 
@@ -1234,7 +1240,7 @@ and DictKey private () =
     | DDict _ -> 20
     | DRecord _ -> 21
     | DEnum _ -> 22
-    // 23 was DDB, retired with user datastores; later tags keep their numbers
+    | DDB _ -> 23
     | DBytes _ -> 24
     | DApplicable _ -> 25
     | DStream _ -> 26
@@ -1286,6 +1292,7 @@ and DictKey private () =
       |> combine
     | DEnum(_, tn, _, caseName, fields) ->
       combine ((hash tn * 31 + hash caseName) * 31 + DictKey.hashList fields)
+    | DDB(x, _) -> combine (hash x)
     | DBytes x -> combine (x.GetHashCode())
     | DApplicable _
     | DStream _
@@ -1372,6 +1379,8 @@ and DvalOrdering private () =
       else
         let c = compare xCase yCase
         if c <> 0 then c else DvalOrdering.compareList mode xFields yFields
+
+    | DDB(x, _), DDB(y, _) -> compare x y
 
     // Bytes cannot be sorted. The only order available without loading saved
     // bytes from the store is length, then content hash, which is stable but
@@ -3004,6 +3013,9 @@ and [<NoComparison>] Dval =
 
   | DApplicable of Applicable
 
+  // References
+  | DDB of name : string * rowType : ValueType
+
   /// Byte sequence, immutable by convention. Ephemeral blobs carry their
   /// bytes inline (lifetime is GC); `Bytes.readBytes` returns the array to
   /// in-engine consumers, which treat it as read-only. Persistent blobs
@@ -4103,6 +4115,7 @@ module RuntimeError =
     | Condition of message : string
 
 
+
 exception RuntimeErrorException of rte : RuntimeError.Error
 
 
@@ -4413,6 +4426,8 @@ module Dval =
       // its arity is in the fn's signature, which isn't reachable from here
       | AppNamedFn _named -> ValueType.Unknown
 
+    | DDB(_, rowType) -> ValueType.Known(KTDB rowType)
+
     | DBytes _ -> ValueType.Known KTBytes
 
     | DStream impl -> ValueType.Known(KTStream(StreamImpl.elemType impl))
@@ -4470,6 +4485,7 @@ module Dval =
     System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack()
     match dv with
     | DApplicable _
+    | DDB _
     | DStream _
     | DPromise _ -> false
 
@@ -4584,6 +4600,7 @@ module Dval =
         | DStr _
         | DDateTime _
         | DUuid _
+        | DDB _
         | DStream _
         | DPromise _
         | DBytes _ -> dv
@@ -6823,6 +6840,7 @@ module Types =
     | TCustomType(typ, args) -> TCustomType(typ, List.map r args)
 
     | TFn(args, ret) -> TFn(NEList.map r args, r ret)
+    | TDB inner -> TDB(r inner)
 
     | TVariable v ->
       if typeParams.Length = typeArguments.Length then
@@ -6957,7 +6975,8 @@ module TypeReference =
     | TList _
     | TDict _
     | TCustomType _
-    | TFn _ -> toVTComposite types tst typeRef
+    | TFn _
+    | TDB _ -> toVTComposite types tst typeRef
 
   /// `toVT` over a list. Recursion rather than `List.map`, whose closure would be built even for
   /// the empty list most callers pass.
@@ -6997,6 +7016,8 @@ module TypeReference =
     | TFn(args, result) ->
       KTFn(NEList.map (toVT types tst) args, toVT types tst result)
       |> ValueType.Known
+
+    | TDB inner -> ValueType.Known(KTDB(toVT types tst inner))
 
     // An alias can unwrap to any of the scalar cases handled above.
     | unwrapped -> toVT types tst unwrapped
@@ -7040,6 +7061,7 @@ module TypeReference =
     | KTCustomType(typeName, typeArgs) ->
       TCustomType(NameResolution.ok typeName, List.map fromVT typeArgs)
     | KTFn(args, ret) -> TFn(NEList.map fromVT args, fromVT ret)
+    | KTDB inner -> TDB(fromVT inner)
 
 
   /// Resolve type variables in a TypeReference using the TypeSymbolTable.
@@ -7085,6 +7107,7 @@ module TypeReference =
     | TTuple(first, second, rest) -> TTuple(r first, r second, List.map r rest)
     | TCustomType(typeName, typeArgs) -> TCustomType(typeName, List.map r typeArgs)
     | TFn(args, ret) -> TFn(NEList.map r args, r ret)
+    | TDB inner -> TDB(r inner)
 
 
 

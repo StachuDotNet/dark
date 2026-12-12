@@ -51,6 +51,7 @@ let addAuthored(
   else
     let (resolvedOps, unresolvedCalls) = LanguageTools.PackageManager.resolveTraitCalls(ops)
     let stabilizedOps = resolvedOps |> LanguageTools.PackageManager.stabilizeHashes
+    let rowTypes = rowTypesBoundBy(branchId, stabilizedOps)
     let added = add(branchId, stabilizedOps)
 
     // A value is evaluated after its ops are stored, so a value that fails has already landed. Take
@@ -60,17 +61,135 @@ let addAuthored(
     | [] ->
       match added with
       | Ok(_) ->
-        let report = LanguageTools.AtRestTypeChecker.checkPackageOpsOn(branchId, stabilizedOps)
-        // Keep the type error as the only warning on a failed check.
-        let calls =
-          if report.verdict == LanguageTools.AtRestTypeChecker.Verdict.Failed then
-            []
-          else
-            unresolvedCalls
+        // Rows already stored must read as their type's new version, or the type goes back.
+        match strandingTypes(branchId, rowTypes) with
+        | [] ->
+          let report = LanguageTools.AtRestTypeChecker.checkPackageOpsOn(branchId, stabilizedOps)
+          // Keep the type error as the only warning on a failed check.
+          let calls =
+            if report.verdict == LanguageTools.AtRestTypeChecker.Verdict.Failed then
+              []
+            else
+              unresolvedCalls
 
-        Ok(Authored { report = report, unresolvedTraitCalls = calls })
+          Ok(Authored { report = report, unresolvedTraitCalls = calls })
+        | stranding -> Error(takeBackStrandingTypes(branchId, stranding))
       | Error(message) -> Error(message)
     | failed -> Error(takeBackFailedValues(branchId, stabilizedOps, added, failed))
+
+
+/// A type <param ops> binds that rows in a datastore were written as: its name, the hash the
+/// name held before the save, and those rows as (datastore, key, JSON).
+type RowType =
+  { location: LanguageTools.ProgramTypes.PackageLocation
+    hash: String
+    rows: List<(String * String * String)> }
+
+
+/// A row type this save changed that rows already stored would not read as: the name, the hash
+/// it now holds, how many rows would not read, of how many.
+type Stranding =
+  { location: LanguageTools.ProgramTypes.PackageLocation
+    hash: String
+    unreadable: Int64
+    rows: Int64 }
+
+
+/// The types <param ops> binds that stored rows were written as. Asked before the ops land.
+let rowTypesBoundBy(
+  branchId: Uuid,
+  ops: List<LanguageTools.ProgramTypes.PackageOp>)
+  : List<RowType> =
+  ops
+  |> Stdlib.List.filterMap(fun op ->
+    match op with
+    | SetName(loc, PackageType(_), _) ->
+      match liveBindingFor(branchId, loc) with
+      | Some(b) ->
+        match storedRowsOf(branchId, loc, b.hash) with
+        | [] -> None
+        | rows -> Some(RowType { location = loc, hash = b.hash, rows = rows })
+      | None -> None
+    | _ -> None)
+
+
+/// The rows a save of the type at <param location> (now <param hash>) must keep readable: those
+/// written as any version the name has held, and every row of a datastore declared over it. Rows
+/// keep the hash they were written with, so a discarded draft or a switched branch still finds them.
+let storedRowsOf(
+  branchId: Uuid,
+  location: LanguageTools.ProgramTypes.PackageLocation,
+  hash: String)
+  : List<(String * String * String)> =
+  let declared =
+    LanguageTools.PackageManager.Value.findByValueType(
+      LanguageTools.RuntimeTypes.ValueType.Known(
+        LanguageTools.RuntimeTypes.KnownType.KTDB(
+          LanguageTools.RuntimeTypes.ValueType.Known(
+            LanguageTools.RuntimeTypes.KnownType.KTCustomType(
+              LanguageTools.RuntimeTypes.FQTypeName.FQTypeName.Package(
+                LanguageTools.RuntimeTypes.Hash.Hash(hash)),
+              [])))))
+    |> Stdlib.List.map(fun h -> LanguageTools.PackageManager.Value.locations(branchId, h))
+    |> Stdlib.List.flatten
+    |> Stdlib.List.map(fun loc -> datastoreRows(PrettyPrinter.ProgramTypes.PackageLocation.packageLocation(loc)))
+    |> Stdlib.List.flatten
+
+  let tagged =
+    SCM.Propagation.authoringOrder(location)
+    |> Stdlib.List.prepend(hash)
+    |> Stdlib.List.unique
+    |> Stdlib.List.map(Stdlib.DB.Rows.ofType)
+    |> Stdlib.List.flatten
+  let seen = declared |> Stdlib.List.map(fun((d, k, _)) -> (d, k))
+
+  Stdlib.List.concat(
+    declared,
+    tagged |> Stdlib.List.filter(fun((d, k, _)) -> Stdlib.Bool.not(Stdlib.List.contains(seen, (d, k)))))
+
+
+/// The rows of the datastore declared as <param name>, as (datastore, key, JSON).
+let datastoreRows(name: String): List<(String * String * String)> =
+  Builtin.dbRows<Unit>(Stdlib.DB.named<Unit>(name)) |> Stdlib.List.map(fun((k, json)) -> (name, k, json))
+
+
+/// The row types of <param rowTypes> whose new version would strand rows: a datastore keeps its
+/// rows readable. Asked after the ops land, by the hash each name holds now.
+let strandingTypes(branchId: Uuid, rowTypes: List<RowType>): List<Stranding> =
+  rowTypes
+  |> Stdlib.List.filterMap(fun t ->
+    match liveBindingFor(branchId, t.location) with
+    | Some(b) ->
+      if b.hash == t.hash then
+        None
+      else
+        match Stdlib.DB.Rows.unreadable(t.rows, b.hash) with
+        | [] -> None
+        | bad ->
+          Some(
+            Stranding
+              { location = t.location
+                hash = b.hash
+                unreadable = Stdlib.List.length(bad)
+                rows = Stdlib.List.length(t.rows) })
+    | None -> None)
+
+
+/// Put each stranding row type back to what its name held before, and say why.
+let takeBackStrandingTypes(branchId: Uuid, stranding: List<Stranding>): String =
+  let lines =
+    stranding
+    |> Stdlib.List.map(fun s ->
+      let name = PrettyPrinter.ProgramTypes.PackageLocation.packageLocation(s.location)
+      $"{name}: {Stdlib.display(s.unreadable)} of its {Stdlib.display(s.rows)} stored rows would not read as the new type")
+    |> Stdlib.String.join("\n")
+
+  let putBack =
+    match unbind(branchId, stranding |> Stdlib.List.map(fun s -> (s.location, s.hash))) with
+    | Ok(_) -> ""
+    | Error(e) -> $"\nPutting the old type back failed: {e}"
+
+  $"{lines}\nA datastore keeps its rows readable: make the new field an Option, or delete the rows first.{putBack}"
 
 
 /// Unbind the values a save could not evaluate, and say what that left. A batch (`dark import`,

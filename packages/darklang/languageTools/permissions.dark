@@ -80,6 +80,10 @@ type Effect =
 
   | TraceWrite
 
+  | DbRead
+
+  | DbWrite
+
   /// Starting a process beside this one (`Exec.spawn`); it runs under the spawner's access.
   /// Not a permission: no rule grants or denies it.
   | Concurrency
@@ -229,6 +233,8 @@ val effectCases =
     (Effect.PackageWrite, "PackageWrite", "package-write")
     (Effect.TraceRead, "TraceRead", "trace-read")
     (Effect.TraceWrite, "TraceWrite", "trace-write")
+    (Effect.DbRead, "DbRead", "db-read")
+    (Effect.DbWrite, "DbWrite", "db-write")
     (Effect.Concurrency, "Concurrency", "concurrency")
     (Effect.Runtime, "Runtime", "runtime")
     (Effect.Native, "Native", "native")

@@ -283,7 +283,9 @@ module PermissionsGrammar =
            "package-read"
            "package-write"
            "trace-read"
-           "trace-write" ]
+           "trace-write"
+           "db-read"
+           "db-write" ]
          |> Stdlib.List.all(fun name ->
            LanguageTools.Permissions.parseRuleText(name)
            == (LanguageTools.Permissions.effectOfName(name)

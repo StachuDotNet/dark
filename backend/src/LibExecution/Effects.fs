@@ -26,6 +26,10 @@ type Effect =
   | PackageWrite
   | TraceRead
   | TraceWrite
+  /// Reading the rows of this instance's user datastores.
+  | DbRead
+  /// Writing or deleting those rows.
+  | DbWrite
   /// Starting a process that runs beside this one (`Exec.spawn`). Information, not a permission:
   /// the child runs under the spawner's access, so a grant would give it nothing.
   | Concurrency
@@ -68,6 +72,8 @@ let name (effect : Effect) : string =
   | Effect.PackageWrite -> "package-write"
   | Effect.TraceRead -> "trace-read"
   | Effect.TraceWrite -> "trace-write"
+  | Effect.DbRead -> "db-read"
+  | Effect.DbWrite -> "db-write"
   | Effect.Concurrency -> "concurrency"
   | Effect.Runtime -> "runtime"
   | Effect.Native -> "native"
@@ -93,6 +99,8 @@ let caseName (effect : Effect) : string =
   | Effect.PackageWrite -> "PackageWrite"
   | Effect.TraceRead -> "TraceRead"
   | Effect.TraceWrite -> "TraceWrite"
+  | Effect.DbRead -> "DbRead"
+  | Effect.DbWrite -> "DbWrite"
   | Effect.Concurrency -> "Concurrency"
   | Effect.Runtime -> "Runtime"
   | Effect.Native -> "Native"
@@ -123,6 +131,8 @@ let all : List<Effect> =
     Effect.PackageWrite
     Effect.TraceRead
     Effect.TraceWrite
+    Effect.DbRead
+    Effect.DbWrite
     Effect.Concurrency
     Effect.Runtime
     Effect.Native
@@ -168,6 +178,8 @@ let isRead (effect : Effect) : bool =
   | Effect.Process
   | Effect.PackageWrite
   | Effect.TraceWrite
+  | Effect.DbRead
+  | Effect.DbWrite
   | Effect.Concurrency
   | Effect.Runtime
   | Effect.Native
@@ -215,6 +227,8 @@ let isScoped (effect : Effect) : bool =
   | Effect.PackageWrite
   | Effect.TraceRead
   | Effect.TraceWrite
+  | Effect.DbRead
+  | Effect.DbWrite
   | Effect.Concurrency
   | Effect.Runtime
   | Effect.Native

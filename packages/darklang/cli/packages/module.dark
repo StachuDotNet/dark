@@ -18,7 +18,7 @@ let declarationName(
   decl: LanguageTools.WrittenTypes.ModuleDeclaration.Declaration)
   : Option<String> =
   match decl with
-  | Type(typ) -> Some(typ.name.name)
+  | Type(typ) | DB(typ) -> Some(typ.name.name)
   | Function(fn) -> Some(fn.name.name)
   | Value(value) -> Some(value.name.name)
   | Trait(t) -> Some(t.name.name)
@@ -149,6 +149,7 @@ let unparsedNames(
       let usable =
         match decl with
         | Type(_) -> true
+        | DB(_) -> true
         | Function(_) -> true
         | Value(_) -> true
         | _ -> false

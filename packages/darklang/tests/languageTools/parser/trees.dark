@@ -596,6 +596,12 @@ test declarations =
       | _ -> unexpected("private record fn") ])
 
 
+test dbDeclarations =
+  match packageModule("module Darklang.Foo\n\n[<DB>] type Counter = Int64") with
+  | [DB(t)] -> t.name.name |> Stdlib.Test.equal("Counter")
+  | _ -> unexpected("[<DB>] type")
+
+
 test typeDeclarations =
   Stdlib.Test.all(
     [ match decls("type Point = { x: Int64, y: Int64 }") with

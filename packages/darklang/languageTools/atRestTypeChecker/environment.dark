@@ -50,6 +50,7 @@ let fromRuntimeType(typ: RuntimeTypes.TypeReference): ProgramTypes.TypeReference
   | TDateTime -> ProgramTypes.TypeReference.TDateTime
   | TBytes -> ProgramTypes.TypeReference.TBytes
   | TStream(inner) -> ProgramTypes.TypeReference.TStream(fromRuntimeType(inner))
+  | TDB(inner) -> ProgramTypes.TypeReference.TDB(fromRuntimeType(inner))
   | TList(inner) -> ProgramTypes.TypeReference.TList(fromRuntimeType(inner))
   | TTuple(first, second, rest) ->
     ProgramTypes.TypeReference.TTuple(
@@ -85,6 +86,7 @@ let runtimeVariables(typ: RuntimeTypes.TypeReference): List<String> =
   match typ with
   | TVariable(name) -> [ name ]
   | TStream(inner) -> runtimeVariables(inner)
+  | TDB(inner) -> runtimeVariables(inner)
   | TList(inner) -> runtimeVariables(inner)
   | TDict(key, value) -> Stdlib.List.concat(runtimeVariables(key), runtimeVariables(value))
   | TTuple(first, second, rest) ->
@@ -624,6 +626,7 @@ let valueNameRefs(
 let typeRefs(typ: ProgramTypes.TypeReference): List<ProgramTypes.Reference> =
   match typ with
   | TStream(inner) -> typeRefs(inner)
+  | TDB(inner) -> typeRefs(inner)
   | TList(inner) -> typeRefs(inner)
   | TDict(key, value) -> Stdlib.List.concat(typeRefs(key), typeRefs(value))
   | TTuple(first, second, rest) ->

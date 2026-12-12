@@ -489,6 +489,7 @@ module Expr =
 module ModuleDeclaration =
   type Declaration =
     | Type(TypeDeclaration.TypeDeclaration)
+    | DB(TypeDeclaration.TypeDeclaration)
     | Function(FnDeclaration.FnDeclaration)
     | Value(ValueDeclaration.ValueDeclaration)
     | Trait(TraitDeclaration.TraitDeclaration)
@@ -705,6 +706,7 @@ module ImplDeclaration =
 module SourceFile =
   type SourceFileDeclaration =
     | Type(TypeDeclaration.TypeDeclaration)
+    | DB(TypeDeclaration.TypeDeclaration)
     | Function(FnDeclaration.FnDeclaration)
     | Value(ValueDeclaration.ValueDeclaration)
     | Trait(TraitDeclaration.TraitDeclaration)

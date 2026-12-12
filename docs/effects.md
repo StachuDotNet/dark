@@ -30,6 +30,8 @@ function has the FileRead effect too.
 - Process: start external programs and communicate with them.
 - TraceRead: read recordings of earlier runs.
 - TraceWrite: write, change or delete those recordings.
+- DbRead: read the rows of this instance's datastores.
+- DbWrite: write or delete those rows.
 - Concurrency: start Dark background work with `Stdlib.Exec.spawn`. Shown, but not a
   permission: that work keeps the restrictions of the code that started it.
 - Native: use access Dark cannot limit to one resource, such as stopping a process by its ID.
@@ -235,6 +237,9 @@ rules control starting the program, not what it does afterwards.
 **Traces.** `trace-read` allows reading every recording in the local store;
 `trace-write` allows writing, changing or deleting them. There is no rule for one
 recording.
+
+**Datastores.** `db-read` allows reading every row of every datastore in the local store;
+`db-write` allows writing and deleting them. There is no rule for one datastore.
 
 ### Saved approvals
 

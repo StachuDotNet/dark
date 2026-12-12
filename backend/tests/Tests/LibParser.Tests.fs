@@ -564,6 +564,34 @@ let private validationTests =
             (validationIssues Validation.Test sf)
             "test classification accepts the same tree"
         | None -> failtest "parser returned no tree")
+      testCase "[<DB>] parses as a DB declaration" (fun _ ->
+        match (sourceFile "[<DB>] type Items = { name: String }").declarations with
+        | [ WT.DTypeDB t ] -> Expect.equal t.name.name "Items" "the type is the DB"
+        | other -> failtest $"expected one DB declaration, got {other}")
+      testCase "DB declarations are allowed in test and package files only" (fun _ ->
+        let sf = sourceFile "[<DB>] type UserDB = String"
+        Expect.exists
+          (validationIssues Validation.Script sf)
+          (fun issue -> issue.code = Validation.DBMode)
+          "script classification rejects DB declarations"
+        Expect.isEmpty
+          (validationIssues Validation.Test sf)
+          "test classification accepts DB declarations"
+        Expect.isEmpty
+          (validationIssues Validation.Package sf)
+          "package classification accepts DB declarations")
+      testCase "a DB names its row type" (fun _ ->
+        Expect.isEmpty
+          (sourceFile "[<DB>] type Items = Item" |> validationIssues Validation.Package)
+          "an alias is fine"
+        for source in
+          [ "[<DB>] type Items = { name: String }"
+            "[<DB>] type Items<'a> = List<'a>"
+            "[<DB>] type Items = | A | B" ] do
+          Expect.exists
+            (sourceFile source |> validationIssues Validation.Package)
+            (fun issue -> issue.code = Validation.DBShape)
+            $"{source} is refused")
       testCase
         "test classification rejects bare expressions and script lets"
         (fun _ ->
@@ -1219,6 +1247,7 @@ let private rangeInvariantTests =
     | WT.DExpr e -> [ e ]
     | WT.DModule m -> m.declarations |> List.collect declExprs
     | WT.DType _
+    | WT.DTypeDB _
     | WT.DTrait _ -> []
     | WT.DImpl impl ->
       impl.members

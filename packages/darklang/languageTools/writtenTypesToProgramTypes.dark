@@ -223,11 +223,14 @@ module TypeReference =
     match t with
     | Builtin(b) -> Builtin.toPT(ctx, b)
     | QualifiedName(qn) ->
-      // `Stream<T>` in a type argument parses as a custom name, but is the builtin, as in F#
+      // `Stream<T>` and `DB<T>` parse as custom names, but are builtins, as in F#
       match qn.modules, qn.typ.name, qn.typeArgs with
       | [], "Stream", [inner] ->
         let (inner, unresolvedNames) = TypeReference.toPT(ctx, inner)
         (ProgramTypes.TypeReference.TStream(inner), unresolvedNames)
+      | [], "DB", [inner] ->
+        let (inner, unresolvedNames) = TypeReference.toPT(ctx, inner)
+        (ProgramTypes.TypeReference.TDB(inner), unresolvedNames)
       | _ ->
         let (typeName, typeArgs, unresolvedNames) = Identifiers.QualifiedType.toPT(ctx, qn)
         (ProgramTypes.TypeReference.TCustomType(typeName, typeArgs), unresolvedNames)
@@ -1233,6 +1236,54 @@ module ValueDeclaration =
       Stdlib.List.concat(typUnresolvedNames, unresolvedNames))
 
 
+/// `[<DB>] type Signups = Signup` declares the datastore `Signups`: a value of type
+/// `DB<Signup>` that carries its full name.
+module DBDeclaration =
+  let toPackageValuePT(
+    ctx: NameResolver.NRContext,
+    d: WrittenTypes.TypeDeclaration.TypeDeclaration)
+    : (ProgramTypes.PackageValue.PackageValue * List<WrittenTypes.UnresolvedName>) =
+    let (rowType, unresolvedNames) =
+      match d.definition with
+      | Alias(row) -> TypeReference.toPT(ctx, row)
+      // refused by validation
+      | _ -> (ProgramTypes.TypeReference.TUnit, [])
+
+    let fullName =
+      Stdlib.List.flatten([ [ ctx.owner ], ctx.currentModule, [ d.name.name ] ])
+      |> Stdlib.String.join(".")
+
+    let dbNamed =
+      ProgramTypes.Expr.EFnName(
+        gid(),
+        ProgramTypes.NameResolution
+          { originalName = [ "Builtin", "dbNamed" ]
+            resolved =
+              Ok(
+                ProgramTypes.ResolvedName
+                  { name =
+                      ProgramTypes.FQFnName.FQFnName.Builtin(
+                        ProgramTypes.FQFnName.Builtin { name = "dbNamed", version = 0 })
+                    location = None }) },
+        [],
+        [])
+
+    let body =
+      ProgramTypes.Expr.EApply(
+        gid(),
+        dbNamed,
+        [ rowType ],
+        [ ProgramTypes.Expr.EString(gid(), [ ProgramTypes.StringSegment.StringText(fullName) ]) ])
+
+    (
+      ProgramTypes.PackageValue.PackageValue
+        { hash = ProgramTypes.Hash.Hash("")
+          body = body
+          description = d.description
+          typ = Some(ProgramTypes.TypeReference.TDB(rowType)) },
+      unresolvedNames)
+
+
 module TestDeclaration =
   let toTestPT(
     ctx: NameResolver.NRContext,
@@ -1285,6 +1336,7 @@ module FunctionDeclaration =
       if Stdlib.List.contains(acc, name) then acc else Stdlib.List.append(acc, name)
     | TList(inner) -> collectTVarsInTypeRef(acc, inner)
     | TStream(inner) -> collectTVarsInTypeRef(acc, inner)
+    | TDB(inner) -> collectTVarsInTypeRef(acc, inner)
     | TDict(key, value) ->
       let acc = collectTVarsInTypeRef(acc, key)
       collectTVarsInTypeRef(acc, value)
@@ -1731,9 +1783,11 @@ let moduleDeclarationWithOpsHelper(
     m.declarations
     |> Stdlib.List.filterMap(fun d ->
       match d with
-      | Value(v) ->
-        let valueName = v.name.name
-        let (pv, unresolvedNames) = ValueDeclaration.toPackageValuePT(ctx, v)
+      | Value(_) | DB(_) ->
+        let (valueName, (pv, unresolvedNames)) =
+          match d with
+          | DB(t) -> (t.name.name, DBDeclaration.toPackageValuePT(ctx, t))
+          | Value(v) -> (v.name.name, ValueDeclaration.toPackageValuePT(ctx, v))
         let pv = { pv with hash = locationPlaceholderHash(ctx.owner, ctx.currentModule, valueName) }
         let location =
           ProgramTypes.PackageLocation
@@ -1923,6 +1977,19 @@ let declarationsToPT(
      List<ProgramTypes.PackageOp> *
      List<WrittenTypes.UnresolvedName>) =
   match d with
+  | DB(t) ->
+    let valueName = t.name.name
+    let (v, unresolvedNames) = DBDeclaration.toPackageValuePT(ctx, t)
+    let v = { v with hash = locationPlaceholderHash(ctx.owner, ctx.currentModule, valueName) }
+    let location =
+      ProgramTypes.PackageLocation
+        { owner = ctx.owner, modules = ctx.currentModule, name = valueName }
+
+    let ops =
+      [ ProgramTypes.PackageOp.AddValue(v)
+        ProgramTypes.PackageOp.SetName(location, ProgramTypes.Reference.PackageValue(v.hash), None) ]
+
+    (ProgramTypes.SourceFile.Declaration.Value(v), ops, unresolvedNames)
   | Type(t) ->
     let typeName = t.name.name
     let (t, unresolvedNames) = TypeDeclaration.toPackageTypePT(ctx, t)

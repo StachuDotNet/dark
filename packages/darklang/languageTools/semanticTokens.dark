@@ -218,7 +218,7 @@ module TypeReference =
 module ModuleDeclaration =
   let tokenizeDeclaration(d: WrittenTypes.ModuleDeclaration.Declaration): List<SemanticToken> =
     match d with
-    | Type(t) -> TypeDeclaration.tokenize(t)
+    | Type(t) | DB(t) -> TypeDeclaration.tokenize(t)
     | Function(f) -> FnDeclaration.tokenize(f)
     | Value(v) -> ValueDeclaration.tokenize(v)
     | Trait(t) -> TraitDeclaration.tokenize(t)
@@ -1207,7 +1207,7 @@ module ParsedFile =
         sourceFile.declarations
         |> Stdlib.List.map(fun typeOrFn ->
           match typeOrFn with
-          | Type(t) -> TypeDeclaration.tokenize(t)
+          | Type(t) | DB(t) -> TypeDeclaration.tokenize(t)
           | Function(fn) -> FnDeclaration.tokenize(fn)
           | Value(v) -> ValueDeclaration.tokenize(v)
           | Trait(t) -> TraitDeclaration.tokenize(t)

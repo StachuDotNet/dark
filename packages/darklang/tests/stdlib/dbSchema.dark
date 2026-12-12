@@ -1,0 +1,38 @@
+module Tests.DbSchema
+
+// A row type outside the bundled owner, so a test can save new versions of it.
+
+type Row = { name: String }
+
+[<DB>]
+type Rows = Row
+
+
+let plant(): Unit =
+  let _ = Darklang.Stdlib.DB.set(Rows, "a", Row { name = "Ada" })
+  Darklang.Stdlib.DB.set(Rows, "b", Row { name = "Bob" })
+
+let change(source: String): Darklang.Stdlib.Result.Result<Unit, String> =
+  Darklang.SCM.Tests.Authoring.author("DbSchema", source)
+
+
+test aFieldRowsLackIsRefused =
+  let _ = plant()
+  match change("type Row = { name: String, age: Int64 }") with
+  | Ok(_) -> Darklang.Stdlib.Test.fail("saved a type its rows would not read as")
+  | Error(e) ->
+    Darklang.Stdlib.String.contains(e, "Row: 2 of its 2 stored rows would not read")
+    |> Darklang.Stdlib.Test.equal(true)
+
+test anOptionalFieldIsFineAndTheNextChangeIsCheckedToo =
+  let _ = plant()
+  let optional = change("type Row = { name: String, age: Darklang.Stdlib.Option.Option<Int64> }")
+
+  let required =
+    change("type Row = { name: String, age: Darklang.Stdlib.Option.Option<Int64>, team: String }")
+    |> Darklang.Stdlib.Result.isError
+
+  (optional, required) |> Darklang.Stdlib.Test.equal((Ok(), true))
+
+test anyChangeWithNoRowsIsFine =
+  change("type Row = { name: String, age: Int64 }") |> Darklang.Stdlib.Test.equal(Ok())
