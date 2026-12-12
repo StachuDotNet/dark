@@ -550,7 +550,8 @@ let view(id: String, s: Session, st: Darklang.Fluid.Editor.State, saved: Bool, o
   let faded = if ran == [] then [] else notRun([], st.root, ran)
   let selected =
     match st.mode with
-    | Nav -> Darklang.Fluid.Editor.selectedPaths(st)
+    // not the whole document: NAV starts there, and a box drawn all selected says nothing
+    | Nav -> Darklang.Fluid.Editor.selectedPaths(st) |> Stdlib.List.filter(fun p -> p != [])
     | Insert -> []
 
   let (_, rows) = Darklang.Fluid.Editor.withLayout(st)

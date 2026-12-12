@@ -27,6 +27,8 @@ val css: String =
 .return-value table{border-collapse:collapse}
 .return-value td,.return-value th{border:1px solid #484848;padding:1px 4px;text-align:left}
 #canvas .node:not(.selected) .use-wrapper{display:none}
+.db:not(.editing) .handler-body, .db.editing .db-cols{display:none}
+.db .col.has-empty{cursor:text}
 .spec-header input.spec-edit{background:#181818;color:#e8e8e8;border:1px solid #585858;font:inherit;font-size:8pt;padding:0 2px;width:16ch}
 #canvas-menu{display:none;padding:6px 8px;background:#383838;flex-direction:column;align-items:flex-end;gap:6px;font-size:12px}
 .group:hover #canvas-menu{display:flex}
@@ -154,7 +156,7 @@ function render(){
     const body = '<div class="fluid-ast">'+(fluidOk ? '<div class="fluid-editor" tabindex="0" id="fluid-'+t.id+'"><div class="fluid-tokens">'+esc(t.code)+'</div></div>' : '')+'</div>'+
       '<textarea spellcheck="false" id="code-'+t.id+'" rows="'+lines+'" cols="70"'+(fluidOk?' style="display:none"':'')+'></textarea><div class="live-value" style="display:none"></div>';
     const bodyCls = t.kind=="function"||t.kind=="type" ? "function-body expand" : "handler-body expand";
-    const inner = headerHtml(t)+(t.kind=="db"?'<div class="col key">All entries are identified by a unique string `key`.</div>':'')+'<div class="'+bodyCls+'">'+body+'</div>'+
+    const inner = headerHtml(t)+(t.kind=="db"?'<div class="col key">All entries are identified by a unique string `key`.</div>'+dbCols(t):'')+'<div class="'+bodyCls+'">'+body+'</div>'+
       (handler||t.kind=="function" ? '<div class="view-data"'+(t.kind=="worker"?' ':'')+'>'+workerBtn(t)+'<ul class="request-cursor" id="dots-'+t.id+'"></ul></div>' : '')+
       '<div class="return-value" id="ret-'+t.id+'" style="display:none"></div>';
     const box = t.kind=="db" ? '<div class="db">'+inner+'</div>' : t.kind=="function"||t.kind=="type" ? '<div class="user-fn-toplevel">'+inner+'</div>' : inner;
@@ -171,6 +173,18 @@ function render(){
   });
   renderDots();
 }
+// Classic's DB columns, from the row type's fields
+function dbCols(t){
+  const open = t.code.indexOf("{");
+  const fields = open < 0 ? [] : [...t.code.slice(open, t.code.indexOf("}", open)).matchAll(/(\w+)\s*:\s*([^,}\n]+)/g)];
+  return '<div class="db-cols">'+fields.map((m, i) => '<div class="col has-empty" onclick="editDb(\''+t.id+'\','+i+')"><div class="name blankOr">'+esc(m[1])+'</div><div class="type blankOr">'+esc(m[2].trim())+'</div></div>').join("")+'</div>';
+}
+function editDb(id, i){
+  const f = document.getElementById("fluid-"+id); if(!f) return;
+  f.closest(".db").classList.add("editing"); f.focus();
+  send(id, "click", {x: 4, y: i+1});
+}
+document.addEventListener("focusout", e => { const db = e.target.closest && e.target.closest(".db"); if(db && !db.contains(e.relatedTarget)) db.classList.remove("editing") });
 // Classic's worker controls sit with the dots
 function workerBtn(t){
   if(t.kind!="worker") return "";
@@ -182,6 +196,9 @@ function select(id){
   selected = id;
   document.querySelectorAll("#canvas .node").forEach(n=>{ const on = n.dataset.id==id; n.classList.toggle("selected", on); n.querySelector(".toplevel").classList.toggle("selected", on) });
   state && state.toplevels.forEach(t=>renderReturn(t.id));
+  // as Classic: a selected box sits above a shade over the rest of the canvas
+  $(".overlay").classList.toggle("show", !!id);
+  $("#canvas").className = id ? "canvas focused-handler" : "canvas arch";
 }
 function deselect(){ select(null); $(".overlay").classList.remove("show"); $("#canvas").className = "canvas arch" }
 function showOut(id, ok, text){ outputs[id] = {ok, html: esc(text)}; renderReturn(id); if(!ok) select(id) }
