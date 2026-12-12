@@ -130,26 +130,9 @@ let toplevels(v: Darklang.Cli.Canvas.Server.CanvasView, kind: String): List<Stdl
     entry(call("focusTl", [ t.id ]), name, verb, unused, []))
 
 
-/// Classic's Packages section: here, what canvas code calls (`Darklang.Canvas` and its `DB`), read
-/// from the store, each opening its docs.
-let packages(): List<Stdlib.Html.Node> =
-  let fnsIn(path: List<String>): List<String> =
-    let query =
-      LanguageTools.ProgramTypes.Search.SearchQuery
-        { currentModule = path
-          text = ""
-          searchDepth = LanguageTools.ProgramTypes.Search.SearchDepth.OnlyDirectDescendants
-          entityTypes = [ LanguageTools.ProgramTypes.Search.EntityType.Fn ]
-          exactMatch = false }
-
-    (LanguageTools.PackageManager.Search.search(SCM.Branch.mainBranchId, query)).fns
-    |> Stdlib.List.map(fun f -> Stdlib.String.join(Stdlib.List.append(path, f.location.name), "."))
-    |> Stdlib.List.filter(fun name -> Stdlib.Bool.not(Stdlib.String.contains(name, "._")))
-    |> Stdlib.List.sort
-
-  Stdlib.List.concat(fnsIn([ "Darklang", "Classic" ]), fnsIn([ "Darklang", "Classic", "DB" ]))
-  |> Stdlib.List.map(fun name ->
-    entry(call("docs", [ name ]), Stdlib.String.replaceAll(name, "Darklang.", ""), "", false, []))
+/// Classic's Packages section: here the whole package tree, which the page fills and expands
+/// (`pkgPaint`), each item opening read-only.
+let packages(): List<Stdlib.Html.Node> = [ el("div", "", [ ("id", "pkg-tree") ], [ text("…") ]) ]
 
 
 let render(v: Darklang.Cli.Canvas.Server.CanvasView): Stdlib.Html.Node =

@@ -4614,18 +4614,23 @@ let candidatePool(st: State, e: Expect, typed: String): List<Candidate> =
         |> Stdlib.List.flatten)
 
 
-/// <param cs> with the functions of a nearby module whose name starts with what was typed first,
-/// in their order: `body` in a canvas is `Darklang.Canvas.body` before `Stdlib.Html.body`.
+/// <param cs> with the functions of the current module and of nearby ones whose name starts with
+/// what was typed first, in their order: `double` in a canvas is its own before another canvas's,
+/// and `body` is `Darklang.Canvas.body` before `Stdlib.Html.body`.
 let nearbyFirst(nearby: List<String>, typed: String, cs: List<Candidate>): List<Candidate> =
   let t = Stdlib.String.toLowercase(typed)
+  let startsWithTyped(name: String): Bool =
+    Stdlib.Bool.not(Stdlib.String.contains(name, "."))
+    && Stdlib.String.startsWith(Stdlib.String.toLowercase(name), t)
+
+  // a label with no module is written from the current module: it is in it
   let isNear(c: Candidate): Bool =
     t != ""
-    && (nearby
-        |> Stdlib.List.any(fun m ->
-          let rest = Stdlib.String.dropFirst(c.label, Stdlib.String.length(m) + 1)
-          Stdlib.String.startsWith(c.label, m + ".")
-          && Stdlib.Bool.not(Stdlib.String.contains(rest, "."))
-          && Stdlib.String.startsWith(Stdlib.String.toLowercase(rest), t)))
+    && (startsWithTyped(c.label)
+        || (nearby
+            |> Stdlib.List.any(fun m ->
+              Stdlib.String.startsWith(c.label, m + ".")
+              && startsWithTyped(Stdlib.String.dropFirst(c.label, Stdlib.String.length(m) + 1)))))
 
   Stdlib.List.concat(Stdlib.List.filter(cs, isNear), Stdlib.List.filter(cs, fun c -> Stdlib.Bool.not(isNear(c))))
 

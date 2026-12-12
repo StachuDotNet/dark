@@ -1,0 +1,125 @@
+/// The package tree, as the editor browses it: a module's children, one item's source with what
+/// it uses and what uses it, and a store-wide search for the omnibox.
+module Darklang.Cli.Canvas.Pkg
+
+type Item = { kind: String, name: String }
+
+type Tree =
+  { path: String
+    modules: List<String>
+    items: List<Item> }
+
+type Entry =
+  { name: String
+    kind: String
+    source: String
+    uses: List<Item>
+    usedBy: List<Item>
+    error: String }
+
+
+let fullName(loc: LanguageTools.ProgramTypes.PackageLocation): String =
+  PrettyPrinter.ProgramTypes.PackageLocation.packageLocation(loc)
+
+
+let query(
+  path: List<String>,
+  text: String,
+  depth: LanguageTools.ProgramTypes.Search.SearchDepth)
+  : LanguageTools.ProgramTypes.Search.SearchResults =
+  LanguageTools.PackageManager.Search.search(
+    SCM.Branch.mainBranchId,
+    LanguageTools.ProgramTypes.Search.SearchQuery
+      { currentModule = path
+        text = text
+        searchDepth = depth
+        entityTypes =
+          [ LanguageTools.ProgramTypes.Search.EntityType.Module
+            LanguageTools.ProgramTypes.Search.EntityType.Fn
+            LanguageTools.ProgramTypes.Search.EntityType.Type
+            LanguageTools.ProgramTypes.Search.EntityType.Value ]
+        exactMatch = false })
+
+
+let itemsOf(r: LanguageTools.ProgramTypes.Search.SearchResults): List<Item> =
+  Stdlib.List.flatten(
+    [ r.types |> Stdlib.List.map(fun i -> Item { kind = "type", name = fullName(i.location) })
+      r.values |> Stdlib.List.map(fun i -> Item { kind = "value", name = fullName(i.location) })
+      r.fns |> Stdlib.List.map(fun i -> Item { kind = "fn", name = fullName(i.location) }) ])
+  |> Stdlib.List.unique
+
+
+/// The modules and items directly in <param path> (`Stdlib.List`; "" is the root).
+let tree(path: String): Tree =
+  let segments = if path == "" then [] else Stdlib.String.split(path, ".")
+  let r = query(segments, "", LanguageTools.ProgramTypes.Search.SearchDepth.OnlyDirectDescendants)
+  let depth = Stdlib.List.length(segments)
+
+  Tree
+    { path = path
+      modules =
+        r.submodules
+        |> Stdlib.List.filterMap(fun m -> Stdlib.List.getAt(m, depth))
+        |> Stdlib.List.unique
+        |> Stdlib.List.sort
+      items =
+        itemsOf(r)
+        |> Stdlib.List.filter(fun i ->
+          Stdlib.List.dropLast(Stdlib.String.split(i.name, ".")) == segments)
+        |> Stdlib.List.sortBy(fun i -> i.name) }
+
+
+/// The best <param n> items anywhere in the store for <param text>, as completion ranks names.
+let search(text: String, n: Int64): List<Item> =
+  if Stdlib.String.length(text) < 3 then
+    []
+  else
+    query([], text, LanguageTools.ProgramTypes.Search.SearchDepth.AllDescendants)
+    |> itemsOf
+    |> Stdlib.List.filterMap(fun i ->
+      Darklang.Fluid.PT.rankFor(text, i.name)
+      |> Stdlib.Option.map(fun r -> ((r, Stdlib.String.length(i.name)), i)))
+    |> Stdlib.List.sortBy(fun p -> Stdlib.Tuple2.first(p))
+    |> Stdlib.List.map(fun p -> Stdlib.Tuple2.second(p))
+    |> Stdlib.List.take(n)
+
+
+/// One fn, type or value: its source, and the items it uses and that use it.
+let entry(name: String): Entry =
+  let branch = SCM.Branch.mainBranchId
+  let none = Entry { name = name, kind = "", source = "", uses = [], usedBy = [], error = "" }
+  let root = Darklang.Cli.Packages.PackageLocation.Module([])
+
+  match Darklang.Cli.Deps.resolvePath(branch, root, name) with
+  | Error(e) -> { none with error = e }
+  | Ok((hash, loc, full, kind)) ->
+    let source =
+      let at =
+        match kind with
+        | Fn -> Darklang.Cli.Packages.PackageLocation.Function(loc)
+        | Type -> Darklang.Cli.Packages.PackageLocation.Type(loc)
+        | Value -> Darklang.Cli.Packages.PackageLocation.Value(loc)
+        | Trait -> Darklang.Cli.Packages.PackageLocation.Trait(loc)
+        | TraitImpl -> Darklang.Cli.Packages.PackageLocation.Impl(loc)
+        | Test -> Darklang.Cli.Packages.PackageLocation.Test(loc)
+
+      match Darklang.Cli.Packages.View.rawSource(branch, at) with
+      | Ok(s) -> s
+      | Error(e) -> e
+
+    let toItems(ds: List<Darklang.Cli.ScmJson.DependencyJson>): List<Item> =
+      ds
+      |> Stdlib.List.map(fun d -> Item { kind = Stdlib.String.toLowercase(d.kind), name = d.name })
+      |> Stdlib.List.filter(fun i -> i.name != "" && i.name != full)
+      |> Stdlib.List.unique
+      |> Stdlib.List.sortBy(fun i -> i.name)
+
+    match Darklang.Cli.Deps.answerOf(branch, hash, loc, kind, full, Darklang.Cli.Deps.Direction.Both, false) with
+    | Ok(d) ->
+      { none with
+          name = full
+          kind = Stdlib.String.toLowercase(LanguageTools.ProgramTypes.ItemKind.toString(kind))
+          source = source
+          uses = toItems(d.dependencies)
+          usedBy = toItems(d.dependents) }
+    | Error(e) -> { none with name = full, source = source, error = e }

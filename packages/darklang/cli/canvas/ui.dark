@@ -47,7 +47,20 @@ val css: String =
 #canvas-menu select{background:#282828;color:#d8d8d8;border:1px solid #585858}
 #canvas-menu .keys{color:#888;white-space:pre;text-align:left;font-size:11px}
 .avatar{width:3rem;height:3rem;border:3px solid #b18bba;border-radius:50%;background:#585858;color:#e8e8e8;display:flex;align-items:center;justify-content:center;font-size:18px;margin-left:auto}
-#docs{position:fixed;right:20px;top:60px;width:640px;max-height:80vh;overflow:auto;background:#282828;border:1px solid #585858;padding:8px;display:none;z-index:20001;font-size:12px;color:#d8d8d8;white-space:pre}
+#docs{position:fixed;right:20px;top:60px;width:680px;max-height:80vh;overflow:auto;background:#282828;border:1px solid #585858;padding:8px;display:none;z-index:20001;font-size:12px;color:#d8d8d8}
+#docs a{color:#d8d8d8;text-decoration:none} #docs a:hover{color:#fff}
+.pkg-head{font-size:13px;padding-bottom:4px;border-bottom:1px solid #484848}
+.pkg-kind{color:#7cafc2;font-size:10px;margin-right:4px}
+.pkg-ro{color:#888;font-size:10px;margin-left:6px}
+.pkg-close{float:right;color:#aaa}
+.pkg-src{white-space:pre;margin:6px 0;font-family:inherit}
+.pkg-deps{display:flex;gap:24px;border-top:1px solid #484848;padding-top:4px}
+.pkg-deps>div{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pkg-sec{color:#a1b56c;margin-top:4px}
+.pkg-none,.pkg-err{color:#888}
+.pkg-row{cursor:pointer;padding:1px 0;color:#b8b8b8;white-space:nowrap;font-size:13px}
+.pkg-row:hover{color:#fff}
+.pkg-mod{color:#e0e0e0}
 """
 
 
@@ -110,7 +123,7 @@ function label(t){
 }
 function renderSide(){
   // the sidebar comes rendered from Dark (Classic.Side); only the canvas menu is drawn here
-  $("#sidebar-left").innerHTML = state.side;
+  $("#sidebar-left").innerHTML = state.side; pkgPaint();
   $("#hostinfo").textContent = "serving at http://"+canvasHost()+"/";
   const sel = $("#canvasSel");
   sel.innerHTML = state.canvases.map(c=>'<option'+(c==canvasName?' selected':'')+'>'+c+'</option>').join("");
@@ -297,7 +310,39 @@ async function rows(id, name){
 }
 async function undo(id){ const r = await api("undo",{id}); showOut(id, r.ok, r.output.trim()); await refresh(); render() }
 async function redo(id){ const r = await api("redo",{id}); showOut(id, r.ok, r.output.trim()); await refresh(); render() }
-async function docs(name){ const r = await api("docs",{name}); $("#docs").textContent = r.output.trim(); $("#docs").style.display="block" }
+// the package tree in the sidebar: modules expand in place, items open read-only in #docs
+const pkgCache = {}, pkgOpen = {};
+async function pkgToggle(path){
+  pkgOpen[path] = !pkgOpen[path];
+  if(pkgOpen[path] && !pkgCache[path]) pkgCache[path] = await post("/api/pkg/tree",{path});
+  pkgPaint();
+}
+function pkgRows(path, depth){
+  const t = pkgCache[path]; if(!t) return "";
+  const pad = ' style="padding-left:'+(depth*12)+'px"';
+  return t.modules.map(m => { const p = path ? path+"."+m : m;
+      return '<div class="pkg-row pkg-mod"'+pad+' onclick="event.stopPropagation();pkgToggle(\''+p+'\')">'+(pkgOpen[p]?'▾ ':'▸ ')+esc(m)+'</div>'+(pkgOpen[p] ? pkgRows(p, depth+1) : "") }).join("")
+    + t.items.map(i => '<div class="pkg-row"'+pad+' onclick="event.stopPropagation();docs(\''+i.name+'\')"><span class="pkg-kind">'+i.kind+'</span>'+esc(i.name.split(".").pop())+'</div>').join("");
+}
+async function pkgPaint(){
+  if(!pkgCache[""]) pkgCache[""] = await post("/api/pkg/tree",{path:""});
+  const el = document.getElementById("pkg-tree"); if(el) el.innerHTML = pkgRows("", 0);
+}
+let pkgBack = [];
+async function docs(name, back){
+  const r = await post("/api/pkg/item",{name});
+  const d = $("#docs");
+  if(!back && d.style.display=="block" && d.dataset.name && d.dataset.name != r.name) pkgBack.push(d.dataset.name);
+  const link = i => '<a href="#" onclick="docs(\''+i.name+'\');return false"><span class="pkg-kind">'+i.kind+'</span>'+esc(i.name)+'</a>';
+  const list = (title, xs) => '<div class="pkg-sec">'+title+' ('+xs.length+')</div>'+(xs.length ? xs.slice(0,60).map(link).join("<br>")+(xs.length>60 ? '<br><span class="pkg-none">and '+(xs.length-60)+' more</span>' : '') : '<span class="pkg-none">nothing</span>');
+  d.dataset.name = r.name || name;
+  d.innerHTML = '<div class="pkg-head">'+(pkgBack.length ? '<a href="#" title="back" onclick="docs(pkgBack.pop(),true);return false">← </a>' : '')
+    + '<span class="pkg-kind">'+esc(r.kind)+'</span>'+esc(r.name || name)+'<span class="pkg-ro">read-only</span><a class="pkg-close" href="#" onclick="closeDocs();return false">×</a></div>'
+    + (r.source ? '<pre class="pkg-src">'+esc(r.source.trim())+'</pre>' : '<div class="pkg-err">'+esc(r.error)+'</div>')
+    + (r.source ? '<div class="pkg-deps"><div>'+list("Uses", r.uses)+'</div><div>'+list("Used by", r.usedBy)+'</div></div>' : '');
+  d.style.display = "block";
+}
+function closeDocs(){ $("#docs").style.display = "none"; $("#docs").dataset.name = ""; pkgBack = [] }
 async function del(id){ if(!confirm("Delete this toplevel?")) return; await api("delete",{id}); await load() }
 async function forget(id){ if(!confirm("Delete forever?")) return; await api("forget",{id}); await load() }
 async function restore(id){ const r = await api("restore",{id}); if(!r.ok) toast(r.output); await load() }
@@ -347,7 +392,7 @@ document.addEventListener("wheel", e => { if(e.target.closest("#sidebar-left, #d
 // the omnibox: Classic's entry box with its autocomplete list
 document.addEventListener("keydown", e => {
   if((e.ctrlKey||e.metaKey) && e.key=="k"){ e.preventDefault(); omniAt = null; openOmni() }
-  if(e.key=="Escape"){ closeOmni(); $("#docs").style.display="none" }
+  if(e.key=="Escape"){ closeOmni(); closeDocs() }
 });
 let omniChoices = [], omniSel = 0, omniAt = null;
 function openOmni(x, y){

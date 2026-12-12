@@ -59,15 +59,14 @@ async function http(method, p, body) {
     });
     await page.mouse.click(spot[0], spot[1]);
     await until('omnibox', () => page.evaluate(() => document.querySelector('.omnibox').style.display == 'block'));
-    const before = (await st()).toplevels.length;
+    const before = (await st()).toplevels.map(t => t.id);
     await keys(typed);
     await until('choices for ' + typed, () => page.evaluate(([k, m, q]) => omniFor == q && omniChoices.findIndex(c => c.kind == k && (!m || c.method == m)) >= 0, [kind, method, typed]));
     await page.evaluate(([k, m]) => omniRun(omniChoices.findIndex(c => c.kind == k && (!m || c.method == m))), [kind, method]);
-    await until('new ' + kind, async () => (await st()).toplevels.length > before);
-    const t = await until('focused', async () => {
-      const id = await page.evaluate(() => document.activeElement && document.activeElement.id);
-      return id && id.startsWith('fluid-') ? id.slice(6) : null;
-    });
+    // the new box, and the keyboard in it (not in the box made before)
+    const t = await until('new ' + kind, async () => { const n = (await st()).toplevels.find(t => !before.includes(t.id)); return n && n.id });
+    await until('focused', () => page.evaluate(t => document.activeElement && document.activeElement.id == 'fluid-' + t, t));
+    const id = t;
     await sleep(800);
     return t;
   };
@@ -188,6 +187,9 @@ async function http(method, p, body) {
       await page.evaluate(id => run(id), repl);
       const out = await until('output', () => page.evaluate(id => outputs[id] && outputs[id].html, repl));
       if (!/42/.test(out)) throw new Error('double(21) said ' + out);
+      // its own double, not one in a canvas made before
+      const rc = await until('repl code', async () => { const c = (await tl(t => t.id == repl)).code; return /double/.test(c) && c });
+      if (!/\n\s*double\(21\)/.test(rc)) throw new Error('called ' + rc);
       return out;
     }],
     ['change a return type, then a body using it', async () => {
@@ -198,7 +200,7 @@ async function http(method, p, body) {
       await press('Backspace'); await keys('String'); await sleep(1200); await press('Enter'); await sleep(800);
       await keys('"n'); await press('ArrowRight'); await keys(' + display'); await sleep(1500); await press('Enter'); await keys('x'); await sleep(600);
       await saved(id);
-      const code = (await tl(t => t.id == id)).code;
+      const code = await until('saved code', async () => { const c = (await tl(t => t.id == id)).code; return /: String =/.test(c) && c });
       if (!/: String =\s+"n" \+ Stdlib\.display\(x\)/.test(code)) throw new Error(code);
     }],
     ['secret', async () => {
@@ -231,6 +233,27 @@ async function http(method, p, body) {
       const r = await http('POST', '/greet/dee');
       if (r.status != 200) throw new Error('after reload: ' + r.status);
       return 'after reload: ' + r.text;
+    }],
+    ['browse the package tree', async () => {
+      for (const m of ['Darklang', 'Darklang.Stdlib', 'Darklang.Stdlib.Option']) await page.evaluate(m => pkgToggle(m), m);
+      await page.evaluate(() => [...document.querySelectorAll('#pkg-tree .pkg-row')].find(e => e.textContent == 'fnmap').click());
+      const head = await until('item open', () => page.evaluate(() => { const d = document.querySelector('#docs'); return d.style.display == 'block' && d.textContent.includes('Used by') && d.querySelector('.pkg-head').textContent }));
+      if (!head.includes('Darklang.Stdlib.Option.map')) throw new Error('opened ' + head);
+      // from what it uses, to that
+      await page.evaluate(() => [...document.querySelectorAll('#docs a')].find(e => e.textContent.endsWith('Option.Option')).click());
+      await until('followed a link', () => page.evaluate(() => document.querySelector('#docs .pkg-head').textContent.includes('Option.Option')));
+      await page.keyboard.press('Escape');
+      return head;
+    }],
+    ['search the store from the omnibox', async () => {
+      await page.evaluate(() => { closeOmni(); deselect() });
+      await page.mouse.click(700, 800); await sleep(300);
+      await until('omnibox', () => page.evaluate(() => document.querySelector('.omnibox').style.display == 'block'));
+      await keys('Option.map');
+      const i = await until('store hit', () => page.evaluate(() => { const i = omniChoices.findIndex(c => c.label == 'Open fn Darklang.Stdlib.Option.map'); return omniFor == 'Option.map' && i >= 0 ? i + 1 : 0 }));
+      await page.evaluate(i => omniRun(i), i - 1);
+      await until('opened', () => page.evaluate(() => document.querySelector('#docs').style.display == 'block' && document.querySelector('#docs .pkg-head').textContent.includes('Option.map')));
+      await page.keyboard.press('Escape');
     }],
     ['import a Classic canvas', async () => {
       const fixture = path.join(__dirname, 'fixtures', 'sample-gettingstarted.json');

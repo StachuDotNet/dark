@@ -4,7 +4,7 @@ module Darklang.Cli.Canvas.Omni
 
 type Choice =
   { label: String
-    /// add | goto | docs
+    /// add | goto | docs (open a package item)
     action: String
     kind: String
     method: String
@@ -78,7 +78,9 @@ let candidates(canvas: String, q: String): List<Choice> =
               { choice("New Type named " + typeName, "add") with kind = "type", name = typeName } ]
             Stdlib.List.drop(https, 1) ])
 
-  let docs =
-    if Stdlib.String.contains(text, ".") then [ { choice("Docs for " + text, "docs") with name = text } ] else []
+  // anything in the store, opened read-only
+  let found =
+    Darklang.Cli.Canvas.Pkg.search(text, 6)
+    |> Stdlib.List.map(fun i -> { choice("Open " + i.kind + " " + i.name, "docs") with name = i.name })
 
-  Stdlib.List.take(Stdlib.List.flatten([ creates, gotos, docs ]), 14)
+  Stdlib.List.take(Stdlib.List.flatten([ creates, gotos, found ]), 24)

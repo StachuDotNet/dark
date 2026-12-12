@@ -651,6 +651,8 @@ let api(state: AppState, req: Stdlib.Http.Request, segs: List<String>): Stdlib.H
       |> Stdlib.List.map(fun((k, v)) -> DbRow { key = k, value = v })
 
     json<DbRows>(DbRows { rows = rows })
+  | "POST", ["pkg", "tree"] -> json<Darklang.Cli.Canvas.Pkg.Tree>(Darklang.Cli.Canvas.Pkg.tree(body.path))
+  | "POST", ["pkg", "item"] -> json<Darklang.Cli.Canvas.Pkg.Entry>(Darklang.Cli.Canvas.Pkg.entry(body.name))
   | _ -> Stdlib.Http.responseWithText(404, "no such API route")
 
 
