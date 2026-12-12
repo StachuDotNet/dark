@@ -223,7 +223,7 @@ module Vertical =
 
         Stdlib.Test.equal(
           Fixtures.render("fun x -> (f(x))?", 60),
-          "(fun x -> (f(x))?)")
+          "(fun x -> f(x)?)")
 
         Stdlib.Test.equal(
           Fixtures.render(

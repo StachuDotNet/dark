@@ -150,13 +150,13 @@ async function http(method, p, body) {
       await omni('noted', 'worker');
       const w = await tl(t => t.kind == 'worker');
       const wName = w.fnName;
-      const r1 = await asText(w.id, `let ${wName}(event: NotesRow): String =\n  "noted " + event.name`);
+      const r1 = await asText(w.id, `let ${wName}(event: NotesRow): String =\n  "noted " + event.note`);
       if (!r1.ok) throw new Error('worker save: ' + r1.html);
       const h = await omni('/notes', 'http', 'POST');
       const hName = await fnName(h);
-      const r2 = await asText(h, `let ${hName}(request: Stdlib.Http.Request): Stdlib.Http.Response =\n  match Darklang.Canvas.jsonBody<NotesRow>(request) with\n  | Some(n) ->\n    let key = Stdlib.DB.add(Notes, n)\n    let _ = Darklang.Canvas.emit<NotesRow>(canvas, "noted", n)\n    Darklang.Canvas.text(key)\n  | None -> Stdlib.Http.badRequest("expected {name, body}")`);
+      const r2 = await asText(h, `let ${hName}(request: Stdlib.Http.Request): Stdlib.Http.Response =\n  match Darklang.Canvas.jsonBody<NotesRow>(request) with\n  | Some(n) ->\n    let key = Stdlib.DB.add(Notes, n)\n    let _ = Darklang.Canvas.emit<NotesRow>(canvas, "noted", n)\n    Darklang.Canvas.text(key)\n  | None -> Stdlib.Http.badRequest("expected {note, body}")`);
       if (!r2.ok) throw new Error('handler save: ' + r2.html);
-      const r = await http('POST', '/notes', JSON.stringify({ name: 'ada', body: 'first' }));
+      const r = await http('POST', '/notes', JSON.stringify({ note: 'ada', body: 'first' }));
       if (r.status != 200) throw new Error('POST /notes ' + r.status + ' ' + r.text);
       await until('worker ran', async () => (await st()).traces.some(x => x.tlid == w.id && /noted ada/.test(x.result)), 20000);
       const db = await tl(t => t.kind == 'db' && t.name == 'Notes');
@@ -166,7 +166,13 @@ async function http(method, p, body) {
     }],
     ['cron fires', async () => {
       const id = await omni('tick', 'cron');
-      await until('cron trace', async () => (await st()).traces.some(x => x.tlid == id), 25000);
+      await page.keyboard.press('Escape');
+      await page.evaluate(id => editSpec(id, 'interval'), id);
+      await page.evaluate(() => { document.querySelector('input.spec-edit').value = 'Every 1min' });
+      await page.focus('input.spec-edit'); await press('Enter');
+      await until('every minute', async () => (await tl(t => t.id == id)).interval == 'Every 1min');
+      // a new cron starts its clock rather than running what it was made with; it fires a minute later
+      await until('cron trace', async () => (await st()).traces.some(x => x.tlid == id), 90000);
     }],
     ['REPL runs', async () => {
       const id = await omni('sum', 'repl');

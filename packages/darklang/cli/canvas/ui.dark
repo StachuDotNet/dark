@@ -583,7 +583,9 @@ function paint(id, v){
   const tl = el.closest(".toplevel");
   let doc = tl.querySelector(".documentation-box");
   const item = focused && v.menu[v.menuIndex];
-  if(item && item.detail){
+  // not for an empty hole until a choice is moved to: the first name of all of them says nothing
+  const blank = v.runs.some(r => r.hole && r.row == v.caretRow && r.col == v.caretCol);
+  if(item && item.detail && !(blank && v.menuIndex == 0 && !v.palette)){
     if(!doc){ doc = document.createElement("div"); doc.className = "documentation-box absolute bottom-full left-0 w-[calc(100%-1.25rem)] py-1.5 px-2.5 bg-sidebar-bg text-xs text-white1 break-words font-text"; tl.prepend(doc) }
     // as Classic's: the name, its description, then its signature
     doc.innerHTML = '<div class="flex justify-between items-center mb-2"><span class="text-grey3 text-xs text-ellipsis w-max overflow-hidden whitespace-nowrap">'+esc(item.label)+'</span></div>'
@@ -598,10 +600,14 @@ function modeBar(el, v, focused){
   let bar = tl.querySelector(".fl-modebar");
   if(!bar){ bar = document.createElement("div"); bar.className = "fl-modebar"; tl.appendChild(bar) }
   const nav = v.mode=="NAV";
+  // where Tab goes from here, and whether a closer sits right after the caret (Right steps past it)
+  const next = v.runs.find(r => r.hole && (r.row > v.caretRow || r.row == v.caretRow && r.col > v.caretCol));
+  const at = v.runs.find(r => r.row == v.caretRow && r.col == v.caretCol && r.text.trim() != "");
+  const past = at && /^[)\]}]/.test(at.text.trim()) ? "→ past "+at.text.trim()[0]+" · " : "";
   const keys = v.palette ? "type to filter · ↑↓ choose · Enter run · Esc close"
     : v.menu.length && !nav ? "Enter or Tab accept · ↑↓ choose · Esc NAV"
     : nav ? "↑↓←→ or j k h l move · i or Enter edit · : actions · v value · e let · E function · Esc leave"
-    : "type to edit · Tab next blank · Esc NAV · Ctrl-\\ actions";
+    : "type to edit · "+past+(next ? "Tab to "+next.text.trim() : "Tab next blank")+" · Esc NAV · Ctrl-\\ actions";
   bar.innerHTML = '<span class="pill">'+(nav?"NAV":"INSERT")+'</span>'+esc(keys);
   bar.className = "fl-modebar"+(focused?" show":"")+(nav?" nav":" insert")+(v.dirty?" dirty":"");
   tl.classList.toggle("fl-insert", focused && !nav);

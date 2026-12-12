@@ -10,7 +10,7 @@ test exprsUnwrapOfVariable =
       roundTrip(
         "unwrap of application",
         "fun x -> Ok((f(x))?)",
-        "(fun x -> Ok((f(x))?))")
+        "(fun x -> Ok(f(x)?))")
 
       roundTrip(
         "unwrap chain",

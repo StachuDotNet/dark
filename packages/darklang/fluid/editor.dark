@@ -3138,6 +3138,28 @@ let openItemsAfterSettle(st: State, sp: Path, c: String): Option<State> =
   | None -> None
 
 
+/// An operator typed into an empty hole, with nothing before it to wrap: the operator, with a blank on
+/// its left. `+` alone used to settle as `(+)`, the function it names, which on an empty line is never
+/// what was meant. Straight after a `(` it still is, so `fold(xs, 0, (+))` types as written.
+let operatorWithBlankLeft(st: State, e: Expect, c: String): Option<(Node * String)> =
+  if Stdlib.Bool.not(isOperatorChar(st.reg.syntax, c)) || st.lastChar == Some("(") then
+    None
+  else
+    match e.kind with
+    | None -> None
+    | Some(k) ->
+      st.reg.specs
+      |> Stdlib.List.findFirst(fun s -> s.kind.typ == k.typ && Stdlib.Option.isSome(s.operands))
+      |> Stdlib.Option.andThen(fun s ->
+        match s.operands with
+        | Some(ops) ->
+          let n = Node.setField(s.empty, ops.op, Field.Text(c))
+          match textSlotRejection(st.reg, n, ops.op, c, c) with
+          | Some(_) -> None
+          | None -> Some((n, ops.op))
+        | None -> None)
+
+
 let typeOneRaw(st: State, c: String): State =
   let caret = st.caret
   match caret.part with
@@ -3485,14 +3507,19 @@ let typeOneRaw(st: State, c: String): State =
             let st1 = commit(st, [ Edit.Replace(sp, Slot.Filled(n)) ], caret)
             { st1 with caret = if afterChar then landAfterFill(sp, n) else firstEditable(sp, n) }
           | None ->
-            let st1 =
-              commitRun(
-                st,
-                Path.toString(sp) + "|partial",
-                [ Edit.Replace(sp, Slot.Partial(c, Slot.Empty(e))) ],
-                caret)
+            match operatorWithBlankLeft(st, e, c) with
+            | Some((n, opSlot)) ->
+              let st1 = commit(st, [ Edit.Replace(sp, Slot.Filled(n)) ], caret)
+              { st1 with caret = Caret.inText(sp, opSlot, Stdlib.String.length(c)) }
+            | None ->
+              let st1 =
+                commitRun(
+                  st,
+                  Path.toString(sp) + "|partial",
+                  [ Edit.Replace(sp, Slot.Partial(c, Slot.Empty(e))) ],
+                  caret)
 
-            { st1 with caret = { caret with offset = Stdlib.String.length(c) } }
+              { st1 with caret = { caret with offset = Stdlib.String.length(c) } }
       | Some(Partial(text, was)) ->
         let atEnd = caret.offset >= Stdlib.String.length(text)
         // Space accepts the menu: it commits the highlighted candidate (so `let ` builds the let
@@ -4997,6 +5024,29 @@ let resolvePartial(st: State): Option<State> =
     | _ -> None
 
 
+/// Where a committed candidate leaves the caret. One with nothing left to fill and no list that can
+/// still grow -- a call like `now()` -- is finished, so the caret goes after it, not inside its name.
+let landAfterCandidate(reg: Registry, path: Path, n: Node): Caret =
+  let lists =
+    n.fields
+    |> Stdlib.List.filterMap(fun((name, f)) ->
+      match f with
+      | Many(items, _) -> Some((name, Stdlib.List.length(items)))
+      | _ -> None)
+
+  let full =
+    match Registry.findExact(reg, n.kind) with
+    | Some(spec) ->
+      Stdlib.Bool.not(Stdlib.List.isEmpty(lists))
+      && (lists |> Stdlib.List.all(fun((name, count)) -> spec.maxItems(n, name) == Some(count)))
+    | None -> false
+
+  if full && Stdlib.List.isEmpty(blanks(Slot.Filled(n))) then
+    Caret.afterNode(path)
+  else
+    landAfterCommit(path, n)
+
+
 /// Replace the partial under the caret with the selected candidate.
 let commitCandidate(st: State): State =
   match Caret.slotPath(st.caret) with
@@ -5004,7 +5054,7 @@ let commitCandidate(st: State): State =
     match selectedCandidate(st) with
     | Some(c) ->
       let st1 = commit(st, [ Edit.Replace(sp, Slot.Filled(c.node)) ], st.caret)
-      { st1 with caret = landAfterCommit(sp, c.node) }
+      { st1 with caret = landAfterCandidate(st.reg, sp, c.node) }
     | None -> st
   // In a text slot there is no slot path -- the node is already there. The candidate replaces the NODE,
   // which is why an offer for a text slot carries a whole replacement rather than a string.
@@ -5015,7 +5065,7 @@ let commitCandidate(st: State): State =
       | Some(c) ->
         let sp = st.caret.node
         let st1 = commit(st, [ Edit.Replace(sp, Slot.Filled(c.node)) ], st.caret)
-        { st1 with caret = landAfterCommit(sp, c.node) }
+        { st1 with caret = landAfterCandidate(st.reg, sp, c.node) }
       | None -> st
     | _ -> st
 
@@ -5028,13 +5078,13 @@ let commitNamed(st: State, c: Candidate): State =
   match Caret.slotPath(st.caret) with
   | Some(sp) ->
     let st1 = commit(st, [ Edit.Replace(sp, Slot.Filled(c.node)) ], st.caret)
-    { st1 with caret = landAfterCommit(sp, c.node) }
+    { st1 with caret = landAfterCandidate(st.reg, sp, c.node) }
   | None ->
     match st.caret.part with
     | InText(_) ->
       let sp = st.caret.node
       let st1 = commit(st, [ Edit.Replace(sp, Slot.Filled(c.node)) ], st.caret)
-      { st1 with caret = landAfterCommit(sp, c.node) }
+      { st1 with caret = landAfterCandidate(st.reg, sp, c.node) }
     | _ -> st
 
 

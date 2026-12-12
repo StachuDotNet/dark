@@ -704,7 +704,12 @@ module Precedence =
         // Mid-type, the caret lands in the new outer operator after reassociation.
         Stdlib.Test.equal(
           Fixtures.screen([ "1", "*", "2", "+" ]),
-          "1 * 2 +~ ⟨right⟩") ])
+          "1 * 2 +~ ⟨right⟩")
+
+        // with nothing before it, the operator gets a blank on its left (not `(+)`, the function it names)
+        Stdlib.Test.equal(Fixtures.screen([ "+", " ", "1" ]), "⟨left⟩ + 1~")
+
+        Stdlib.Test.equal(Fixtures.program([ "(", "+", ")", "<Esc>" ]), "(fun(a, b) -> a + b)") ])
 
 
 module MatchPatterns =

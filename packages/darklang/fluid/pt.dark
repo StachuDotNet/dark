@@ -2067,11 +2067,17 @@ let signatureText(fn: LanguageTools.ProgramTypes.PackageFn.PackageFn): String =
   "(" + Stdlib.String.join(fn.parameters |> Stdlib.List.map(fun p -> ty(p.typ)), ", ") + ") -> " + ty(fn.returnType)
 
 
-/// A call with one hole per parameter, labelled by the parameter's name.
+/// A call with one hole per parameter, labelled by the parameter's name. A lone `Unit` parameter has
+/// nothing to fill in: `now()` comes complete.
 let applyNode(fn: LanguageTools.ProgramTypes.PackageFn.PackageFn, name: String): Node =
   let hash = LanguageTools.ProgramTypes.hashToString(fn.hash)
   match fn.parameters with
   | [] -> fnNameNode(name, hash)
+  | [ p ] when p.typ == LanguageTools.ProgramTypes.TypeReference.TUnit ->
+    Node.make(
+      exprKind("EApply"),
+      [ ("fn", Field.One(Slot.Filled(fnNameNode(name, hash))))
+        ("args", Field.Many([], exprExpect("arg"))) ])
   | params ->
     Node.make(
       exprKind("EApply"),

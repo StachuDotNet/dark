@@ -351,7 +351,8 @@ type CronRecord = { tlid: String, lastRan: Int64 }
 let cronPath(canvas: String): String = Darklang.Canvas.canvasDir(canvas) + "/crons.json"
 
 
-/// Classic's CronChecker: a cron that never ran fires now; after that, once its interval has passed
+/// a cron fires once its interval has passed. A new one starts its clock instead of firing, so
+/// the code it was made with does not run before anyone has written it.
 let checkCrons(canvas: Darklang.Canvas.Canvas): Unit =
   let now = Darklang.Canvas.nowMs()
   let records = Darklang.Canvas.readJson<List<CronRecord>>(cronPath(canvas.name), [])
@@ -364,13 +365,15 @@ let checkCrons(canvas: Darklang.Canvas.Canvas): Unit =
         |> Stdlib.List.findFirst(fun r -> r.tlid == t.id)
         |> Stdlib.Option.map(fun r -> r.lastRan)
 
-      let due =
+      let (seen, due) =
         match last with
-        | None -> true
-        | Some(at) -> now >= at + cronInterval(interval)
+        | None -> (false, false)
+        | Some(at) -> (true, now >= at + cronInterval(interval))
 
-      if due then
-        Darklang.Canvas.Queue.enqueue(canvas.name, "CRON", name, "null")
+      let _ =
+        if due then Darklang.Canvas.Queue.enqueue(canvas.name, "CRON", name, "null") else ()
+
+      if due || Stdlib.Bool.not(seen) then
         let _ =
           Darklang.Canvas.update<List<CronRecord>>(cronPath(canvas.name), [], fun rs ->
             Stdlib.List.append(

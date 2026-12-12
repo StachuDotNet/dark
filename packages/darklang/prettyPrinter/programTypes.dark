@@ -2733,7 +2733,7 @@ let exprDocBare(ctx: Context, e: LanguageTools.ProgramTypes.Expr): Stdlib.Pretty
     | _ -> Stdlib.Pretty.Doc.Concat(parenthesized(ctx, record), field)
   | EUnwrap(_id, operand) ->
     match operand with
-    | EVariable(_, _) | EArg(_, _) | ERecordFieldAccess(_, _, _) | EUnwrap(_, _) ->
+    | EVariable(_, _) | EArg(_, _) | ERecordFieldAccess(_, _, _) | EUnwrap(_, _) | EApply(_, _, _, _) ->
       Stdlib.Pretty.Doc.Concat(exprDoc(ctx, operand), Stdlib.Pretty.text("?"))
     | _ -> Stdlib.Pretty.Doc.Concat(parenthesized(ctx, operand), Stdlib.Pretty.text("?"))
   | e -> docOfText(exprString(ctx, e))
@@ -3047,7 +3047,8 @@ let exprString(ctx: Context, e: LanguageTools.ProgramTypes.Expr): String =
   | EUnwrap(_id, operand) ->
     let inner = expr(ctx, operand)
     match operand with
-    | EVariable(_, _) | EArg(_, _) | ERecordFieldAccess(_, _, _) | EUnwrap(_, _) -> inner + "?"
+    | EVariable(_, _) | EArg(_, _) | ERecordFieldAccess(_, _, _) | EUnwrap(_, _) | EApply(_, _, _, _) ->
+      inner + "?"
     | _ -> "(" + inner + ")?"
   | ERecordFieldAccess(_id, e, fieldName) ->
     let exprPart = expr(ctx, e)

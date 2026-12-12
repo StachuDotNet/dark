@@ -943,6 +943,8 @@ let piece(reg: Registry, path: Path, n: Node, p: Piece): Layout.Doc =
           | Some("EVariable") -> false
           | Some("ERecordFieldAccess") -> false
           | Some("EUnwrap") -> false
+          // a call closes its own parens, so `f(x)?` reads bare like the printer has it
+          | Some("EApply") -> n.kind.case != Some("EUnwrap")
           | Some("Opaque") -> nodePower(child) != selfDelimitingPower
           | _ -> true
         | None -> false

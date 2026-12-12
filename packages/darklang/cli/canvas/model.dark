@@ -216,6 +216,15 @@ let routeVars(route: String): List<String> =
   |> Stdlib.List.map(fun s -> Stdlib.String.dropFirst(s, 1))
 
 
+/// a new datastore's first column, named after one of its rows: `Links` gets `link`
+let keyColumn(db: String): String =
+  let one =
+    if Stdlib.String.length(db) > 3 && Stdlib.String.endsWith(db, "s") then
+      Stdlib.String.dropLast(db, 1)
+    else
+      db
+  Stdlib.String.toLowercase(Stdlib.String.first(one, 1)) + Stdlib.String.dropFirst(one, 1)
+
 /// the code a new toplevel starts with
 let template(canvasName: String, spec: Spec, name: String): String =
   match spec with
@@ -234,7 +243,7 @@ let template(canvasName: String, spec: Spec, name: String): String =
   | Repl(_) -> $"let {name}(): Int64 =\n  1 + 2"
   | Function(_) -> $"let {name}(x: Int64): Int64 =\n  x + 1"
   | UserType(_) -> "type " + name + " =\n  { id: String }"
-  | Datastore(_) -> dbSource(name, "{ name: String }")
+  | Datastore(_) -> dbSource(name, "{ " + keyColumn(name) + ": String }")
 
 
 /// the declarations a toplevel owns in the canvas module
@@ -365,6 +374,26 @@ let withDbDeclarations(canvas: String, code: String): String =
       | _ -> acc)
 
 
+/// a save's `effects:` line without the canvas's own plumbing: its queue and traces are files, and
+/// every handler reaches them, so file-read, file-write, clock and random say nothing about this one
+let canvasEffects(line: String): String =
+  match Stdlib.String.split(line, ": ") with
+  | [ label, list ] when Stdlib.String.startsWith(label, "  effects") ->
+    // and without the change since the last save, which is mostly about the same plumbing
+    let now = Stdlib.String.split(list, " (") |> Stdlib.List.head |> Stdlib.Option.withDefault(list)
+    let kept =
+      Stdlib.String.split(now, ", ")
+      |> Stdlib.List.filter(fun e ->
+        Stdlib.Bool.not(
+          Stdlib.List.contains([ "file-read", "file-write", "clock", "random", "possibly more" ], e)))
+
+    if Stdlib.List.isEmpty(kept) then
+      label + ": only what every handler has"
+    else
+      label + ": " + Stdlib.String.join(kept, ", ")
+  | _ -> line
+
+
 let saveCode(state: AppState, canvas: String, code0: String): Saved =
   let code = withDbDeclarations(canvas, code0)
   let (after, output) =
@@ -383,6 +412,7 @@ let saveCode(state: AppState, canvas: String, code0: String): Saved =
       Stdlib.Bool.not(
         Stdlib.String.contains(l, "from an earlier save")
         || Stdlib.String.contains(l, "takes one out")))
+    |> Stdlib.List.map(canvasEffects)
 
   let ok = after.exitCode == 0
   let out = Stdlib.String.join(lines, "\n")
