@@ -1,16 +1,16 @@
 /// Canvases and their toplevels: the canvas file, and each toplevel's code in the store.
-module Darklang.Cli.Classic.Model
+module Darklang.Cli.Canvas.Model
 
-type Toplevel = Darklang.Classic.Toplevel
-type Canvas = Darklang.Classic.Canvas
-type Spec = Darklang.Classic.Spec
+type Toplevel = Darklang.Canvas.Toplevel
+type Canvas = Darklang.Canvas.Canvas
+type Spec = Darklang.Canvas.Spec
 
 
-let canvasPath(canvas: String): String = Darklang.Classic.canvasDir(canvas) + "/canvas.json"
+let canvasPath(canvas: String): String = Darklang.Canvas.canvasDir(canvas) + "/canvas.json"
 
 
 let emptyCanvas(name: String): Canvas =
-  Darklang.Classic.Canvas
+  Darklang.Canvas.Canvas
     { name = name
       toplevels = []
       paused = []
@@ -18,12 +18,12 @@ let emptyCanvas(name: String): Canvas =
       createdAt = 0 }
 
 
-/// The canvas: which fn is which handler from the store (`classicToplevels` in its module), and
+/// The canvas: which fn is which handler from the store (`canvasToplevels` in its module), and
 /// what is one person's view of it or this machine's run state (positions, paused workers, the
 /// deleted stash) from `canvas.json`. A handler only the file knows is kept until it is stored.
 let load(canvas: String): Option<Canvas> =
   if Stdlib.Cli.File.exists(canvasPath(canvas)) then
-    Some(merged(canvas, Darklang.Classic.readJson<Canvas>(canvasPath(canvas), emptyCanvas(canvas))))
+    Some(merged(canvas, Darklang.Canvas.readJson<Canvas>(canvasPath(canvas), emptyCanvas(canvas))))
   else
     None
 
@@ -38,23 +38,23 @@ let merged(canvas: String, c: Canvas): Canvas =
         match Stdlib.List.findFirst(c.toplevels, fun t -> t.id == h.id) with
         | Some(t) -> { t with fnName = h.fnName, spec = h.spec }
         | None ->
-          Darklang.Classic.Toplevel
+          Darklang.Canvas.Toplevel
             { id = h.id, fnName = h.fnName, spec = h.spec, x = 40 + 40 * i, y = 40 + 40 * i })
 
     { c with toplevels = placed }
 
 
 module Stored =
-  val valName = "classicToplevels"
+  val valName = "canvasToplevels"
 
   let location(canvas: String): LanguageTools.ProgramTypes.PackageLocation =
-    LanguageTools.ProgramTypes.parsePackageLocation(Darklang.Classic.moduleName(canvas) + "." + valName)
+    LanguageTools.ProgramTypes.parsePackageLocation(Darklang.Canvas.moduleName(canvas) + "." + valName)
 
-  let read(canvas: String): Option<List<Darklang.Classic.Handler>> =
+  let read(canvas: String): Option<List<Darklang.Canvas.Handler>> =
     LanguageTools.PackageManager.Value.find(SCM.Branch.mainBranchId, location(canvas))
-    |> Stdlib.Option.andThen(fun h -> LanguageTools.PackageManager.Value.evaluate<List<Darklang.Classic.Handler>>(h))
+    |> Stdlib.Option.andThen(fun h -> LanguageTools.PackageManager.Value.evaluate<List<Darklang.Canvas.Handler>>(h))
 
-  let interval(i: Darklang.Classic.CronInterval): String =
+  let interval(i: Darklang.Canvas.CronInterval): String =
     match i with
     | EveryMinute -> "EveryMinute"
     | EveryHour -> "EveryHour"
@@ -63,56 +63,56 @@ module Stored =
     | Weekly -> "Weekly"
     | Fortnightly -> "Fortnightly"
 
-  let specSource(spec: Darklang.Classic.Spec): String =
-    let q(s: String): String = Darklang.Cli.Classic.Exec.quote(s)
+  let specSource(spec: Darklang.Canvas.Spec): String =
+    let q(s: String): String = Darklang.Cli.Canvas.Exec.quote(s)
     let ctor(name: String, args: List<String>): String =
-      "Darklang.Classic.Spec." + name + "(" + Stdlib.String.join(args, ", ") + ")"
+      "Darklang.Canvas.Spec." + name + "(" + Stdlib.String.join(args, ", ") + ")"
 
     match spec with
     | Http(m, r) -> ctor("Http", [ q(m), q(r) ])
-    | Cron(n, i) -> ctor("Cron", [ q(n), "Darklang.Classic.CronInterval." + interval(i) ])
+    | Cron(n, i) -> ctor("Cron", [ q(n), "Darklang.Canvas.CronInterval." + interval(i) ])
     | Worker(n) -> ctor("Worker", [ q(n) ])
     | Repl(n) -> ctor("Repl", [ q(n) ])
     | Function(n) -> ctor("Function", [ q(n) ])
     | UserType(n) -> ctor("UserType", [ q(n) ])
     | Datastore(n) -> ctor("Datastore", [ q(n) ])
 
-  let source(handlers: List<Darklang.Classic.Handler>): String =
+  let source(handlers: List<Darklang.Canvas.Handler>): String =
     let items =
       handlers
       |> Stdlib.List.map(fun h ->
-        "Darklang.Classic.Handler { id = "
-        + Darklang.Cli.Classic.Exec.quote(h.id)
+        "Darklang.Canvas.Handler { id = "
+        + Darklang.Cli.Canvas.Exec.quote(h.id)
         + ", fnName = "
-        + Darklang.Cli.Classic.Exec.quote(h.fnName)
+        + Darklang.Cli.Canvas.Exec.quote(h.fnName)
         + ", spec = "
         + specSource(h.spec)
         + " }")
 
     let list = if items == [] then "[]" else "[ " + Stdlib.String.join(items, "\n    ") + " ]"
-    "/// which fn is which handler on this canvas (dark classic)\nval "
+    "/// which fn is which handler on this canvas (dark canvas)\nval "
     + valName
-    + ": List<Darklang.Classic.Handler> =\n  "
+    + ": List<Darklang.Canvas.Handler> =\n  "
     + list
     + "\n"
 
-  let handlersOf(c: Canvas): List<Darklang.Classic.Handler> =
+  let handlersOf(c: Canvas): List<Darklang.Canvas.Handler> =
     c.toplevels
-    |> Stdlib.List.map(fun t -> Darklang.Classic.Handler { id = t.id, fnName = t.fnName, spec = t.spec })
+    |> Stdlib.List.map(fun t -> Darklang.Canvas.Handler { id = t.id, fnName = t.fnName, spec = t.spec })
 
   /// Put the file's handlers in the store when they differ from what it holds.
   let sync(state: AppState, canvas: String): Unit =
     if Stdlib.Cli.File.exists(canvasPath(canvas)) then
-      let c = Darklang.Classic.readJson<Canvas>(canvasPath(canvas), emptyCanvas(canvas))
+      let c = Darklang.Canvas.readJson<Canvas>(canvasPath(canvas), emptyCanvas(canvas))
       let wanted = handlersOf(c)
       if read(canvas) != Some(wanted) then
         let _ =
           captured(fun () ->
             Darklang.Cli.Packages.ModuleCommand.save(
               state,
-              Darklang.Classic.moduleName(canvas),
+              Darklang.Canvas.moduleName(canvas),
               source(wanted),
-              Darklang.Cli.Packages.ModuleCommand.SaveMode.Import("classic")))
+              Darklang.Cli.Packages.ModuleCommand.SaveMode.Import("canvas")))
 
         ()
       else
@@ -122,11 +122,11 @@ module Stored =
 
 
 let change(canvas: String, f: Canvas -> Canvas): Canvas =
-  Darklang.Classic.update<Canvas>(canvasPath(canvas), emptyCanvas(canvas), fun c -> f(merged(canvas, c)))
+  Darklang.Canvas.update<Canvas>(canvasPath(canvas), emptyCanvas(canvas), fun c -> f(merged(canvas, c)))
 
 
 let list(): List<String> =
-  match Stdlib.Cli.Dir.list(Darklang.Classic.root()) with
+  match Stdlib.Cli.Dir.list(Darklang.Canvas.root()) with
   | Ok(names) ->
     names
     |> Stdlib.List.map(fun n -> Stdlib.Cli.Path.basename(n))
@@ -148,8 +148,34 @@ let camelWords(text: String): String =
   |> Stdlib.String.fromList
   |> Stdlib.String.split(" ")
   |> Stdlib.List.filter(fun w -> w != "")
-  |> Stdlib.List.map(fun w -> Darklang.Classic.pascal(Stdlib.String.toLowercase(w)))
+  |> Stdlib.List.map(fun w -> Darklang.Canvas.pascal(Stdlib.String.toLowercase(w)))
   |> Stdlib.String.join("")
+
+
+/// A datastore's name as Dark declares it: `signups` -> `Signups`, `user sessions` -> `UserSessions`
+let dbValueName(name: String): String =
+  name
+  |> Stdlib.String.toList
+  |> Stdlib.List.map(fun c -> if Stdlib.Char.isAlphanumeric(c) then c else '_')
+  |> Stdlib.String.fromList
+  |> Darklang.Canvas.pascal
+
+
+/// A datastore toplevel's row type: what its box edits
+let rowTypeName(t: Toplevel): String = t.fnName + "Row"
+
+
+/// A datastore's code: its row type and the `[<DB>]` declaration over it
+let dbSource(name: String, fields: String): String =
+  "type " + name + "Row =\n  " + fields + "\n\n[<DB>]\ntype " + name + " = " + name + "Row"
+
+
+/// The datastore <param t> declares, to read and write its rows from the host
+let datastore(canvas: String, t: Toplevel): DB<Unit> = Stdlib.DB.named<Unit>(fullName(canvas, t.fnName))
+
+
+/// The rows of <param t>'s datastore, as (key, JSON)
+let rows(canvas: String, t: Toplevel): List<(String * String)> = Builtin.dbRows<Unit>(datastore(canvas, t))
 
 
 let lowerFirst(s: String): String =
@@ -162,7 +188,7 @@ let baseName(spec: Spec): String =
   match spec with
   | Http(method, route) ->
     let words = camelWords(route)
-    "http" + Darklang.Classic.pascal(Stdlib.String.toLowercase(method)) + (if words == "" then "Root" else words)
+    "http" + Darklang.Canvas.pascal(Stdlib.String.toLowercase(method)) + (if words == "" then "Root" else words)
   | Cron(name, _) -> "cron" + camelWords(name)
   | Worker(name) -> "worker" + camelWords(name)
   | Repl(name) -> "repl" + camelWords(name)
@@ -173,7 +199,7 @@ let baseName(spec: Spec): String =
 
     if identifier && name != "" then lowerFirst(name) else lowerFirst(camelWords(name))
   | UserType(name) -> camelWords(name)
-  | Datastore(name) -> lowerFirst(camelWords(name))
+  | Datastore(name) -> dbValueName(name)
 
 
 let uniqueName(canvas: Canvas, base: String): String =
@@ -199,8 +225,8 @@ let template(canvasName: String, spec: Spec, name: String): String =
 
     let body =
       match routeVars(route) with
-      | [] -> $"Darklang.Classic.text(\"{method} {route}\")"
-      | [v, ...] -> $"Darklang.Classic.text(\"{method} {route}: \" + {v})"
+      | [] -> $"Darklang.Canvas.text(\"{method} {route}\")"
+      | [v, ...] -> $"Darklang.Canvas.text(\"{method} {route}: \" + {v})"
 
     $"let {name}(request: Stdlib.Http.Request{vars}): Stdlib.Http.Response =\n  {body}"
   | Cron(_, _) -> $"let {name}(): String =\n  \"ran at \" + Stdlib.display(Stdlib.DateTime.now())"
@@ -208,20 +234,18 @@ let template(canvasName: String, spec: Spec, name: String): String =
   | Repl(_) -> $"let {name}(): Int64 =\n  1 + 2"
   | Function(_) -> $"let {name}(x: Int64): Int64 =\n  x + 1"
   | UserType(_) -> "type " + name + " =\n  { id: String }"
-  | Datastore(dbName) ->
-    let rowType = Darklang.Classic.pascal(name) + "Row"
-    "type " + rowType + " =\n  { name: String }\n\nval " + name + ": Darklang.Classic.Db = Darklang.Classic.db(\"" + canvasName + "\", \"" + dbName + "\")"
+  | Datastore(_) -> dbSource(name, "{ name: String }")
 
 
 /// the declarations a toplevel owns in the canvas module
 let declNames(t: Toplevel): List<(String * String)> =
   match t.spec with
   | UserType(_) -> [ ("type", t.fnName) ]
-  | Datastore(_) -> [ ("type", Darklang.Classic.pascal(t.fnName) + "Row"), ("val", t.fnName) ]
+  | Datastore(_) -> [ ("type", rowTypeName(t)) ]
   | _ -> [ ("fn", t.fnName) ]
 
 
-let fullName(canvas: String, name: String): String = Darklang.Classic.moduleName(canvas) + "." + name
+let fullName(canvas: String, name: String): String = Darklang.Canvas.moduleName(canvas) + "." + name
 
 
 let source(state: AppState, canvas: String, t: Toplevel): String =
@@ -281,7 +305,7 @@ type Undone = { before: String, after: String }
 
 
 let redoPath(canvas: String, id: String): String =
-  Darklang.Classic.canvasDir(canvas) + "/redo/" + id + ".json"
+  Darklang.Canvas.canvasDir(canvas) + "/redo/" + id + ".json"
 
 
 /// Classic's per-toplevel undo: the store steps each item back a version, and what it replaced is
@@ -297,7 +321,7 @@ let undo(state: AppState, canvas: String, t: Toplevel): Saved =
   let after = source(state, canvas, t)
   let _ =
     if after != before then
-      Darklang.Classic.update<List<Undone>>(redoPath(canvas, t.id), [], fun stack ->
+      Darklang.Canvas.update<List<Undone>>(redoPath(canvas, t.id), [], fun stack ->
         Stdlib.List.prepend(stack, Undone { before = before, after = after }))
     else
       []
@@ -309,21 +333,20 @@ let undo(state: AppState, canvas: String, t: Toplevel): Saved =
 
 /// Put back what the last undo took away, unless the code changed since.
 let redo(state: AppState, canvas: String, t: Toplevel): Saved =
-  match Darklang.Classic.readJson<List<Undone>>(redoPath(canvas, t.id), []) with
+  match Darklang.Canvas.readJson<List<Undone>>(redoPath(canvas, t.id), []) with
   | [] -> Saved { ok = false, output = "nothing to redo" }
   | [ top, ...rest ] ->
     if source(state, canvas, t) != top.after then
-      let _ = Darklang.Classic.writeJson<List<Undone>>(redoPath(canvas, t.id), [])
+      let _ = Darklang.Canvas.writeJson<List<Undone>>(redoPath(canvas, t.id), [])
       Saved { ok = false, output = "the code changed since the undo; nothing to redo" }
     else
       let saved = saveCode(state, canvas, top.before)
-      let _ = Darklang.Classic.writeJson<List<Undone>>(redoPath(canvas, t.id), rest)
+      let _ = Darklang.Canvas.writeJson<List<Undone>>(redoPath(canvas, t.id), rest)
       saved
 
 
-/// A datastore knows its row type, so a read or write on it need not spell it: `DB.get(signups, k)`
-/// is saved as `DB.get<SignupsRow>(signups, k)`.
-let fillRowTypes(canvas: String, code: String): String =
+/// A row type saved with the datastores declared over it, so both are checked as one change
+let withDbDeclarations(canvas: String, code: String): String =
   match load(canvas) with
   | None -> code
   | Some(c) ->
@@ -331,34 +354,25 @@ let fillRowTypes(canvas: String, code: String): String =
     |> Stdlib.List.fold(code, fun(acc, t) ->
       match t.spec with
       | Datastore(_) ->
-        let row = Darklang.Classic.pascal(t.fnName) + "Row"
-        let pattern =
-          "Darklang\\.Classic\\.DB\\.(get|getAll|getAllWithKeys|getMany|set|add|query|queryWithKey|queryOne|queryCount)\\((\\s*(?:Canvases\\.[A-Za-z0-9_]+\\.)?"
-          + t.fnName
-          + "\\s*[,)])"
+        let declares = fun name ->
+          Stdlib.String.contains(acc, "type " + name + " ") || Stdlib.String.contains(acc, "type " + name + "\n")
 
-        Stdlib.Regex.replaceAllWith(acc, pattern, fun m ->
-          let group(i: Int64): String =
-            Stdlib.List.getAt(m.captures, i)
-            |> Stdlib.Option.andThen(fun c -> c)
-            |> Stdlib.Option.map(fun c -> c.text)
-            |> Stdlib.Option.withDefault("")
-
-          "Darklang.Classic.DB." + group(0) + "<" + row + ">(" + group(1))
-        |> Stdlib.Result.withDefault(acc)
+        if declares(rowTypeName(t)) && Stdlib.Bool.not(declares(t.fnName)) then
+          acc + "\n\n[<DB>]\ntype " + t.fnName + " = " + rowTypeName(t)
+        else
+          acc
       | _ -> acc)
 
 
 let saveCode(state: AppState, canvas: String, code0: String): Saved =
-  let code = fillRowTypes(canvas, code0)
-  let before = rowTypesIn(canvas, code)
+  let code = withDbDeclarations(canvas, code0)
   let (after, output) =
     captured(fun () ->
       Darklang.Cli.Packages.ModuleCommand.save(
         state,
-        Darklang.Classic.moduleName(canvas),
+        Darklang.Canvas.moduleName(canvas),
         code,
-        Darklang.Cli.Packages.ModuleCommand.SaveMode.Import("classic")))
+        Darklang.Cli.Packages.ModuleCommand.SaveMode.Import("canvas")))
 
   // what an import says about the rest of the module is about the canvas, not this toplevel
   let lines =
@@ -369,74 +383,7 @@ let saveCode(state: AppState, canvas: String, code0: String): Saved =
         Stdlib.String.contains(l, "from an earlier save")
         || Stdlib.String.contains(l, "takes one out")))
 
-  let saved = after.exitCode == 0
-  let refused = if saved then refuseUnreadable(state, canvas, before) else []
-  Saved { ok = saved && refused == [], output = Stdlib.String.join(Stdlib.List.concat(lines, refused), "\n") }
-
-
-/// How many of a datastore's rows there are, and how many read as its row type now.
-let readableRows(canvas: String, t: Toplevel): (Int64 * Int64) =
-  let dbName =
-    match t.spec with
-    | Datastore(name) -> name
-    | _ -> t.fnName
-
-  let total = Darklang.Classic.DB.count(Darklang.Classic.db(canvas, dbName))
-  if total == 0 then
-    (0, 0)
-  else
-    let rowType = fullName(canvas, Darklang.Classic.pascal(t.fnName) + "Row")
-    let expr =
-      "Stdlib.List.length(Darklang.Classic.DB.getAll<" + rowType + ">(" + fullName(canvas, t.fnName) + "))"
-
-    match Darklang.Cli.Eval.evaluateRaw(None, SCM.Branch.mainBranchId, expr, [], Darklang.Cli.Eval.Harmful.Halt) with
-    | Ok(Some(printed)) ->
-      match Stdlib.Int64.parse(Stdlib.String.trim(printed)) with
-      | Ok(readable) -> (total, readable)
-      | Error(_) -> (total, total)
-    | _ -> (total, total)
-
-
-/// The datastores whose row type this code declares, with how many rows read before it is saved.
-let rowTypesIn(canvas: String, code: String): List<(Toplevel * Int64)> =
-  match load(canvas) with
-  | None -> []
-  | Some(c) ->
-    c.toplevels
-    |> Stdlib.List.filterMap(fun t ->
-      match t.spec with
-      | Datastore(_) ->
-        let row = Darklang.Classic.pascal(t.fnName) + "Row"
-        if Stdlib.String.contains(code, "type " + row + " ") || Stdlib.String.contains(code, "type " + row + "\n") then
-          let (total, readable) = readableRows(canvas, t)
-          if total == 0 then None else Some((t, readable))
-        else
-          None
-      | _ -> None)
-
-
-/// Classic locked a datastore's schema once it had rows. A save that changes a row type so that
-/// rows which read before no longer do is put back, and says which datastore and how many.
-let refuseUnreadable(state: AppState, canvas: String, before: List<(Toplevel * Int64)>): List<String> =
-  before
-  |> Stdlib.List.filterMap(fun pair ->
-    let (t, readableBefore) = pair
-    let (total, readable) = readableRows(canvas, t)
-    if readable < readableBefore then
-      let row = Darklang.Classic.pascal(t.fnName) + "Row"
-      let _ = runCommand(state, "undo", [ fullName(canvas, row) ])
-      Some(
-        "✗ "
-        + row
-        + " put back: "
-        + Stdlib.display(readableBefore - readable)
-        + " of the "
-        + Stdlib.display(total)
-        + " rows in "
-        + t.fnName
-        + " would no longer read as it. A datastore with rows keeps its schema, as in Classic; delete the rows first, or add the field to a new datastore.")
-    else
-      None)
+  Saved { ok = after.exitCode == 0, output = Stdlib.String.join(lines, "\n") }
 
 
 let runCommand(state: AppState, name: String, args: List<String>): Saved =
@@ -445,7 +392,12 @@ let runCommand(state: AppState, name: String, args: List<String>): Saved =
 
 
 let deleteCode(state: AppState, canvas: String, t: Toplevel): Unit =
-  declNames(t)
+  let extra =
+    match t.spec with
+    | Datastore(_) -> [ ("val", t.fnName) ]
+    | _ -> []
+
+  Stdlib.List.concat(declNames(t), extra)
   |> Stdlib.List.iter(fun pair ->
     let (kind, name) = pair
     let _ = runCommand(state, "delete", [ kind, fullName(canvas, name), "--yes" ])
@@ -455,14 +407,14 @@ let deleteCode(state: AppState, canvas: String, t: Toplevel): Unit =
 // --- canvas and toplevel changes ---
 
 let create(state: AppState, canvas: String): Result<Canvas, String> =
-  if Stdlib.Bool.not(Darklang.Classic.validName(canvas)) then
+  if Stdlib.Bool.not(Darklang.Canvas.validName(canvas)) then
     Error("A canvas name is lowercase letters, digits, - and _, starting with a letter")
   else
     match load(canvas) with
     | Some(c) -> Ok(c)
     | None ->
-      let c = { emptyCanvas(canvas) with createdAt = Darklang.Classic.nowMs() }
-      Darklang.Classic.writeJson<Canvas>(canvasPath(canvas), c)
+      let c = { emptyCanvas(canvas) with createdAt = Darklang.Canvas.nowMs() }
+      Darklang.Canvas.writeJson<Canvas>(canvasPath(canvas), c)
       let _ = saveCode(state, canvas, $"val canvas: String = \"{canvas}\"")
       Ok(c)
 
@@ -480,7 +432,7 @@ let add(state: AppState, canvas: String, spec: Spec, x: Int64, y: Int64, code: O
     let x = if x < 0 then 40 + (n % 3) * 580 else x
     let y = if y < 0 then 40 + (n / 3) * 460 else y
     let t =
-      Darklang.Classic.Toplevel
+      Darklang.Canvas.Toplevel
         { id = newId()
           fnName = name
           spec = spec
@@ -548,7 +500,7 @@ let delete(state: AppState, canvas: String, id: String): Unit =
   | Some(t) ->
     let text = source(state, canvas, t)
     deleteCode(state, canvas, t)
-    let _ = Darklang.Classic.writeJson<String>(Darklang.Classic.canvasDir(canvas) + "/deleted/" + id + ".dark", text)
+    let _ = Darklang.Canvas.writeJson<String>(Darklang.Canvas.canvasDir(canvas) + "/deleted/" + id + ".dark", text)
     let _ =
       change(canvas, fun c ->
         { c with
@@ -566,7 +518,7 @@ let restore(state: AppState, canvas: String, id: String): Result<Saved, String> 
     | None -> Error("No such deleted toplevel")
     | Some(t) ->
       let text =
-        Darklang.Classic.readJson<String>(Darklang.Classic.canvasDir(canvas) + "/deleted/" + id + ".dark", "")
+        Darklang.Canvas.readJson<String>(Darklang.Canvas.canvasDir(canvas) + "/deleted/" + id + ".dark", "")
 
       let saved = saveCode(state, canvas, text)
       let _ =
@@ -582,7 +534,7 @@ let restore(state: AppState, canvas: String, id: String): Result<Saved, String> 
 /// Classic's "delete forever": the stashed source goes and the entry leaves the Deleted list.
 /// The store keeps its history, as it does for every deprecation.
 let forget(canvas: String, id: String): Unit =
-  let _ = Stdlib.Cli.File.delete(Darklang.Classic.canvasDir(canvas) + "/deleted/" + id + ".dark")
+  let _ = Stdlib.Cli.File.delete(Darklang.Canvas.canvasDir(canvas) + "/deleted/" + id + ".dark")
   let _ = change(canvas, fun c -> { c with deleted = Stdlib.List.filter(c.deleted, fun x -> x.id != id) })
   ()
 
@@ -596,8 +548,8 @@ let clone(state: AppState, from: String, to: String): Result<Canvas, String> =
     match create(state, to) with
     | Error(e) -> Error(e)
     | Ok(_) ->
-      let fromModule = Darklang.Classic.moduleName(from)
-      let toModule = Darklang.Classic.moduleName(to)
+      let fromModule = Darklang.Canvas.moduleName(from)
+      let toModule = Darklang.Canvas.moduleName(to)
       let _ =
         src.toplevels
         |> Stdlib.List.iter(fun t ->

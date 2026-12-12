@@ -1,24 +1,24 @@
-module Darklang.Classic.Tests
+module Darklang.Canvas.Tests
 
-type Toplevel = Darklang.Classic.Toplevel
+type Toplevel = Darklang.Canvas.Toplevel
 
 
 let routes(method: String, path: String, specs: List<(String * String)>): List<(String * List<String>)> =
   let canvas =
-    { Darklang.Cli.Classic.Model.emptyCanvas("t") with
+    { Darklang.Cli.Canvas.Model.emptyCanvas("t") with
         toplevels =
           specs
           |> Stdlib.List.indexedMap(fun(i, s) ->
             let (m, r) = s
             Toplevel
               { id = Stdlib.display(i)
-                spec = Darklang.Classic.Spec.Http(m, r)
+                spec = Darklang.Canvas.Spec.Http(m, r)
                 fnName = "f"
                 x = 0
                 y = 0 }) }
 
-  Darklang.Cli.Classic.Server.matchHandler(canvas, method, path)
-  |> Darklang.Cli.Classic.Server.best
+  Darklang.Cli.Canvas.Server.matchHandler(canvas, method, path)
+  |> Darklang.Cli.Canvas.Server.best
   |> Stdlib.List.map(fun pair ->
     let (t, vars) = pair
     match t.spec with
@@ -28,22 +28,22 @@ let routes(method: String, path: String, specs: List<(String * String)>): List<(
 
 test routeVariables =
   Stdlib.Test.all(
-    [ Darklang.Cli.Classic.Server.bindRoute("/hello/:name", "/hello/ada")
+    [ Darklang.Cli.Canvas.Server.bindRoute("/hello/:name", "/hello/ada")
       |> Stdlib.Test.equal(Some([ "ada" ]))
 
-      Darklang.Cli.Classic.Server.bindRoute("/hello/:name", "/hello/a%20b")
+      Darklang.Cli.Canvas.Server.bindRoute("/hello/:name", "/hello/a%20b")
       |> Stdlib.Test.equal(Some([ "a b" ]))
 
-      Darklang.Cli.Classic.Server.bindRoute("/hello/:name", "/bye/ada")
+      Darklang.Cli.Canvas.Server.bindRoute("/hello/:name", "/bye/ada")
       |> Stdlib.Test.equal(None)
 
-      Darklang.Cli.Classic.Server.bindRoute("/files/:rest", "/files/a/b/c")
+      Darklang.Cli.Canvas.Server.bindRoute("/files/:rest", "/files/a/b/c")
       |> Stdlib.Test.equal(Some([ "a/b/c" ]))
 
-      Darklang.Cli.Classic.Server.bindRoute("/files", "/files/a")
+      Darklang.Cli.Canvas.Server.bindRoute("/files", "/files/a")
       |> Stdlib.Test.equal(None)
 
-      Darklang.Cli.Classic.Server.bindRoute("/", "/") |> Stdlib.Test.equal(Some([])) ])
+      Darklang.Cli.Canvas.Server.bindRoute("/", "/") |> Stdlib.Test.equal(Some([])) ])
 
 
 test mostSpecificRouteWins =
@@ -65,11 +65,11 @@ test mostSpecificRouteWins =
 
 test canvasNames =
   Stdlib.Test.all(
-    [ Darklang.Classic.validName("ada-todo_2") |> Stdlib.Test.equal(true)
-      Darklang.Classic.validName("") |> Stdlib.Test.equal(false)
-      Darklang.Classic.validName("2ada") |> Stdlib.Test.equal(false)
-      Darklang.Classic.validName("Ada") |> Stdlib.Test.equal(false)
-      Darklang.Classic.pascal("ada-todo_list") |> Stdlib.Test.equal("AdaTodoList") ])
+    [ Darklang.Canvas.validName("ada-todo_2") |> Stdlib.Test.equal(true)
+      Darklang.Canvas.validName("") |> Stdlib.Test.equal(false)
+      Darklang.Canvas.validName("2ada") |> Stdlib.Test.equal(false)
+      Darklang.Canvas.validName("Ada") |> Stdlib.Test.equal(false)
+      Darklang.Canvas.pascal("ada-todo_list") |> Stdlib.Test.equal("AdaTodoList") ])
 
 
 test jwt =
@@ -79,15 +79,15 @@ test jwt =
   let payload = "{\"sub\":\"1234567890\",\"name\":\"John Doe\",\"iat\":1516239022}"
 
   Stdlib.Test.all(
-    [ Darklang.Classic.JWT.signAndEncode("your-256-bit-secret", payload) |> Stdlib.Test.equal(token)
-      Darklang.Classic.JWT.verifyAndExtract("your-256-bit-secret", token)
+    [ Darklang.Canvas.JWT.signAndEncode("your-256-bit-secret", payload) |> Stdlib.Test.equal(token)
+      Darklang.Canvas.JWT.verifyAndExtract("your-256-bit-secret", token)
       |> Stdlib.Test.equal(Some(payload))
-      Darklang.Classic.JWT.verifyAndExtract("other", token) |> Stdlib.Test.equal(None)
-      Darklang.Classic.JWT.verifyAndExtract("x", "not.a-token") |> Stdlib.Test.equal(None) ])
+      Darklang.Canvas.JWT.verifyAndExtract("other", token) |> Stdlib.Test.equal(None)
+      Darklang.Canvas.JWT.verifyAndExtract("x", "not.a-token") |> Stdlib.Test.equal(None) ])
 
 
 test twilioRequest =
-  Darklang.Classic.Twilio.sendTextRequest("AC1", "tok", "+15550001", "+15550002", "hi & bye")
+  Darklang.Canvas.Twilio.sendTextRequest("AC1", "tok", "+15550001", "+15550002", "hi & bye")
   |> Stdlib.Test.equal(
     ("https://api.twilio.com/2010-04-01/Accounts/AC1/Messages.json",
      [ ("authorization", "Basic QUMxOnRvaw=="), ("content-type", "application/x-www-form-urlencoded") ],

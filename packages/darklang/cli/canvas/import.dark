@@ -1,8 +1,8 @@
-/// `dark classic import <canvas> <oplist.json>`: a Classic canvas (its oplist, as the Classic
+/// `dark canvas import <canvas> <oplist.json>`: a Classic canvas (its oplist, as the Classic
 /// integration tests and the API's ops carry it) brought in as a canvas here. The toplevels, their
 /// positions and DB schemas come across whole; the code is translated to Dark text best-effort,
 /// and what does not translate is left as a comment for a person to finish.
-module Darklang.Cli.Classic.Import
+module Darklang.Cli.Canvas.Import
 
 type Json = Stdlib.AltJson.Json
 
@@ -77,9 +77,9 @@ let fnName(name: Json): (String * String) =
   | _ -> ("", "unknown")
 
 
-let dbVal(dbName: String): String = Darklang.Cli.Classic.Model.lowerFirst(dbName)
+let dbVal(dbName: String): String = Darklang.Cli.Canvas.Model.dbValueName(dbName)
 
-let dbRow(dbName: String): String = Darklang.Classic.pascal(dbVal(dbName)) + "Row"
+let dbRow(dbName: String): String = dbVal(dbName) + "Row"
 
 
 // --- expressions ---
@@ -122,10 +122,10 @@ let expr(dbs: List<String>, e: Json): String =
     go(Json.Array([ Json.String("EFieldAccess"), id, target, f ]))
   | Array([String("EFieldAccess"), _, Array([String("EVariable"), _, String("request")]), String(f)]) ->
     match f with
-    | "body" | "fullBody" -> "Darklang.Classic.body(request)"
-    | "jsonBody" -> "Darklang.Classic.body(request) // jsonBody: Darklang.Classic.jsonBody<YourType>(request)"
+    | "body" | "fullBody" -> "Darklang.Canvas.body(request)"
+    | "jsonBody" -> "Darklang.Canvas.body(request) // jsonBody: Darklang.Canvas.jsonBody<YourType>(request)"
     | "url" -> "request.url"
-    | other -> "(Darklang.Classic.request(request))." + other
+    | other -> "(Darklang.Canvas.request(request))." + other
   | Array([String("EFieldAccess"), _, target, String(f)]) -> paren(target) + "." + f
   | Array([String("EList"), _, Array(xs)]) ->
     "[ " + (xs |> Stdlib.List.map(go) |> Stdlib.String.join(", ")) + " ]"
@@ -139,7 +139,7 @@ let expr(dbs: List<String>, e: Json): String =
       |> Stdlib.List.filterMap(fun f ->
         match f with
         | Array([String(k), v]) when k != "" ->
-          Some("(" + quote(k) + ", Darklang.Classic.toJson(" + go(v) + "))")
+          Some("(" + quote(k) + ", Darklang.Canvas.toJson(" + go(v) + "))")
         | _ -> None)
 
     "Stdlib.AltJson.Json.Object([ " + Stdlib.String.join(parts, ", ") + " ])"
@@ -243,37 +243,30 @@ let call(dbs: List<String>, name: Json, args: List<Json>): String =
 
   let rendered = args |> Stdlib.List.filter(fun a -> Stdlib.Bool.not(isTarget(a))) |> Stdlib.List.map(fun a -> expr(dbs, a))
   let joined = fun xs -> Stdlib.String.join(xs, ", ")
-  let tableOf = fun a ->
-    match a with
-    | Array([String("EVariable"), _, String(v)]) -> v
-    | _ -> ""
-
-  let lastArg = Stdlib.List.last(args) |> Stdlib.Option.withDefault(Json.Null)
-  let row = dbRow(tableOf(lastArg))
   let (m, f) = fnName(name)
   match m, f, rendered with
   | "User", fn, _ -> fn + "(" + joined(rendered) + ")"
-  | "DB", "set", [ v, k, t ] -> $"Darklang.Classic.DB.set<{row}>({t}, {k}, {v})"
-  | "DB", "add", [ v, t ] -> $"Darklang.Classic.DB.add<{row}>({t}, {v})"
-  | "DB", "get", [ k, t ] -> $"Darklang.Classic.DB.get<{row}>({t}, {k})"
-  | "DB", "getAll", [ t ] -> $"Darklang.Classic.DB.getAll<{row}>({t})"
-  | "DB", "getAllWithKeys", [ t ] -> $"Darklang.Classic.DB.getAllWithKeys<{row}>({t})"
-  | "DB", "delete", [ k, t ] -> $"Darklang.Classic.DB.delete({t}, {k})"
-  | "DB", "deleteAll", [ t ] -> $"Darklang.Classic.DB.deleteAll({t})"
-  | "DB", "keys", [ t ] -> $"Darklang.Classic.DB.keys({t})"
-  | "DB", "count", [ t ] -> $"Darklang.Classic.DB.count({t})"
-  | "DB", "query", [ t, l ] -> $"Darklang.Classic.DB.query<{Darklang.Classic.pascal(Stdlib.String.trim(t))}Row>({t}, {l})"
-  | "DB", "queryOne", [ t, l ] -> $"Darklang.Classic.DB.queryOne<{Darklang.Classic.pascal(Stdlib.String.trim(t))}Row>({t}, {l})"
-  | "DB", "generateKey", [] -> "Darklang.Classic.DB.generateKey()"
-  | "Http", "response", [ v, code ] -> $"Darklang.Classic.jsonWith({code}, {v})"
-  | "Http", "responseWithJson", [ v, code ] -> $"Darklang.Classic.jsonWith({code}, {v})"
+  | "DB", "set", [ v, k, t ] -> $"Stdlib.DB.set({t}, {k}, {v})"
+  | "DB", "add", [ v, t ] -> $"Stdlib.DB.add({t}, {v})"
+  | "DB", "get", [ k, t ] -> $"Stdlib.DB.get({t}, {k})"
+  | "DB", "getAll", [ t ] -> $"Stdlib.DB.getAll({t})"
+  | "DB", "getAllWithKeys", [ t ] -> $"Stdlib.DB.getAllWithKeys({t})"
+  | "DB", "delete", [ k, t ] -> $"Stdlib.DB.delete({t}, {k})"
+  | "DB", "deleteAll", [ t ] -> $"Stdlib.DB.deleteAll({t})"
+  | "DB", "keys", [ t ] -> $"Stdlib.DB.keys({t})"
+  | "DB", "count", [ t ] -> $"Stdlib.DB.count({t})"
+  | "DB", "query", [ t, l ] -> $"Stdlib.DB.query({t}, {l})"
+  | "DB", "queryOne", [ t, l ] -> $"Stdlib.DB.queryOne({t}, {l})"
+  | "DB", "generateKey", [] -> "Stdlib.display(Stdlib.Uuid.generate())"
+  | "Http", "response", [ v, code ] -> $"Darklang.Canvas.jsonWith({code}, {v})"
+  | "Http", "responseWithJson", [ v, code ] -> $"Darklang.Canvas.jsonWith({code}, {v})"
   | "Http", "responseWithText", [ v, code ] -> $"Stdlib.Http.responseWithText({code}, {v})"
   | "Http", "responseWithHtml", [ v, code ] -> $"Stdlib.Http.responseWithHtml({code}, {v})"
   | "Http", "redirectTo", [ url ] -> $"Stdlib.Http.redirectTo({url})"
   | "Http", "badRequest", [ msg ] -> $"Stdlib.Http.badRequest({msg})"
   | "Http", "notFound", [] -> "Stdlib.Http.notFound()"
-  | "Http", "success", [ v ] -> $"Darklang.Classic.json({v})"
-  | "", "emit", [ v, n ] -> $"Darklang.Classic.emit(canvas, {n}, {v})"
+  | "Http", "success", [ v ] -> $"Darklang.Canvas.json({v})"
+  | "", "emit", [ v, n ] -> $"Darklang.Canvas.emit(canvas, {n}, {v})"
   | "", "toString", [ v ] -> $"Stdlib.display({v})"
   | "String", "toBytes", [ v ] -> $"Stdlib.Utf8.encode({v})"
   | "String", "fromBytes", [ v ] -> $"Stdlib.Utf8.decodeWithReplacement({v})"
@@ -379,13 +372,13 @@ let run(state: AppState, canvas: String, path: String): Imported =
     |> Stdlib.Option.map(fun p -> Stdlib.Tuple2.second(p))
     |> Stdlib.Option.withDefault((-1, -1))
 
-  let _ = Darklang.Cli.Classic.Model.create(state, canvas)
+  let _ = Darklang.Cli.Canvas.Model.create(state, canvas)
   let addOne = fun((spec, pos, code)) ->
     let (x, y) = pos
-    match Darklang.Cli.Classic.Model.add(state, canvas, spec, x, y, Some(code)) with
+    match Darklang.Cli.Canvas.Model.add(state, canvas, spec, x, y, Some(code)) with
     | Ok(a) ->
       let mark = if a.saved.ok then "ok " else "fix"
-      $"{mark} {Darklang.Cli.Classic.Command.describe(a.toplevel)}"
+      $"{mark} {Darklang.Cli.Canvas.Command.describe(a.toplevel)}"
     | Error(e) -> "ERR " + e
 
   let dbLines =
@@ -399,10 +392,9 @@ let run(state: AppState, canvas: String, path: String): Imported =
 
       let fields = if Stdlib.List.isEmpty(fields) then [ "key: String" ] else fields
       let code =
-        "type " + dbRow(d.name) + " =\n  { " + Stdlib.String.join(fields, "\n    ") + " }\n\nval "
-        + dbVal(d.name) + ": Darklang.Classic.Db = Darklang.Classic.db(" + quote(canvas) + ", " + quote(d.name) + ")"
+        Darklang.Cli.Canvas.Model.dbSource(dbVal(d.name), "{ " + Stdlib.String.join(fields, "\n    ") + " }")
 
-      addOne((Darklang.Classic.Spec.Datastore(d.name), (d.x, d.y), code)))
+      addOne((Darklang.Canvas.Spec.Datastore(d.name), (d.x, d.y), code)))
 
   let handlerLines =
     r.handlers
@@ -418,33 +410,33 @@ let run(state: AppState, canvas: String, path: String): Imported =
       let specOpt =
         match kind with
         | "HTTP" when name != "" && modifier != "" ->
-          Some(Darklang.Classic.Spec.Http(Stdlib.String.toUppercase(modifier), name))
+          Some(Darklang.Canvas.Spec.Http(Stdlib.String.toUppercase(modifier), name))
         | "CRON" | "Cron" ->
           let interval =
-            Darklang.Cli.Classic.Exec.parseInterval(modifier)
-            |> Stdlib.Option.withDefault(Darklang.Classic.CronInterval.Daily)
+            Darklang.Cli.Canvas.Exec.parseInterval(modifier)
+            |> Stdlib.Option.withDefault(Darklang.Canvas.CronInterval.Daily)
 
-          Some(Darklang.Classic.Spec.Cron(name, interval))
-        | "WORKER" | "Worker" -> Some(Darklang.Classic.Spec.Worker(name))
-        | "REPL" -> Some(Darklang.Classic.Spec.Repl(name))
-        | _ -> if name != "" then Some(Darklang.Classic.Spec.Repl(name)) else None
+          Some(Darklang.Canvas.Spec.Cron(name, interval))
+        | "WORKER" | "Worker" -> Some(Darklang.Canvas.Spec.Worker(name))
+        | "REPL" -> Some(Darklang.Canvas.Spec.Repl(name))
+        | _ -> if name != "" then Some(Darklang.Canvas.Spec.Repl(name)) else None
 
       match specOpt with
       | None -> None
       | Some(spec) ->
-        let fnName = Darklang.Cli.Classic.Model.baseName(spec)
+        let fnName = Darklang.Cli.Canvas.Model.baseName(spec)
         let code =
           match spec with
           | Http(_, route) ->
             let vars =
-              Darklang.Cli.Classic.Model.routeVars(route)
+              Darklang.Cli.Canvas.Model.routeVars(route)
               |> Stdlib.List.map(fun v -> ", " + v + ": String")
               |> Stdlib.String.join("")
 
             "let " + fnName + "(request: Stdlib.Http.Request" + vars + "): "
             + onRailType(onRail, "Stdlib.Http.Response")
             + " =\n  "
-            + onRailWrap(onRail, "Darklang.Classic.respond(\n" + indentBy(body, "    ") + ")")
+            + onRailWrap(onRail, "Darklang.Canvas.respond(\n" + indentBy(body, "    ") + ")")
           | Worker(_) ->
             "let " + fnName + "(event: String): " + onRailType(onRail, "String") + " =\n  "
             + onRailWrap(onRail, "Stdlib.display(\n" + indentBy(body, "    ") + ")")
@@ -478,7 +470,7 @@ let run(state: AppState, canvas: String, path: String): Imported =
           "let " + name + "(" + Stdlib.String.join(params, ", ") + "): String =\n  Stdlib.display(\n"
           + indentBy(expr(dbNames, field(f, "body")), "    ") + ")"
 
-        Some(addOne((Darklang.Classic.Spec.Function(name), (-1, -1), code))))
+        Some(addOne((Darklang.Canvas.Spec.Function(name), (-1, -1), code))))
 
   let lines = Stdlib.List.flatten([ dbLines, handlerLines, fnLines ])
   Imported { added = Stdlib.List.length(lines), lines = lines }

@@ -1,7 +1,7 @@
-/// Darklang Classic, replayed on new Dark: what canvas code calls (DBs, emit, secrets, responses)
+/// Darklang Classic, replayed on new Dark: what canvas code calls (emit, secrets, responses)
 /// and the files a canvas keeps. A canvas's code lives in the store, in module `Canvases.<Name>`;
-/// everything else about it is under `<dark dir>/classic/<canvas>/`.
-module Darklang.Classic
+/// everything else about it is under `<dark dir>/canvases/<canvas>/`.
+module Darklang.Canvas
 
 type CronInterval =
   | EveryMinute
@@ -24,7 +24,7 @@ type Spec =
 
 
 /// Which fn is which handler: the part of a canvas that is code, kept in the store as the canvas
-/// module's `classicToplevels`, so it versions, branches and syncs with the fns it names.
+/// module's `canvasToplevels`, so it versions, branches and syncs with the fns it names.
 type Handler =
   { id: String
     fnName: String
@@ -47,19 +47,13 @@ type Canvas =
     createdAt: Int64 }
 
 
-type Db = { canvas: String, name: String }
-
-
-let db(canvas: String, name: String): Db = Db { canvas = canvas, name = name }
-
-
 let nowMs(): Int64 = Stdlib.DateTime.toMilliseconds(Stdlib.DateTime.now())
 
 
 let darkDir(): String = Stdlib.Cli.Path.parent(Builtin.cliGetLogDir())
 
 
-let root(): String = darkDir() + "/classic"
+let root(): String = darkDir() + "/canvases"
 
 
 let canvasDir(canvas: String): String = root() + "/" + canvas
@@ -121,85 +115,6 @@ let update(path: String, empty: 'a, f: 'a -> 'a): 'a =
   match result with
   | Ok(v) -> v
   | Error(_) -> empty
-
-
-// --- DBs: one file per DB, rows keyed by a string ---
-
-type Row = { key: String, value: String }
-
-
-module DB =
-  let path(db: Db): String = canvasDir(db.canvas) + "/db/" + db.name + ".json"
-
-  let rows(db: Db): List<Row> = readJson<List<Row>>(path(db), [])
-
-  let decode(row: Row): Option<'a> =
-    match Stdlib.Json.parse<'a>(row.value) with
-    | Ok(v) -> Some(v)
-    | Error(_) -> None
-
-  let set(db: Db, key: String, value: 'a): 'a =
-    let text = Stdlib.Json.serialize<'a>(value)
-    let _ =
-      update<List<Row>>(path(db), [], fun rows ->
-        let others = Stdlib.List.filter(rows, fun r -> r.key != key)
-        Stdlib.List.append(others, Row { key = key, value = text }))
-
-    value
-
-  let add(db: Db, value: 'a): String =
-    let key = Stdlib.display(Stdlib.Uuid.generate())
-    let _ = set<'a>(db, key, value)
-    key
-
-  let get(db: Db, key: String): Option<'a> =
-    rows(db)
-    |> Stdlib.List.findFirst(fun r -> r.key == key)
-    |> Stdlib.Option.andThen(fun r -> decode<'a>(r))
-
-  let getAll(db: Db): List<'a> =
-    rows(db) |> Stdlib.List.filterMap(fun r -> decode<'a>(r))
-
-  let getAllWithKeys(db: Db): List<(String * 'a)> =
-    rows(db)
-    |> Stdlib.List.filterMap(fun r ->
-      match decode<'a>(r) with
-      | Some(v) -> Some((r.key, v))
-      | None -> None)
-
-  let getMany(db: Db, keys: List<String>): List<'a> =
-    keys |> Stdlib.List.filterMap(fun k -> get<'a>(db, k))
-
-  let keys(db: Db): List<String> = rows(db) |> Stdlib.List.map(fun r -> r.key)
-
-  let count(db: Db): Int64 = Stdlib.List.length(rows(db))
-
-  let delete(db: Db, key: String): Unit =
-    let _ =
-      update<List<Row>>(path(db), [], fun rows -> Stdlib.List.filter(rows, fun r -> r.key != key))
-
-    ()
-
-  let deleteAll(db: Db): Unit =
-    let _ = update<List<Row>>(path(db), [], fun _ -> [])
-    ()
-
-  /// Classic compiled these lambdas to SQL; here they run over every row
-  let query(db: Db, filter: 'a -> Bool): List<'a> =
-    getAll<'a>(db) |> Stdlib.List.filter(filter)
-
-  let queryWithKey(db: Db, filter: 'a -> Bool): List<(String * 'a)> =
-    getAllWithKeys<'a>(db) |> Stdlib.List.filter(fun pair -> filter(Stdlib.Tuple2.second(pair)))
-
-  let queryOne(db: Db, filter: 'a -> Bool): Option<'a> =
-    match query<'a>(db, filter) with
-    | [ one ] -> Some(one)
-    | _ -> None
-
-  let queryCount(db: Db, filter: 'a -> Bool): Int64 =
-    Stdlib.List.length(query<'a>(db, filter))
-
-  let generateKey(): String = Stdlib.display(Stdlib.Uuid.generate())
 
 
 // --- the event queue: crons and workers ---

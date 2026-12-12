@@ -1,7 +1,7 @@
 /// Darklang Classic's own stylesheet, icon font and fonts, copied from its client
 /// (client/styles compiled with sass and tailwind, Font Awesome 6.2.0, Fira Code, Fira Mono,
-/// Source Sans Pro), served by `dark classic` at `/assets/`.
-module Darklang.Cli.Classic.Assets
+/// Source Sans Pro), served by `dark canvas` at `/assets/`.
+module Darklang.Cli.Canvas.Assets
 
 /// Classic's app.css, as its build produced it
 val appCss: String =

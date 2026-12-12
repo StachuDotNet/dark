@@ -1,6 +1,6 @@
 /// The omnibox's choices for what has been typed, as Classic's offered them: make a toplevel,
 /// jump to one, open docs. The page lists them and runs the one picked.
-module Darklang.Cli.Classic.Omni
+module Darklang.Cli.Canvas.Omni
 
 type Choice =
   { label: String
@@ -34,22 +34,22 @@ let candidates(canvas: String, q: String): List<Choice> =
   let lower = Stdlib.String.toLowercase(text)
   let words = Stdlib.String.split(text, " ") |> Stdlib.List.filter(fun w -> w != "")
   let route = if Stdlib.String.startsWith(text, "/") then text else "/" + text
-  let ident = Darklang.Cli.Classic.Model.lowerFirst(Darklang.Classic.pascal(text))
-  let typeName = Darklang.Classic.pascal(text)
+  let ident = Darklang.Cli.Canvas.Model.lowerFirst(Darklang.Canvas.pascal(text))
+  let typeName = Darklang.Canvas.pascal(text)
   let gotos =
-    match Darklang.Cli.Classic.Model.load(canvas) with
+    match Darklang.Cli.Canvas.Model.load(canvas) with
     | None -> []
     | Some(c) ->
       c.toplevels
       |> Stdlib.List.filter(fun t ->
-        let label = Stdlib.String.toLowercase(Darklang.Cli.Classic.Command.describe(t))
+        let label = Stdlib.String.toLowercase(Darklang.Cli.Canvas.Command.describe(t))
         lower == "" || Stdlib.String.contains(label, lower))
       |> Stdlib.List.map(fun t ->
-        { choice("Jump to: " + Stdlib.String.trim(Darklang.Cli.Classic.Command.describe(t)), "goto") with id = t.id })
+        { choice("Jump to: " + Stdlib.String.trim(Darklang.Cli.Canvas.Command.describe(t)), "goto") with id = t.id })
 
   let creates =
     if text == "" then
-      [ { choice("New REPL", "add") with kind = "repl", name = "repl" + Stdlib.String.first(Darklang.Cli.Classic.Model.newId(), 4) } ]
+      [ { choice("New REPL", "add") with kind = "repl", name = "repl" + Stdlib.String.first(Darklang.Cli.Canvas.Model.newId(), 4) } ]
     else
       let explicit =
         match words with

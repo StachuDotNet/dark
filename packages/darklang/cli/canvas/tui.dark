@@ -1,20 +1,20 @@
 /// The workbench's Canvases view: every canvas's toplevels in the list, the selected one's code
 /// and its newest traces beside it. The same data the browser editor shows, over the same files.
-module Darklang.Cli.Classic.Tui
+module Darklang.Cli.Canvas.Tui
 
 let loadItems(): List<Darklang.Cli.Workbench.BodyItem> =
-  Darklang.Cli.Classic.Model.list()
-  |> Stdlib.List.filterMap(fun name -> Darklang.Cli.Classic.Model.load(name))
+  Darklang.Cli.Canvas.Model.list()
+  |> Stdlib.List.filterMap(fun name -> Darklang.Cli.Canvas.Model.load(name))
   |> Stdlib.List.map(fun c ->
     c.toplevels
     |> Stdlib.List.map(fun t ->
       Darklang.Cli.Workbench.BodyItem
-        { name = c.name + "  " + Darklang.Cli.Classic.Command.describe(t)
+        { name = c.name + "  " + Darklang.Cli.Canvas.Command.describe(t)
           kind = "toplevel"
           isModule = false
           desc = "" })
     |> Stdlib.List.concat(
-      Darklang.Cli.Classic.Exec.openNotFounds(c)
+      Darklang.Cli.Canvas.Exec.openNotFounds(c)
       |> Stdlib.List.map(fun n ->
         Darklang.Cli.Workbench.BodyItem
           { name = c.name + "  404 " + n.space + " " + n.method + " " + n.path + "  x" + Stdlib.display(n.count)
@@ -30,24 +30,24 @@ let launchFor(key: String, item: Darklang.Cli.Workbench.BodyItem): Option<String
   let words = Stdlib.String.split(item.name, " ") |> Stdlib.List.filter(fun w -> w != "")
   match key, item.kind, words with
   | "e", "toplevel", [ canvas, ...rest ] ->
-    Stdlib.List.last(rest) |> Stdlib.Option.map(fun fnName -> $"classic edit {canvas} {fnName}")
+    Stdlib.List.last(rest) |> Stdlib.Option.map(fun fnName -> $"canvas edit {canvas} {fnName}")
   | "r", "toplevel", [ canvas, ...rest ] ->
-    Stdlib.List.last(rest) |> Stdlib.Option.map(fun fnName -> $"classic run {canvas} {fnName}")
-  | "e", "404", [ canvas, _, "WORKER", _, name, _ ] -> Some($"classic add {canvas} worker {name}")
-  | "e", "404", [ canvas, _, "HTTP", method, path, _ ] -> Some($"classic add {canvas} http {method} {path}")
+    Stdlib.List.last(rest) |> Stdlib.Option.map(fun fnName -> $"canvas run {canvas} {fnName}")
+  | "e", "404", [ canvas, _, "WORKER", _, name, _ ] -> Some($"canvas add {canvas} worker {name}")
+  | "e", "404", [ canvas, _, "HTTP", method, path, _ ] -> Some($"canvas add {canvas} http {method} {path}")
   | _ -> None
 
 
 let detail(state: Darklang.Cli.Workbench.State): List<String> =
   match Stdlib.List.getAt(state.items, state.selected) with
-  | None -> [ "no canvases: `dark classic new <name>` makes one" ]
+  | None -> [ "no canvases: `dark canvas new <name>` makes one" ]
   | Some(item) ->
     let found =
-      Darklang.Cli.Classic.Model.list()
-      |> Stdlib.List.filterMap(fun name -> Darklang.Cli.Classic.Model.load(name))
+      Darklang.Cli.Canvas.Model.list()
+      |> Stdlib.List.filterMap(fun name -> Darklang.Cli.Canvas.Model.load(name))
       |> Stdlib.List.filterMap(fun c ->
         c.toplevels
-        |> Stdlib.List.findFirst(fun t -> c.name + "  " + Darklang.Cli.Classic.Command.describe(t) == item.name)
+        |> Stdlib.List.findFirst(fun t -> c.name + "  " + Darklang.Cli.Canvas.Command.describe(t) == item.name)
         |> Stdlib.Option.map(fun t -> (c.name, t)))
       |> Stdlib.List.head
 
@@ -65,9 +65,9 @@ let detail(state: Darklang.Cli.Workbench.State): List<String> =
       // the preview pane gets what the list's 55% leaves, less its border and inset
       let (w, _) = Darklang.Cli.Terminal.getSize()
       let w = if w < 24 then 80 else w
-      let code = Darklang.Cli.Classic.Model.sourceAt(state.branchId, canvas, t, w - w * 55 / 100 - 4)
+      let code = Darklang.Cli.Canvas.Model.sourceAt(state.branchId, canvas, t, w - w * 55 / 100 - 4)
       let traces =
-        Darklang.Cli.Classic.Exec.traces(canvas)
+        Darklang.Cli.Canvas.Exec.traces(canvas)
         |> Stdlib.List.filter(fun r -> r.tlid == t.id)
         |> Stdlib.List.reverse
         |> Stdlib.List.take(5)
@@ -95,8 +95,8 @@ let render(
     "Canvases",
     "toplevel",
     "Code and traces",
-    Stdlib.Cli.UI.Colors.dimText("(no canvases: `dark classic new <name>`)"))
+    Stdlib.Cli.UI.Colors.dimText("(no canvases: `dark canvas new <name>`)"))
 
 
 let hints(state: Darklang.Cli.Workbench.State): List<(String * String)> =
-  [ ("↑↓", "move"), ("e", "edit in Fluid, or make a 404's handler"), ("r", "run"), ("f", "filter"), ("", "`dark classic` serves them; the editor is at /a/<canvas>") ]
+  [ ("↑↓", "move"), ("e", "edit in Fluid, or make a 404's handler"), ("r", "run"), ("f", "filter"), ("", "`dark canvas` serves them; the editor is at /a/<canvas>") ]

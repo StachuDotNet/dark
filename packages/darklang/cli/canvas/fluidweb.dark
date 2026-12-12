@@ -3,7 +3,7 @@
 /// Dark does everything: the document, the caret, completion, what each key means. The page sends
 /// one key at a time and paints the cells it gets back. Between keys the editor's state is kept in
 /// a session file, so any request (and a restarted server) picks it up where it was.
-module Darklang.Cli.Classic.FluidWeb
+module Darklang.Cli.Canvas.FluidWeb
 
 /// What survives between keys: the editor's state without its registry and caches, which are
 /// rebuilt from the store on each key.
@@ -97,13 +97,13 @@ type Key =
     shift: Bool }
 
 
-let dir(): String = Darklang.Classic.root() + "/.fluid"
+let dir(): String = Darklang.Canvas.root() + "/.fluid"
 
 let path(id: String): String = dir() + "/" + id + ".json"
 
 
 let location(canvas: String, fnName: String): LanguageTools.ProgramTypes.PackageLocation =
-  LanguageTools.ProgramTypes.parsePackageLocation(Darklang.Cli.Classic.Model.fullName(canvas, fnName))
+  LanguageTools.ProgramTypes.parsePackageLocation(Darklang.Cli.Canvas.Model.fullName(canvas, fnName))
 
 
 /// <param declared>: whether the store held any editor specs when the session opened. Looking
@@ -115,7 +115,7 @@ let registry(canvas: String, declared: Bool): Darklang.Fluid.Registry =
     else
       Darklang.Fluid.Registry.ofList(Darklang.Fluid.App.builtinSpecs())
 
-  Darklang.Fluid.Registry.inModule(base, [ "Canvases", Darklang.Classic.pascal(canvas) ])
+  Darklang.Fluid.Registry.inModule(base, [ "Canvases", Darklang.Canvas.pascal(canvas) ])
 
 
 /// Which state a cached menu belongs to.
@@ -204,10 +204,10 @@ let firstParam(s: Session): Option<String> =
 /// variables, a worker's event. Kept as `param:<name>` beside the call values.
 let paramValues(s: Session, traceId: String): List<(String * String)> =
   let row =
-    Darklang.Cli.Classic.Exec.traces(s.canvas)
+    Darklang.Cli.Canvas.Exec.traces(s.canvas)
     |> Stdlib.List.findFirst(fun r -> r.traceId == traceId)
 
-  match Darklang.Cli.Classic.Model.find(s.canvas, s.tlid), row with
+  match Darklang.Cli.Canvas.Model.find(s.canvas, s.tlid), row with
   | Some(t), Some(r) ->
     match t.spec with
     | Http(_, route) ->
@@ -215,13 +215,13 @@ let paramValues(s: Session, traceId: String): List<(String * String)> =
         if r.stash == "" then
           []
         else
-          let req = Darklang.Cli.Classic.Exec.stashed(s.canvas, r.stash)
-          let path = Darklang.Cli.Classic.Server.normalizePath(Stdlib.HttpServer.getPath(req))
-          let values = Darklang.Cli.Classic.Server.bindRoute(route, path) |> Stdlib.Option.withDefault([])
-          Stdlib.List.zipShortest(Darklang.Cli.Classic.Model.routeVars(route), values)
+          let req = Darklang.Cli.Canvas.Exec.stashed(s.canvas, r.stash)
+          let path = Darklang.Cli.Canvas.Server.normalizePath(Stdlib.HttpServer.getPath(req))
+          let values = Darklang.Cli.Canvas.Server.bindRoute(route, path) |> Stdlib.Option.withDefault([])
+          Stdlib.List.zipShortest(Darklang.Cli.Canvas.Model.routeVars(route), values)
           |> Stdlib.List.map(fun pair ->
             let (k, v) = pair
-            ("param:" + k, Darklang.Cli.Classic.Exec.quote(v)))
+            ("param:" + k, Darklang.Cli.Canvas.Exec.quote(v)))
 
       Stdlib.List.append(vars, ("param:request", r.input))
     | Worker(_) ->
@@ -644,26 +644,26 @@ let load(id: String): Option<Session> =
 
 let store(id: String, s: Session): Unit =
   let _ = Stdlib.Cli.Dir.createRecursive(dir())
-  Darklang.Classic.writeJson<Session>(path(id), s)
+  Darklang.Canvas.writeJson<Session>(path(id), s)
 
 
 /// What a toplevel's Fluid document is: its function, or a datastore's row type (Classic's schema
 /// table), or a type.
-let declOf(t: Darklang.Classic.Toplevel): (String * Bool) =
+let declOf(t: Darklang.Canvas.Toplevel): (String * Bool) =
   match t.spec with
-  | Datastore(_) -> (Darklang.Classic.pascal(t.fnName) + "Row", true)
+  | Datastore(_) -> (Darklang.Cli.Canvas.Model.rowTypeName(t), true)
   | UserType(_) -> (t.fnName, true)
   | _ -> (t.fnName, false)
 
 
 let target(canvas: String, name: String, isType: Bool): Result<(Darklang.Fluid.Slot * Darklang.Fluid.App.Target), String> =
-  let full = Darklang.Cli.Classic.Model.fullName(canvas, name)
+  let full = Darklang.Cli.Canvas.Model.fullName(canvas, name)
   if isType then Darklang.Fluid.App.typeTarget(full) else Darklang.Fluid.App.fnTarget(full)
 
 
 /// Open a toplevel as a Fluid document. Each open is a new session.
 let open(canvas: String, tlid: String, width: Int64): Result<View, String> =
-  match Darklang.Cli.Classic.Model.find(canvas, tlid) with
+  match Darklang.Cli.Canvas.Model.find(canvas, tlid) with
   | None -> Error("no such toplevel")
   | Some(t) ->
     let (declName, isType) = declOf(t)
@@ -786,11 +786,11 @@ let applyKey(
     | Some(made) ->
       match made with
       | Ok((_, source)) ->
-        let result = Darklang.Cli.Classic.Model.saveCode(state, s.canvas, source)
+        let result = Darklang.Cli.Canvas.Model.saveCode(state, s.canvas, source)
         // a refused save (a row type that breaks rows) is put back, so the document is still unsaved
         let s2 = if result.ok then { fromKey(s, st2) with saved = root } else fromKey(s, st2)
         store(id, s2)
-        Ok(view(id, s2, st2, result.ok, Darklang.Cli.Classic.Server.stripAnsi(result.output)))
+        Ok(view(id, s2, st2, result.ok, Darklang.Cli.Canvas.Server.stripAnsi(result.output)))
       | Error(e) ->
         let s2 = fromKey(s, st2)
         store(id, s2)
@@ -876,51 +876,51 @@ let evaluateHere(s: Session, st: Darklang.Fluid.Editor.State): String =
   | Error(e) -> "can't evaluate that: " + e
   | Ok(src) ->
     let context =
-      match Darklang.Cli.Classic.Model.find(s.canvas, s.tlid) with
+      match Darklang.Cli.Canvas.Model.find(s.canvas, s.tlid) with
       | Some(t) ->
         let newest =
-          Darklang.Cli.Classic.Exec.traces(s.canvas)
+          Darklang.Cli.Canvas.Exec.traces(s.canvas)
           |> Stdlib.List.filter(fun r ->
             r.tlid == t.id && r.stash != "" && (s.pinned == "" || r.traceId == s.pinned))
           |> Stdlib.List.last
 
         match t.spec, newest with
         | Http(_, route), Some(r) ->
-          let req = Darklang.Cli.Classic.Exec.stashed(s.canvas, r.stash)
-          let path = Darklang.Cli.Classic.Server.normalizePath(Stdlib.HttpServer.getPath(req))
-          let values = Darklang.Cli.Classic.Server.bindRoute(route, path) |> Stdlib.Option.withDefault([])
+          let req = Darklang.Cli.Canvas.Exec.stashed(s.canvas, r.stash)
+          let path = Darklang.Cli.Canvas.Server.normalizePath(Stdlib.HttpServer.getPath(req))
+          let values = Darklang.Cli.Canvas.Server.bindRoute(route, path) |> Stdlib.Option.withDefault([])
           let vars =
-            Stdlib.List.zipShortest(Darklang.Cli.Classic.Model.routeVars(route), values)
+            Stdlib.List.zipShortest(Darklang.Cli.Canvas.Model.routeVars(route), values)
             |> Stdlib.List.map(fun pair ->
               let (k, v) = pair
-              "let " + k + " = " + Darklang.Cli.Classic.Exec.quote(v) + "\n")
+              "let " + k + " = " + Darklang.Cli.Canvas.Exec.quote(v) + "\n")
             |> Stdlib.String.join("")
 
-          "let request = Darklang.Cli.Classic.Exec.stashed("
-          + Darklang.Cli.Classic.Exec.quote(s.canvas)
+          "let request = Darklang.Cli.Canvas.Exec.stashed("
+          + Darklang.Cli.Canvas.Exec.quote(s.canvas)
           + ", "
-          + Darklang.Cli.Classic.Exec.quote(r.stash)
+          + Darklang.Cli.Canvas.Exec.quote(r.stash)
           + ")\n"
           + vars
         | Worker(_), _ ->
           let row =
-            Darklang.Cli.Classic.Exec.traces(s.canvas)
+            Darklang.Cli.Canvas.Exec.traces(s.canvas)
             |> Stdlib.List.filter(fun r -> r.tlid == t.id && (s.pinned == "" || r.traceId == s.pinned))
             |> Stdlib.List.last
 
           match row, firstParam(s) with
           | Some(r), Some(name) ->
-            let typ = Darklang.Cli.Classic.Exec.eventTypeOn(SCM.Branch.mainBranchId, s.canvas, t)
-            "let " + name + " = Builtin.unwrap(Stdlib.Json.parse<" + typ + ">(" + Darklang.Cli.Classic.Exec.quote(r.input) + "))\n"
+            let typ = Darklang.Cli.Canvas.Exec.eventTypeOn(SCM.Branch.mainBranchId, s.canvas, t)
+            "let " + name + " = Builtin.unwrap(Stdlib.Json.parse<" + typ + ">(" + Darklang.Cli.Canvas.Exec.quote(r.input) + "))\n"
           | _, _ -> ""
         | _, _ -> ""
       | None -> ""
 
-    let full = context + "let canvas = " + Darklang.Cli.Classic.Exec.quote(s.canvas) + "\n" + src
-    match Darklang.Cli.Eval.evaluateRaw(None, SCM.Branch.mainBranchId, full, [ "Canvases", Darklang.Classic.pascal(s.canvas) ], Darklang.Cli.Eval.Harmful.Halt) with
+    let full = context + "let canvas = " + Darklang.Cli.Canvas.Exec.quote(s.canvas) + "\n" + src
+    match Darklang.Cli.Eval.evaluateRaw(None, SCM.Branch.mainBranchId, full, [ "Canvases", Darklang.Canvas.pascal(s.canvas) ], Darklang.Cli.Eval.Harmful.Halt) with
     | Ok(Some(printed)) -> "= " + printed
     | Ok(None) -> "(no value)"
-    | Error(e) -> "error: " + Darklang.Cli.Classic.Server.stripAnsi(Darklang.Cli.ExecutionError.formatForTerminal(None, SCM.Branch.mainBranchId, "v", e))
+    | Error(e) -> "error: " + Darklang.Cli.Canvas.Server.stripAnsi(Darklang.Cli.ExecutionError.formatForTerminal(None, SCM.Branch.mainBranchId, "v", e))
 
 
 /// One key. Ctrl-S saves through the same path as the text editor, so the save prints the same lines.
@@ -1192,7 +1192,7 @@ let extractFunction(
         | Some((name, _)), _ -> Error("could not tell the type of " + name)
         | None, None -> Error("could not tell the type of this expression")
         | None, Some(ret) ->
-          match Darklang.Fluid.PT.fromDoc(stored), Darklang.Cli.Classic.Model.load(s.canvas) with
+          match Darklang.Fluid.PT.fromDoc(stored), Darklang.Cli.Canvas.Model.load(s.canvas) with
           | Error(e), _ -> Error(e)
           | _, None -> Error("no canvas " + s.canvas)
           | Ok(expr), Some(c) ->
@@ -1206,10 +1206,10 @@ let extractFunction(
               else
                 ""
 
-            let base = Darklang.Cli.Classic.Model.baseName(Darklang.Classic.Spec.Function(if stem == "" then "extracted" else stem))
+            let base = Darklang.Cli.Canvas.Model.baseName(Darklang.Canvas.Spec.Function(if stem == "" then "extracted" else stem))
             let taken = fun nm ->
               Stdlib.List.any(c.toplevels, fun t -> t.fnName == nm)
-              || Stdlib.Option.isSome(LanguageTools.Live.locationOfName(Darklang.Cli.Classic.Model.fullName(s.canvas, nm)))
+              || Stdlib.Option.isSome(LanguageTools.Live.locationOfName(Darklang.Cli.Canvas.Model.fullName(s.canvas, nm)))
 
             let name =
               Stdlib.List.range(1, 50)
@@ -1229,20 +1229,20 @@ let extractFunction(
               "let " + name + "(" + header + "): " + ret + " =\n  "
               + Stdlib.String.replaceAll(body, "\n", "\n  ")
 
-            let me = Darklang.Cli.Classic.Model.find(s.canvas, s.tlid)
+            let me = Darklang.Cli.Canvas.Model.find(s.canvas, s.tlid)
             let (x, y) =
               match me with
               | Some(t) -> (t.x + 620, t.y)
               | None -> (-1, -1)
 
-            match Darklang.Cli.Classic.Model.add(state, s.canvas, Darklang.Classic.Spec.Function(name), x, y, Some(source)) with
+            match Darklang.Cli.Canvas.Model.add(state, s.canvas, Darklang.Canvas.Spec.Function(name), x, y, Some(source)) with
             | Error(e) -> Error(e)
             | Ok(added) when Stdlib.Bool.not(added.saved.ok) -> Error("the new function did not save: " + added.saved.output)
             | Ok(_) ->
-              match LanguageTools.Live.locationOfName(Darklang.Cli.Classic.Model.fullName(s.canvas, name)) with
+              match LanguageTools.Live.locationOfName(Darklang.Cli.Canvas.Model.fullName(s.canvas, name)) with
               | None -> Error("the new function is not in the store")
               | Some(loc) ->
-                let full = Darklang.Cli.Classic.Model.fullName(s.canvas, name)
+                let full = Darklang.Cli.Canvas.Model.fullName(s.canvas, name)
                 let modulePath = Stdlib.List.prepend(loc.modules, loc.owner)
                 match (Darklang.Cli.Packages.Query.searchExactMatch(branchId, modulePath, loc.name)).fns with
                 | [] -> Error("the new function is not in the store")

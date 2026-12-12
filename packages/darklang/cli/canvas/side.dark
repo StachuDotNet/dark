@@ -1,9 +1,9 @@
 /// The editor's sidebar and box headers as Dark templates, in Classic's markup (ViewSidebar.res,
 /// ViewHandler.res, TLMenu.res) so Classic's stylesheet applies as is. Buttons call the page's
 /// functions by name.
-module Darklang.Cli.Classic.Side
+module Darklang.Cli.Canvas.Side
 
-let label(t: Darklang.Cli.Classic.Server.TlView): String =
+let label(t: Darklang.Cli.Canvas.Server.TlView): String =
   match t.kind with
   | "http" -> t.method + " " + t.route
   | "cron" -> t.name + " · " + t.interval
@@ -114,7 +114,7 @@ let category(title: String, icon: Stdlib.Html.Node, add: String, entries: List<S
           el("span", "block text-grey8 tracking-wide font-heading pb-1.5 text-lg text-center", [], [ text(title) ]))) ])
 
 
-let toplevels(v: Darklang.Cli.Classic.Server.CanvasView, kind: String): List<Stdlib.Html.Node> =
+let toplevels(v: Darklang.Cli.Canvas.Server.CanvasView, kind: String): List<Stdlib.Html.Node> =
   v.toplevels
   |> Stdlib.List.filter(fun t -> t.kind == kind)
   |> Stdlib.List.map(fun t ->
@@ -130,7 +130,7 @@ let toplevels(v: Darklang.Cli.Classic.Server.CanvasView, kind: String): List<Std
     entry(call("focusTl", [ t.id ]), name, verb, unused, []))
 
 
-/// Classic's Packages section: here, what canvas code calls (`Darklang.Classic` and its `DB`), read
+/// Classic's Packages section: here, what canvas code calls (`Darklang.Canvas` and its `DB`), read
 /// from the store, each opening its docs.
 let packages(): List<Stdlib.Html.Node> =
   let fnsIn(path: List<String>): List<String> =
@@ -152,7 +152,7 @@ let packages(): List<Stdlib.Html.Node> =
     entry(call("docs", [ name ]), Stdlib.String.replaceAll(name, "Darklang.", ""), "", false, []))
 
 
-let render(v: Darklang.Cli.Classic.Server.CanvasView): Stdlib.Html.Node =
+let render(v: Darklang.Cli.Canvas.Server.CanvasView): Stdlib.Html.Node =
   let notFounds =
     v.notFounds
     |> Stdlib.List.map(fun n ->
@@ -234,7 +234,7 @@ let render(v: Darklang.Cli.Classic.Server.CanvasView): Stdlib.Html.Node =
       category("Deleted", di("deleted"), "", deleted, "No deleted toplevels")
       category("Package Manager", fa("box-open"), "", packages(), "No Packages")
       category("Secret Keys", fa("user-secret"), "addSecret()", secrets, "No secret keys")
-      category("Static Assets", fa("file"), "", statics, "dark classic static " + v.name + " FILE") ])
+      category("Static Assets", fa("file"), "", statics, "dark canvas static " + v.name + " FILE") ])
 
 
 // --- a box's header ---
@@ -262,7 +262,7 @@ let blankOr(cls: String, id: String, field: String, value: String): Stdlib.Html.
 
 
 /// A toplevel's header: Classic's spec header, kind colour, editable spec, ↻ and ☰.
-let header(canvas: String, t: Darklang.Cli.Classic.Server.TlView): Stdlib.Html.Node =
+let header(canvas: String, t: Darklang.Cli.Canvas.Server.TlView): Stdlib.Html.Node =
   let common =
     [ ("code", "Edit as text", call("toggleText", [ t.id ]))
       ("undo", "Undo: step back a version", call("undo", [ t.id ]))

@@ -12,7 +12,7 @@ module Darklang.Cli.Workbench
 let canvasKey(state: State, key: String): Step =
   match Stdlib.List.getAt(state.items, state.selected) with
   | Some(item) ->
-    match Darklang.Cli.Classic.Tui.launchFor(key, item) with
+    match Darklang.Cli.Canvas.Tui.launchFor(key, item) with
     | Some(line) -> Step.Launch(state, line)
     | None -> Step.Continue(state)
   | None -> Step.Continue(state)

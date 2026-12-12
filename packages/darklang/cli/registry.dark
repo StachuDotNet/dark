@@ -69,7 +69,7 @@ module Registry =
 
   let acceptsClear(): Accepts.Accepts = Accepts.nothing()
 
-  let acceptsClassic(): Accepts.Accepts = Accepts.withValues([ "--port", "--bind" ], Accepts.text(0))
+  let acceptsCanvas(): Accepts.Accepts = Accepts.withValues([ "--port", "--bind" ], Accepts.text(0))
 
   let acceptsFormat(): Accepts.Accepts = Accepts.freeText(1, [ "--check", "--as-written" ])
 
@@ -925,13 +925,13 @@ module Registry =
         Http.Serve.complete)
 
       (
-        "classic",
-        "Darklang Classic: canvases, handlers, crons, workers, DBs, traces",
+        "canvas",
+        "Canvases: HTTP handlers, crons, workers, datastores and traces, with a browser editor",
         [],
-        acceptsClassic,
-        Classic.Command.execute,
-        Classic.Command.help,
-        Classic.Command.complete)
+        acceptsCanvas,
+        Canvas.Command.execute,
+        Canvas.Command.help,
+        Canvas.Command.complete)
 
       (
         "request",
@@ -1246,7 +1246,7 @@ module Registry =
 
       ("Checking", [ "typecheck", "test" ])
       ("Running code", [ "eval", "run-script", "compile", "profile", "alias", "ps", "traces" ])
-      ("Serving HTTP", [ "serve", "request", "classic" ])
+      ("Serving HTTP", [ "serve", "request", "canvas" ])
       (
         "Changes",
         [ "status"

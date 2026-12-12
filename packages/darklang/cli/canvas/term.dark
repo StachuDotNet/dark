@@ -1,11 +1,11 @@
-/// `classic edit` in the terminal: the browser's Fluid session, painted with ANSI instead of spans.
+/// `canvas edit` in the terminal: the browser's Fluid session, painted with ANSI instead of spans.
 /// Keys go to the same `FluidWeb.keyPress`, so the two editors are one editor with two painters.
-module Darklang.Cli.Classic.Term
+module Darklang.Cli.Canvas.Term
 
 type State =
   { app: AppState
     session: String
-    view: Darklang.Cli.Classic.FluidWeb.View
+    view: Darklang.Cli.Canvas.FluidWeb.View
     canvas: String
     tlid: String
     title: String
@@ -25,7 +25,7 @@ let color(style: String): String =
 
 
 /// The code rows, each run in its colour; branches the trace did not take are dim.
-let codeRows(v: Darklang.Cli.Classic.FluidWeb.View): List<String> =
+let codeRows(v: Darklang.Cli.Canvas.FluidWeb.View): List<String> =
   let last =
     v.runs
     |> Stdlib.List.map(fun r -> r.row)
@@ -93,7 +93,7 @@ let view(st: State, size: Stdlib.Cli.Tui.Size): Stdlib.Cli.Tui.View =
       mode = Stdlib.Cli.Tui.ViewMode.Fullscreen }
 
 
-let applied(st: State, r: Result<Darklang.Cli.Classic.FluidWeb.View, String>): Darklang.Cli.Component.Step<State> =
+let applied(st: State, r: Result<Darklang.Cli.Canvas.FluidWeb.View, String>): Darklang.Cli.Component.Step<State> =
   match r with
   | Ok(v) -> Darklang.Cli.Component.Step.Stay({ st with view = v, error = "" })
   | Error(e) -> Darklang.Cli.Component.Step.Stay({ st with error = e })
@@ -102,7 +102,7 @@ let applied(st: State, r: Result<Darklang.Cli.Classic.FluidWeb.View, String>): D
 /// The trace after the one the values come from now, oldest last; back to the newest after that.
 let olderTrace(st: State): String =
   let ids =
-    Darklang.Cli.Classic.Exec.traces(st.canvas)
+    Darklang.Cli.Canvas.Exec.traces(st.canvas)
     |> Stdlib.List.filter(fun r -> r.tlid == st.tlid)
     |> Stdlib.List.reverse
     |> Stdlib.List.map(fun r -> r.traceId)
@@ -127,10 +127,10 @@ let onKey(
   if mods.ctrl && (ch == Some("q") || ch == Some("c") || key == Stdlib.Cli.Stdin.Key.Key.Q || key == Stdlib.Cli.Stdin.Key.Key.C) then
     Darklang.Cli.Component.Step.Exit(st)
   else if mods.ctrl && (ch == Some("t") || key == Stdlib.Cli.Stdin.Key.Key.T) then
-    applied(st, Darklang.Cli.Classic.FluidWeb.pick(st.session, olderTrace(st)))
+    applied(st, Darklang.Cli.Canvas.FluidWeb.pick(st.session, olderTrace(st)))
   else
     let r =
-      Darklang.Cli.Classic.FluidWeb.keyPress(
+      Darklang.Cli.Canvas.FluidWeb.keyPress(
         st.app,
         st.session,
         Stdlib.Cli.UI.Widget.KeyPress { key = key, modifiers = mods, char = ch })
@@ -149,15 +149,15 @@ let component(): Darklang.Cli.Component.Component<State> =
   Darklang.Cli.Component.simple(view, onKey, Darklang.Cli.Component.noSave)
 
 
-let edit(state: AppState, canvas: String, t: Darklang.Classic.Toplevel): AppState =
-  match Darklang.Cli.Classic.FluidWeb.open(canvas, t.id, 80) with
+let edit(state: AppState, canvas: String, t: Darklang.Canvas.Toplevel): AppState =
+  match Darklang.Cli.Canvas.FluidWeb.open(canvas, t.id, 80) with
   | Error(e) ->
     Stdlib.printLine(Stdlib.Cli.UI.Colors.error(e))
     state
   | Ok(opened) ->
     // no mouse to place the caret: start at the end of the code, typing
-    let v = Darklang.Cli.Classic.FluidWeb.clickEnd(opened.session) |> Stdlib.Result.withDefault(opened)
-    let title = canvas + ": " + Stdlib.String.trim(Darklang.Cli.Classic.Command.describe(t))
+    let v = Darklang.Cli.Canvas.FluidWeb.clickEnd(opened.session) |> Stdlib.Result.withDefault(opened)
+    let title = canvas + ": " + Stdlib.String.trim(Darklang.Cli.Canvas.Command.describe(t))
     let init =
       State
         { app = state
