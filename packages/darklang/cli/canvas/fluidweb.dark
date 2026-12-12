@@ -537,6 +537,18 @@ let bodyStart(rows: List<Darklang.Fluid.Layout.Row>, field: String): (Int64 * In
     hit |> Stdlib.Option.map(fun _ -> (r, indent)))
   |> Stdlib.List.filterMap(fun x -> x)
   |> Stdlib.List.head
+  |> Stdlib.Option.withDefault(afterSignature(rows))
+
+
+/// A body that is still a blank has no cell of its own to find: it starts on the row after the
+/// signature's closing `=`.
+let afterSignature(rows: List<Darklang.Fluid.Layout.Row>): (Int64 * Int64) =
+  rows
+  |> Stdlib.List.indexedMap(fun(r, row) ->
+    let texts = row |> Stdlib.List.map(fun c -> Stdlib.String.trim(c.text)) |> Stdlib.List.filter(fun t -> t != "")
+    if Stdlib.List.last(texts) == Some("=") && r + 1 < Stdlib.List.length(rows) then Some((r + 1, 2)) else None)
+  |> Stdlib.List.filterMap(fun x -> x)
+  |> Stdlib.List.head
   |> Stdlib.Option.withDefault((0, 0))
 
 
@@ -1440,7 +1452,9 @@ let clickEnd(id: String): Result<View, String> =
 let click(id: String, row: Int64, col: Int64): Result<View, String> =
   match load(id) with
   | None -> Error("this editor session is gone; open the toplevel again")
-  | Some(s) ->
+  | Some(s0) ->
+    // a click shows the value at the caret, so it reads the newest trace as a key does
+    let s = refreshValues(s0)
     let st = toState(s)
     let (st1, cells) = Darklang.Fluid.Editor.withCells(st)
     let hit =

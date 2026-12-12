@@ -357,11 +357,12 @@ function openOmni(x, y){
   $("#overlay-omni").classList.add("show");
   $("#entry-box").value = ""; $("#fluidWidthSpan").textContent = ""; $("#entry-box").focus({preventScroll: true}); omniUpdate();
 }
-function closeOmni(){ $(".omnibox").style.display="none"; $("#overlay-omni").classList.remove("show") }
+function closeOmni(){ $(".omnibox").style.display="none"; $("#overlay-omni").classList.remove("show"); $("#entry-box").blur() }
+let omniFor = null;
 async function omniUpdate(){
   const q = $("#entry-box").value, r = await api("omni",{value: q});
   if(q != $("#entry-box").value) return; // a newer keystroke's answer wins
-  omniChoices = r; omniSel = 0; omniPaint();
+  omniChoices = r; omniFor = q; omniSel = 0; omniPaint();
   $("#fluidWidthSpan").textContent = q;
 }
 function omniPaint(){
@@ -377,7 +378,11 @@ $("#entry-box").addEventListener("input", omniUpdate);
 $("#entry-box").addEventListener("keydown", e => {
   if(e.key=="ArrowDown"){ e.preventDefault(); omniSel = Math.min(omniChoices.length-1, omniSel+1); omniPaint() }
   else if(e.key=="ArrowUp"){ e.preventDefault(); omniSel = Math.max(0, omniSel-1); omniPaint() }
-  else if(e.key=="Enter"){ e.preventDefault(); omniRun(omniSel) }
+  else if(e.key=="Enter"){
+    e.preventDefault();
+    // Enter before the choices for what was typed arrived: wait for them, so `Notes` is not made as `No`
+    if(omniFor !== $("#entry-box").value) omniUpdate().then(() => omniRun(0)); else omniRun(omniSel);
+  }
 });
 // new traces and 404s show as they happen: the server answers when the canvas changes
 async function watch(){
@@ -402,11 +407,16 @@ function glyphLabel(){ return "Lambdas drawn as "+(glyphs ? "\\x ->" : "fun x ->
 function toggleText(id){ textMode[id] = !textMode[id]; delete fluid[id]; render() }
 async function attachFluid(t){
   const el = document.getElementById("fluid-"+t.id);
-  fluid[t.id] = {queue: Promise.resolve(), view: null, kind: t.kind};
+  const mine = fluid[t.id] = {queue: Promise.resolve(), view: null, kind: t.kind};
   const v = await post("/api/c/"+canvasName+"/fluid-open", {id:t.id, x:COLS});
+  // a redraw while this one was opening has its own session for the box: this one is stale
+  if(fluid[t.id] !== mine || !el.isConnected) return;
   if(v.runs) paint(t.id, v); else { textMode[t.id] = true; render() }
   // kept until the first key or click: a redraw opens a fresh session and has to place the caret again
-  if(v.runs && pendingFocus==t.id){
+  // only while the keyboard is not somewhere else (the omnibox, another box): a redraw before the
+  // first key opens a fresh session, which takes the focus again; going elsewhere drops the claim
+  const free = !document.activeElement || document.activeElement === document.body;
+  if(v.runs && pendingFocus==t.id && free){
     // a new handler or function opens on a blank body, caret in it; a datastore or type at its end
     // a datastore's code is hidden behind its columns until it is edited
     if(t.kind=="db") el.closest(".db").classList.add("editing");
@@ -572,7 +582,7 @@ function onFluidKey(id, e){
   const printable = e.key.length==1 && !e.ctrlKey && !e.metaKey && !e.altKey;
   send(id, "key", {key: e.key, char: printable ? e.key : "", ctrl: e.ctrlKey||e.metaKey, alt: e.altKey, shift: e.shiftKey});
 }
-document.addEventListener("focusin", e => { const f = e.target.closest && e.target.closest(".fluid-editor"); if(f){ const id = f.id.slice(6); select(id); if(fluid[id] && fluid[id].view) paint(id, fluid[id].view) } });
+document.addEventListener("focusin", e => { const f = e.target.closest && e.target.closest(".fluid-editor"); if(pendingFocus && (!f || f.id != "fluid-"+pendingFocus)) pendingFocus = null; if(f){ const id = f.id.slice(6); select(id); if(fluid[id] && fluid[id].view) paint(id, fluid[id].view) } });
 document.addEventListener("focusout", e => { const f = e.target.closest && e.target.closest(".fluid-editor"); if(f){ const id = f.id.slice(6); setTimeout(() => { if(fluid[id] && fluid[id].view && document.activeElement!==f) paint(id, fluid[id].view) }, 0) } });
 """
 

@@ -1,0 +1,249 @@
+// The canvas editor, driven as a person would in headless Chromium: one fresh canvas, every basic
+// scenario in turn, each checked from the page and with plain HTTP calls.
+//
+//   node scripts/canvas/editor-e2e.js <editor base, e.g. http://localhost:9090> [only-these-scenarios...]
+//
+// Needs a running `dark canvas --bind 0.0.0.0` and puppeteer (resolved from NODE_PATH or the
+// default global install). Screens of each scenario's end go to /tmp/canvas-e2e/.
+const fs = require('fs');
+const path = require('path');
+let puppeteer;
+try { puppeteer = require('puppeteer') } catch (e) {
+  puppeteer = require(path.join(process.env.HOME, '.npm-global/lib/node_modules/@mermaid-js/mermaid-cli/node_modules/puppeteer'));
+}
+const [base, ...only] = process.argv.slice(2);
+const C = 'e2e' + Date.now().toString(36);
+const out = '/tmp/canvas-e2e';
+fs.mkdirSync(out, { recursive: true });
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const results = [];
+
+async function http(method, p, body) {
+  const r = await fetch(base + '/x/' + C + p, { method, body });
+  return { status: r.status, text: await r.text() };
+}
+
+(async () => {
+  const chrome = ['/home/stachu/.cache/ms-playwright/chromium-1234/chrome-linux64/chrome'].find(f => fs.existsSync(f));
+  const browser = await puppeteer.launch({ executablePath: chrome, args: ['--no-sandbox'], headless: 'new' });
+  let page;
+  const errors = [];
+  const open = async () => {
+    page = await browser.newPage();
+    await page.setViewport({ width: 1500, height: 950 });
+    page.on('pageerror', e => errors.push(e.message));
+    page.on('dialog', async d => { await d.accept(dialogs.shift() ?? '') });
+    await page.goto(base + '/a/' + C, { waitUntil: 'networkidle2' });
+    await sleep(1500);
+  };
+  let dialogs = [];
+  const st = () => page.evaluate(() => state);
+  const until = async (what, f, ms = 15000) => {
+    const t0 = Date.now();
+    for (;;) { const v = await f(); if (v) return v; if (Date.now() - t0 > ms) throw new Error('timed out: ' + what); await sleep(300) }
+  };
+  const tl = async pred => (await st()).toplevels.find(pred);
+  const keys = async (text, delay = 70) => page.keyboard.type(text, { delay });
+  const press = async (k, n = 1) => { for (let i = 0; i < n; i++) { await page.keyboard.press(k); await sleep(120) } };
+  const saved = async id => until('saved ' + id, () => page.evaluate(id => fluid[id] && fluid[id].view && !fluid[id].view.dirty, id), 20000);
+  // the omnibox at a spot on the empty canvas, then the choice of this kind
+  const omni = async (typed, kind, method) => {
+    await page.evaluate(() => { closeOmni(); deselect() });
+    // a spot on the empty canvas, as a person would pick one
+    const spot = await page.evaluate(() => {
+      for (let y = 120; y < innerHeight - 120; y += 40) for (let x = 200; x < innerWidth - 300; x += 60) {
+        const e = document.elementFromPoint(x, y);
+        if (e && !e.closest('.node, #sidebar-left, .group, .omnibox') && !document.elementsFromPoint(x + 250, y + 120).some(n => n.closest && n.closest('.node'))) return [x, y];
+      }
+      return [innerWidth - 400, innerHeight - 200];
+    });
+    await page.mouse.click(spot[0], spot[1]);
+    await until('omnibox', () => page.evaluate(() => document.querySelector('.omnibox').style.display == 'block'));
+    const before = (await st()).toplevels.length;
+    await keys(typed);
+    await until('choices for ' + typed, () => page.evaluate(([k, m, q]) => omniFor == q && omniChoices.findIndex(c => c.kind == k && (!m || c.method == m)) >= 0, [kind, method, typed]));
+    await page.evaluate(([k, m]) => omniRun(omniChoices.findIndex(c => c.kind == k && (!m || c.method == m))), [kind, method]);
+    await until('new ' + kind, async () => (await st()).toplevels.length > before);
+    const t = await until('focused', async () => {
+      const id = await page.evaluate(() => document.activeElement && document.activeElement.id);
+      return id && id.startsWith('fluid-') ? id.slice(6) : null;
+    });
+    await sleep(800);
+    return t;
+  };
+  // "Edit as text": the box's text area, typed into, Ctrl-S
+  const asText = async (id, code) => {
+    await page.evaluate(id => toggleText(id), id);
+    await sleep(500);
+    await page.evaluate(([id, code]) => { const ta = document.getElementById('code-' + id); ta.value = code; ta.classList.add('dirty') }, [id, code]);
+    await page.focus('#code-' + id);
+    await page.keyboard.down('Control'); await page.keyboard.press('s'); await page.keyboard.up('Control');
+    await until('text saved', () => page.evaluate(id => !document.getElementById('code-' + id).classList.contains('dirty'), id));
+    await sleep(800);
+    const r = await page.evaluate(id => outputs[id], id);
+    await page.evaluate(id => toggleText(id), id);
+    await sleep(800);
+    return r;
+  };
+  const fnName = async id => (await tl(t => t.id == id)).fnName;
+
+  const scenarios = [
+    ['new canvas', async () => {
+      const s = await st();
+      if (s.name != C || s.toplevels.length != 0) throw new Error('not a fresh canvas');
+      if (!(await page.$('#sidebar-left .sidebar-category, #sidebar-left [title], #sidebar-left i'))) throw new Error('no sidebar');
+    }],
+    ['http handler typed from scratch', async () => {
+      const id = await omni('/hello/:name', 'http', 'GET');
+      const mode = await page.evaluate(() => document.querySelector('.fl-modebar.show .pill').textContent);
+      if (mode != 'INSERT') throw new Error('new handler not in INSERT: ' + mode);
+      await keys('text'); await sleep(1500); await press('Enter'); await sleep(800);
+      await keys('"hi " + name'); await sleep(500);
+      await saved(id);
+      const r = await until('answers', async () => { const r = await http('GET', '/hello/ada'); return r.text == 'hi ada' && r });
+      await until('trace dot', () => page.evaluate(id => document.querySelectorAll('#dots-' + id + ' li').length > 0, id));
+      return 'GET /hello/ada -> ' + r.text;
+    }],
+    ['live value at the caret', async () => {
+      const t = await tl(t => t.route == '/hello/:name');
+      // a click on `name` in `"hi " + name`
+      const at = await page.evaluate(id => { const e = [...document.querySelectorAll('#fluid-' + id + ' .fluid-entry')].filter(e => e.textContent == 'name').pop(); const b = e.getBoundingClientRect(); return [b.x + 4, b.y + b.height / 2] }, t.id);
+      await page.mouse.click(at[0], at[1]);
+      await sleep(1500);
+      const live = await until('live value', () => page.evaluate(id => { const lv = document.querySelector('#tl-' + id + ' .live-value'); return lv && lv.style.display != 'none' && lv.textContent }, t.id));
+      return 'value shown: ' + live.slice(0, 40);
+    }],
+    ['rename the route', async () => {
+      const t = await tl(t => t.route == '/hello/:name');
+      dialogs = [];
+      await page.evaluate(id => editSpec(id, 'route'), t.id);
+      await page.evaluate(() => { const i = document.querySelector('input.spec-edit'); i.value = '/greet/:name' });
+      await page.focus('input.spec-edit'); await press('Enter');
+      await until('new route answers', async () => (await http('GET', '/greet/bo')).text == 'hi bo');
+      await until('editor shows it', async () => !!(await tl(t => t.route == '/greet/:name')));
+      const old = await http('GET', '/hello/ada');
+      if (old.status != 404) throw new Error('old route still answers ' + old.status);
+    }],
+    ['change the method', async () => {
+      const t = await tl(t => t.route == '/greet/:name');
+      await page.evaluate(id => editSpec(id, 'method'), t.id);
+      await page.evaluate(() => { const i = document.querySelector('input.spec-edit'); i.value = 'POST' });
+      await page.focus('input.spec-edit'); await press('Enter');
+      await until('POST answers', async () => (await http('POST', '/greet/cy')).text == 'hi cy');
+    }],
+    ['404 becomes a handler', async () => {
+      const r = await http('GET', '/missing');
+      if (r.status != 404) throw new Error('expected 404, got ' + r.status);
+      await until('404 listed', async () => (await st()).notFounds.some(n => n.path == '/missing'));
+      await page.evaluate(() => from404('HTTP', 'GET', '/missing'));
+      await until('handler made', async () => !!(await tl(t => t.route == '/missing')));
+      const ok = await until('answers', async () => { const r = await http('GET', '/missing'); return r.status == 200 && r });
+      await until('404 gone', async () => !(await st()).notFounds.some(n => n.path == '/missing'));
+      return 'GET /missing -> ' + ok.status + ' ' + ok.text;
+    }],
+    ['datastore columns typed', async () => {
+      const id = await omni('Notes', 'db');
+      await press('Enter'); await keys('body'); await press('Tab'); await keys('String'); await sleep(800); await press('Enter');
+      await sleep(500);
+      await until('row type saved', async () => /body: String/.test((await tl(t => t.id == id)).code), 25000);
+    }],
+    ['worker gets an emitted event', async () => {
+      await omni('noted', 'worker');
+      const w = await tl(t => t.kind == 'worker');
+      const wName = w.fnName;
+      const r1 = await asText(w.id, `let ${wName}(event: NotesRow): String =\n  "noted " + event.name`);
+      if (!r1.ok) throw new Error('worker save: ' + r1.html);
+      const h = await omni('/notes', 'http', 'POST');
+      const hName = await fnName(h);
+      const r2 = await asText(h, `let ${hName}(request: Stdlib.Http.Request): Stdlib.Http.Response =\n  match Darklang.Canvas.jsonBody<NotesRow>(request) with\n  | Some(n) ->\n    let key = Stdlib.DB.add(Notes, n)\n    let _ = Darklang.Canvas.emit<NotesRow>(canvas, "noted", n)\n    Darklang.Canvas.text(key)\n  | None -> Stdlib.Http.badRequest("expected {name, body}")`);
+      if (!r2.ok) throw new Error('handler save: ' + r2.html);
+      const r = await http('POST', '/notes', JSON.stringify({ name: 'ada', body: 'first' }));
+      if (r.status != 200) throw new Error('POST /notes ' + r.status + ' ' + r.text);
+      await until('worker ran', async () => (await st()).traces.some(x => x.tlid == w.id && /noted ada/.test(x.result)), 20000);
+      const db = await tl(t => t.kind == 'db' && t.name == 'Notes');
+      const rows = await page.evaluate(id => fetch('/api/c/' + canvasName + '/db', { method: 'POST', body: JSON.stringify(Object.assign({}, defaults, { id })) }).then(r => r.json()), db.id);
+      if (rows.rows.length != 1) throw new Error('rows: ' + JSON.stringify(rows));
+      return 'row ' + rows.rows[0].value;
+    }],
+    ['cron fires', async () => {
+      const id = await omni('tick', 'cron');
+      await until('cron trace', async () => (await st()).traces.some(x => x.tlid == id), 25000);
+    }],
+    ['REPL runs', async () => {
+      const id = await omni('sum', 'repl');
+      await keys('1 + 41'); await sleep(500);
+      await saved(id);
+      await page.evaluate(id => run(id), id);
+      const out = await until('output', () => page.evaluate(id => outputs[id] && outputs[id].html, id));
+      if (!/42/.test(out)) throw new Error('REPL said ' + out);
+      return out;
+    }],
+    ['function with a parameter', async () => {
+      const id = await omni('double', 'function');
+      await keys('x * 2'); await sleep(700);
+      await saved(id);
+      const repl = await omni('callDouble', 'repl');
+      await keys('double'); await sleep(1500); await press('Enter'); await sleep(500); await keys('21'); await sleep(500);
+      await saved(repl);
+      await page.evaluate(id => run(id), repl);
+      const out = await until('output', () => page.evaluate(id => outputs[id] && outputs[id].html, repl));
+      if (!/42/.test(out)) throw new Error('double(21) said ' + out);
+      return out;
+    }],
+    ['secret', async () => {
+      dialogs = ['MY_KEY', 'abc123'];
+      await page.evaluate(() => addSecret());
+      await until('secret listed', async () => (await st()).secrets.includes('MY_KEY'));
+      const h = await omni('/key', 'http', 'GET');
+      const r = await asText(h, `let ${await fnName(h)}(request: Stdlib.Http.Request): Stdlib.Http.Response =\n  Darklang.Canvas.text(Stdlib.display(Stdlib.String.length(Darklang.Canvas.secret(canvas, "MY_KEY"))))`);
+      if (!r.ok) throw new Error(r.html);
+      await until('reads it', async () => (await http('GET', '/key')).text == '6');
+    }],
+    ['delete and restore', async () => {
+      const t = await tl(t => t.route == '/missing');
+      await page.evaluate(id => del(id), t.id);
+      await until('gone', async () => !(await tl(x => x.id == t.id)));
+      await until('404 after delete', async () => (await http('GET', '/missing')).status == 404);
+      await page.evaluate(id => restore(id), t.id);
+      await until('back', async () => !!(await tl(x => x.id == t.id)));
+      await until('answers again', async () => (await http('GET', '/missing')).status == 200);
+    }],
+    ['reload mid-edit', async () => {
+      const t = await tl(t => t.route == '/greet/:name');
+      await page.evaluate(id => { document.getElementById('fluid-' + id).focus(); send(id, 'click', { x: 0, y: -1 }) }, t.id);
+      await sleep(1000);
+      await keys(' + "!"', 60);
+      await page.reload({ waitUntil: 'networkidle2' });
+      await sleep(2000);
+      const after = await tl(x => x.id == t.id);
+      if (!after) throw new Error('handler gone after reload');
+      const r = await http('POST', '/greet/dee');
+      if (r.status != 200) throw new Error('after reload: ' + r.status);
+      return 'after reload: ' + r.text;
+    }],
+    ['import a Classic canvas', async () => {
+      const fixture = path.join(__dirname, 'fixtures', 'sample-gettingstarted.json');
+      const name = C + '-imp';
+      const r = await page.evaluate(async ([name, text]) => (await fetch('/api/import', { method: 'POST', body: JSON.stringify(Object.assign({}, defaults, { name, value: text })) })).json(), [name, fs.readFileSync(fixture, 'utf8')]);
+      const v = await (await fetch(base + '/api/c/' + name)).json();
+      if (v.toplevels.length < 3) throw new Error('imported ' + v.toplevels.length + ': ' + r.output);
+      return v.toplevels.length + ' toplevels';
+    }],
+  ];
+
+  await open();
+  for (const [name, f] of scenarios) {
+    if (only.length && !only.some(o => name.includes(o))) continue;
+    const t0 = Date.now();
+    let ok = true, note = '';
+    try { note = (await f()) || '' } catch (e) { ok = false; note = e.message }
+    const shot = name.replace(/[^a-z0-9]+/gi, '-');
+    await page.screenshot({ path: `${out}/${shot}.png` }).catch(() => {});
+    results.push({ name, ok, note, s: ((Date.now() - t0) / 1000).toFixed(1) });
+    console.log((ok ? 'PASS' : 'FAIL') + '  ' + name.padEnd(32) + ' ' + results[results.length - 1].s + 's  ' + note);
+  }
+  if (errors.length) console.log('page errors: ' + errors.join(' | '));
+  console.log(`${results.filter(r => r.ok).length}/${results.length} passed, canvas ${C}`);
+  await browser.close();
+  process.exit(results.every(r => r.ok) && !errors.length ? 0 : 1);
+})();
