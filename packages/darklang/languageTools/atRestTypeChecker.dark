@@ -24,6 +24,7 @@ type StaticType =
   | TDateTime
   | TBytes
   | TStream(StaticType)
+  | TDB(StaticType)
   | TList(StaticType)
   | TTuple(StaticType, StaticType, List<StaticType>)
   | TDict(key: StaticType, value: StaticType)
@@ -512,6 +513,7 @@ let staticTypeToStringWith(
   | TDateTime -> "DateTime"
   | TBytes -> "Bytes"
   | TStream(inner) -> wrapped("Stream", inner)
+  | TDB(inner) -> wrapped("DB", inner)
   | TList(inner) -> wrapped("List", inner)
   | TTuple(first, second, rest) ->
     let parts =

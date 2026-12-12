@@ -24,7 +24,10 @@ let builtins (pm : PT.PackageManager) : Builtins =
 
       // Traces (reader surface)
       Libs.Traces.builtins ()
-      Libs.Secrets.builtins () ]
+      Libs.Secrets.builtins ()
+
+      // User datastores
+      Libs.Datastores.builtins () ]
     fnRenames
 
 

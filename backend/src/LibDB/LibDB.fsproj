@@ -29,6 +29,7 @@
     <Compile Include="Deprecations.fs" />
     <Compile Include="Config.fs" />
     <Compile Include="TestResults.fs" />
+    <Compile Include="UserRows.fs" />
     <Compile Include="CompiledBuilds.fs" />
     <Compile Include="TraitCallCache.fs" />
     <Compile Include="StoreHealth.fs" />

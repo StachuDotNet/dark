@@ -16,7 +16,8 @@ type Blocker =
 
 let blocker(effect: Effect): Option<Blocker> =
   match effect with
-  | PackageRead | PackageWrite | TraceRead | TraceWrite | Runtime -> Some(Blocker.NeedsInstance)
+  | PackageRead | PackageWrite | TraceRead | TraceWrite | DbRead | DbWrite | Runtime ->
+    Some(Blocker.NeedsInstance)
   // every executable has these
   | Stdin | Stdout | Clock | Random | Raise -> None
   | Http
@@ -38,6 +39,8 @@ let describe(effect: Effect): String =
   | PackageWrite -> "changes the package store"
   | TraceRead -> "reads traces"
   | TraceWrite -> "records traces"
+  | DbRead -> "reads datastore rows"
+  | DbWrite -> "writes datastore rows"
   | Runtime -> "uses this dark's own runtime state"
   | Http -> "makes HTTP requests"
   | HttpServer -> "serves HTTP"

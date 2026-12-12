@@ -666,6 +666,7 @@ module DictKeyOrdering =
         "Case",
         []
       )
+      "DDB", RT.DDB("db", RT.ValueType.Unknown)
       "DBytes", RT.DBytes(RT.Persistent("hash", 0L)) ]
 
   let allCasesAreDistinctKeys =
@@ -701,7 +702,7 @@ module DictKeyOrdering =
             (Some(RT.DString name))
             $"{name} is admissible, so it must compare without raising"
         else
-          failtest $"unexpected inadmissible case: {name}")
+          Expect.equal name "DDB" $"unexpected inadmissible case: {name}")
 
   let inadmissibleValuesPoisonTheirContainers =
     testCase "a container holding an inadmissible value is inadmissible" (fun _ ->

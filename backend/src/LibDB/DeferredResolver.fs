@@ -196,6 +196,10 @@ let rec private reResolveTypeRef
     let inner = reResolveTypeRef contextModules pm inner
     PT.TList inner
 
+  | PT.TDB inner ->
+    let inner = reResolveTypeRef contextModules pm inner
+    PT.TDB inner
+
   | PT.TDict(key, value) ->
     let key = reResolveTypeRef contextModules pm key
     let value = reResolveTypeRef contextModules pm value

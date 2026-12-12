@@ -232,6 +232,7 @@ let unifyDifferent(
   | TError, other -> markUnknownsAsError(s, other)
   | other, TError -> markUnknownsAsError(s, other)
   | TStream(left), TStream(right) -> unifyIn(depth, s, at, site, left, right)
+  | TDB(left), TDB(right) -> unifyIn(depth, s, at, site, left, right)
   | TList(left), TList(right) -> unifyIn(depth, s, at, site, left, right)
   | TDict(leftKey, leftValue), TDict(rightKey, rightValue) ->
     unifyIn(depth, unifyIn(depth, s, at, site, leftKey, rightKey), at, site, leftValue, rightValue)
@@ -389,6 +390,7 @@ let mayContainVars(t: Model.Ty): Bool =
   match t with
   | TVar(_) -> true
   | TStream(_) -> true
+  | TDB(_) -> true
   | TList(_) -> true
   | TDict(_, _) -> true
   | TTuple(_, _, _) -> true
@@ -650,6 +652,7 @@ let heldVars(s: State, ty: Model.Ty): Dict<Model.Var, Bool> =
   | TVar(v) -> Stdlib.Dict.set(Dict {}, v, true)
   | TList(inner) -> heldVars(s, inner)
   | TStream(inner) -> heldVars(s, inner)
+  | TDB(inner) -> heldVars(s, inner)
   | TDict(key, value) -> all([ key, value ])
   | TTuple(first, second, rest) -> all(Stdlib.List.concat([ first, second ], rest))
   | TCustom(_, args) -> all(args)

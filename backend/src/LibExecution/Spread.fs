@@ -170,6 +170,7 @@ type Probe(vm : VMState, settings : SpreadSettings, app : Applicable) =
 let rec private holdsNoCode (dv : Dval) : bool =
   match dv with
   | DApplicable _
+  | DDB _
   | DStream _
   | DPromise _ -> false
   | DList(_, items) -> not (DvalList.exists (holdsNoCode >> not) items)

@@ -233,6 +233,7 @@ module RoundTripExpect =
     | RT.DStr _
     | RT.DDateTime _
     | RT.DUuid _
+    | RT.DDB _
     | RT.DBytes _
     | RT.DStream _
     | RT.DPromise _ -> []

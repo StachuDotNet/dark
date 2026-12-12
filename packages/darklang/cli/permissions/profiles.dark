@@ -93,7 +93,9 @@ let resolve(name: String, args: List<String>): Result<LanguageTools.Permissions.
 
         let rules =
           if name == "read-only" then
-            [ read, httpsGet ]
+            [ read
+              httpsGet
+              LanguageTools.Permissions.Rule.Effect(LanguageTools.Permissions.Effect.DbRead) ]
           else
             [ read
               LanguageTools.Permissions.Rule.FileWrite(LanguageTools.Permissions.Scope.Only(root))
@@ -103,6 +105,8 @@ let resolve(name: String, args: List<String>): Result<LanguageTools.Permissions.
                 LanguageTools.Permissions.Scope.All)
 
               LanguageTools.Permissions.Rule.Effect(LanguageTools.Permissions.Effect.PackageWrite)
+              LanguageTools.Permissions.Rule.Effect(LanguageTools.Permissions.Effect.DbRead)
+              LanguageTools.Permissions.Rule.Effect(LanguageTools.Permissions.Effect.DbWrite)
               LanguageTools.Permissions.Rule.Effect(LanguageTools.Permissions.Effect.Runtime) ]
 
         Ok({ policy with allow = Stdlib.List.concat(policy.allow, rules) })

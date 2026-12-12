@@ -252,7 +252,9 @@ let writeTypeReference
     w.Write 15uy
     writeTypeReference mode w key
     writeTypeReference mode w value
-  // 16 was TDB, retired with user datastores
+  | PT.TDB inner ->
+    w.Write 16uy
+    writeTypeReference mode w inner
   | PT.TDateTime -> w.Write 17uy
   | PT.TChar -> w.Write 18uy
   | PT.TUuid -> w.Write 19uy

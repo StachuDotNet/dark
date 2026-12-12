@@ -727,3 +727,21 @@ test formatsAFileWithoutAModuleHeader =
       (
         "let f(x: Int64): Int64 =\n  x + 1\n\n\nlet g(x: Int64): Int64 =\n  f(x) * 2\n",
         [])))
+
+
+val datastore =
+  """module Darklang.Tests.FormatSample
+
+type Row =
+  { name: String }
+
+
+[<DB>]
+type Rows = Row
+"""
+
+
+test keepsADatastoresAttribute =
+  LanguageTools.Formatter.source(SCM.Branch.mainBranchId, 100, datastore)
+  |> Stdlib.Result.map(fun f -> f.text)
+  |> Stdlib.Test.equal(Ok(datastore))

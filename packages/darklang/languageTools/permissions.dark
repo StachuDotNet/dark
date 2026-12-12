@@ -83,6 +83,10 @@ type Effect =
   /// Using a secret's value: sending it in a request, or signing with it.
   | Secret
 
+  | DbRead
+
+  | DbWrite
+
   /// Starting a process beside this one (`Exec.spawn`); it runs under the spawner's access.
   /// Not a permission: no rule grants or denies it.
   | Concurrency
@@ -234,6 +238,8 @@ val effectCases =
     (Effect.TraceRead, "TraceRead", "trace-read")
     (Effect.TraceWrite, "TraceWrite", "trace-write")
     (Effect.Secret, "Secret", "secret")
+    (Effect.DbRead, "DbRead", "db-read")
+    (Effect.DbWrite, "DbWrite", "db-write")
     (Effect.Concurrency, "Concurrency", "concurrency")
     (Effect.Runtime, "Runtime", "runtime")
     (Effect.Native, "Native", "native")

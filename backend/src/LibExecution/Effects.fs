@@ -29,6 +29,10 @@ type Effect =
   /// Using a secret's value (`Stdlib.Secret`): sending it in a request, or signing with it. The
   /// value never reaches Dark code, and a grant names the secret.
   | Secret
+  /// Reading the rows of this instance's user datastores.
+  | DbRead
+  /// Writing or deleting those rows.
+  | DbWrite
   /// Starting a process that runs beside this one (`Exec.spawn`). Information, not a permission:
   /// the child runs under the spawner's access, so a grant would give it nothing.
   | Concurrency
@@ -72,6 +76,8 @@ let name (effect : Effect) : string =
   | Effect.TraceRead -> "trace-read"
   | Effect.TraceWrite -> "trace-write"
   | Effect.Secret -> "secret"
+  | Effect.DbRead -> "db-read"
+  | Effect.DbWrite -> "db-write"
   | Effect.Concurrency -> "concurrency"
   | Effect.Runtime -> "runtime"
   | Effect.Native -> "native"
@@ -98,6 +104,8 @@ let caseName (effect : Effect) : string =
   | Effect.TraceRead -> "TraceRead"
   | Effect.TraceWrite -> "TraceWrite"
   | Effect.Secret -> "Secret"
+  | Effect.DbRead -> "DbRead"
+  | Effect.DbWrite -> "DbWrite"
   | Effect.Concurrency -> "Concurrency"
   | Effect.Runtime -> "Runtime"
   | Effect.Native -> "Native"
@@ -129,6 +137,8 @@ let all : List<Effect> =
     Effect.TraceRead
     Effect.TraceWrite
     Effect.Secret
+    Effect.DbRead
+    Effect.DbWrite
     Effect.Concurrency
     Effect.Runtime
     Effect.Native
@@ -175,6 +185,8 @@ let isRead (effect : Effect) : bool =
   | Effect.PackageWrite
   | Effect.TraceWrite
   | Effect.Secret
+  | Effect.DbRead
+  | Effect.DbWrite
   | Effect.Concurrency
   | Effect.Runtime
   | Effect.Native
@@ -223,6 +235,8 @@ let isScoped (effect : Effect) : bool =
   | Effect.PackageWrite
   | Effect.TraceRead
   | Effect.TraceWrite
+  | Effect.DbRead
+  | Effect.DbWrite
   | Effect.Concurrency
   | Effect.Runtime
   | Effect.Native

@@ -26,6 +26,7 @@ let inName(n: ProgramTypes.NameResolution<'a>): List<String> =
 let inTypeRef(t: ProgramTypes.TypeReference): List<String> =
   match t with
   | TStream(inner) -> inTypeRef(inner)
+  | TDB(inner) -> inTypeRef(inner)
   | TList(inner) -> inTypeRef(inner)
   | TDict(key, value) -> Stdlib.List.concat(inTypeRef(key), inTypeRef(value))
   | TTuple(first, second, rest) ->

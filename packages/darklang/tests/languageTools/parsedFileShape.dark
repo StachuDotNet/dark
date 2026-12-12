@@ -61,6 +61,9 @@ test moduleHeadedFiles =
 
       // a type under an attribute the parser does not know still lands
       shape("module Darklang.Foo\n\n[<Nonsense>] type Counter = Int64")
+      |> Stdlib.Test.equal((1, 0))
+
+      shape("module Darklang.Foo\n\n[<DB>] type Counter = Int64")
       |> Stdlib.Test.equal((1, 0)) ])
 
 

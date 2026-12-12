@@ -217,6 +217,7 @@ let tooDeep(body: ProgramTypes.Expr): Option<Model.Finding> =
 let typeChildren(typ: ProgramTypes.TypeReference): List<ProgramTypes.TypeReference> =
   match typ with
   | TStream(inner) -> [ inner ]
+  | TDB(inner) -> [ inner ]
   | TList(inner) -> [ inner ]
   | TDict(key, value) -> [ key, value ]
   | TTuple(first, second, rest) -> Stdlib.List.concat([ first, second ], rest)

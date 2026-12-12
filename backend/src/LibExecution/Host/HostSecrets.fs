@@ -121,4 +121,5 @@ let hostAllowed (hosts : List<string>) (host : string) : bool =
 
 /// Version <param number> of <param name>, if it is still kept.
 let find (name : string) (number : int64) (vault : Vault) : Option<Version> =
-  Map.tryFind name vault |> Option.bind (List.tryFind (fun v -> v.number = number))
+  Map.tryFind name vault
+  |> Option.bind (List.tryFind (fun v -> v.number = number))

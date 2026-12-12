@@ -278,6 +278,8 @@ type TypeReference =
 
   | TFn(List<TypeReference>, TypeReference)
 
+  | TDB(TypeReference)
+
 
 type LetPattern =
   | LPUnit(ID)

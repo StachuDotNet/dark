@@ -141,6 +141,7 @@ module Value =
       RecordFields.fold (fun n _ v -> n + literalSize v) 0L fields
     | DEnum(_, _, _, _, fields) -> List.sumBy literalSize fields
     | DApplicable _
+    | DDB _
     | DStream _
     | DPromise _ -> 0L
 
@@ -322,7 +323,8 @@ module Bytes =
       | RT.DStr _
       | RT.DDateTime _
       | RT.DUuid _
-      | RT.DApplicable _ -> acc
+      | RT.DApplicable _
+      | RT.DDB _ -> acc
       | RT.DList(_, RT.Items(items)) -> items |> List.fold go acc
       | RT.DTuple(a, b, rest) ->
         let acc = go acc a

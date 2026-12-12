@@ -91,6 +91,8 @@ type Ty =
 
   | TStream(Ty)
 
+  | TDB(Ty)
+
   | TList(Ty)
 
   | TTuple(Ty, Ty, List<Ty>)

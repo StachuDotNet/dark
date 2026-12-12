@@ -120,7 +120,9 @@ let private hashCoupledSurvivors =
     // make a row describe something that did not happen. And it belongs to a trace, which
     // outlives its code like the rows above.
     "trace_blobs"
-    "type_checked" ] // content-addressed cache: a clean result stays clean
+    "type_checked" // content-addressed cache: a clean result stays clean
+    // data, not code: a datastore row keeps the hash of the type it was written as
+    "user_rows" ]
 
 
 let hashCoupledTablesAreClassified =

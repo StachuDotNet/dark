@@ -27,6 +27,8 @@ type IssueCode =
   | UnwrapRequiresFunction
   | PackageExpression
   | TestAssertion
+  | DBMode
+  | DBShape
   | TestMode
   | ImplMethods
   | BuiltinTypeName
@@ -45,6 +47,8 @@ module IssueCode =
     | EmptyRecordUpdate -> "VALIDATION-RECORD-UPDATE"
     | PackageExpression -> "VALIDATION-PACKAGE-EXPR"
     | TestAssertion -> "VALIDATION-TEST-ASSERTION"
+    | DBMode -> "VALIDATION-DB-MODE"
+    | DBShape -> "VALIDATION-DB-SHAPE"
     | TestMode -> "VALIDATION-TEST-MODE"
     | ImplMethods -> "VALIDATION-IMPL-METHODS"
     | BuiltinTypeName -> "VALIDATION-BUILTIN-TYPE-NAME"
@@ -393,6 +397,14 @@ let rec private declarationStructureIssues
          | WT.IAlias _ -> []))
   | WT.DModule modul -> modul.declarations |> List.collect declarationStructureIssues
   | WT.DExpr expr -> exprIssues false expr
+  | WT.DTypeDB typ ->
+    match typ.definition with
+    | WT.TDAlias _ when List.isEmpty typ.typeParams -> []
+    | _ ->
+      [ issue
+          typ.range
+          DBShape
+          "[<DB>] names its row type: `[<DB>] type Signups = Signup`" ]
   | WT.DAssertion test ->
     let expectedIssues =
       match test.expected with
@@ -444,6 +456,15 @@ let rec private declarationPurposeIssues
           TestAssertion
           "Test expressions must use 'actual = expected'" ]
     | Script -> []
+  | WT.DTypeDB typ ->
+    match mode with
+    | Test
+    | Package -> []
+    | Script ->
+      [ issue
+          typ.range
+          DBMode
+          "[<DB>] declarations are only allowed in test and package files" ]
   | WT.DAssertion test ->
     match mode with
     | Test -> []

@@ -169,6 +169,7 @@ let dvalToExprWith(
   | DDateTime(_) -> Error("DateTime has no literal expression (build one with Stdlib.DateTime)")
   | DUuid(_) -> Error("Uuid has no literal expression (parse one with Stdlib.Uuid.parse)")
   | DApplicable(_) -> Error("a function value has no source expression")
+  | DDB(_, _) -> Error("a database reference has no source expression")
   | DBytes(b) -> bytes(b)
   | DStreamStub(_) -> Error("a stream has no literal expression")
 

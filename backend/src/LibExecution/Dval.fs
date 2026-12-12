@@ -314,7 +314,8 @@ let rec isPersistable (dv : Dval) : bool =
   | DStr _
   | DDateTime _
   | DUuid _
-  // DApplicable serializes successfully: a lambda stores its instruction stream.
+  // a DB handle is stored as its name
+  | DDB _
   | DBytes(Persistent _) -> true
 
   // A NAMED fn survives being stored: it is a name, and any process can resolve it. A lambda does
@@ -378,6 +379,7 @@ let rec nonPersistableReason (dv : Dval) : Option<string> =
 let rec isInertData (dv : Dval) : bool =
   match dv with
   | DApplicable _
+  | DDB _
   | DStream _
   | DPromise _ -> false
 
@@ -537,6 +539,8 @@ let rec equals (a : Dval) (b : Dval) : bool =
     | AppNamedFn a, AppNamedFn b -> a = b
     | _ -> false
 
+  | DDB(a, _), DDB(b, _) -> a = b
+
   | DBytes refA, DBytes refB -> refA.Equals refB
 
   | DStream a, DStream b -> System.Object.ReferenceEquals(a, b)
@@ -573,6 +577,7 @@ let rec equals (a : Dval) (b : Dval) : bool =
   | DRecord _, _
   | DEnum _, _
   | DApplicable _, _
+  | DDB _, _
   | DBytes _, _
   | DStream _, _
   | DPromise _, _ -> false
@@ -676,6 +681,9 @@ let private tryHashLeaf (value : Dval) : ValueOption<int> =
       true
     | DBytes bytes ->
       code.Add bytes
+      true
+    | DDB(name, _) ->
+      code.Add name
       true
     | DApplicable(AppLambda lambda) ->
       code.Add lambda.exprId
@@ -833,6 +841,7 @@ let rec toDebugString (dv : Dval) : string =
   | DEnum(_, _, _, caseName, []) -> caseName
   | DEnum(_, _, _, caseName, fields) -> $"{caseName}({join fields})"
   | DApplicable _ -> "<fn>"
+  | DDB(name, _) -> $"<db {name}>"
   | DBytes _ -> "<bytes>"
   | DStream _ -> "<stream>"
   | DPromise _ -> "<promise>"

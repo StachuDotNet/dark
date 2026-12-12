@@ -53,6 +53,7 @@ val knownGroups =
     ("host", "Host")
     ("exec", "Exec")
     ("local", "Local DB")
+    ("db", "Datastores")
     ("config", "Config")
     ("pm", "Package Manager")
     ("scm", "SCM")

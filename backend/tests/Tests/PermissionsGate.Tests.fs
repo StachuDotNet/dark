@@ -44,6 +44,29 @@ let private expectNotDenied (actual : RT.ExecutionResult) =
     Expect.isFalse (msg.Contains "permission denied") "the gate must not deny"
   | _ -> ()
 
+// `dbCount` / `dbDeleteAll` on a datastore named "Signups".
+let private dbCall (name : string) =
+  let db =
+    eApply (eBuiltinFn "dbNamed" 0) [ PT.TUnit ] [ eStr [ strText "Signups" ] ]
+  eApply (eBuiltinFn name 0) [ PT.TUnit ] [ db ]
+  |> PT2RT.Expr.toRT Map.empty 0 None
+
+let datastoreReadDenied =
+  testTask "reading a datastore needs db-read" {
+    let exeState = executionStateFor TestValues.pm false
+    let! actual =
+      LibExecution.Execution.executeExpr (denyAll exeState) (dbCall "dbCount")
+    expectDenied [ "db-read" ] actual
+  }
+
+let datastoreWriteDenied =
+  testTask "writing a datastore needs db-write" {
+    let exeState = executionStateFor TestValues.pm false
+    let! actual =
+      LibExecution.Execution.executeExpr (denyAll exeState) (dbCall "dbDeleteAll")
+    expectDenied [ "db-write" ] actual
+  }
+
 let private dummyVM () =
   RT.VMState.createWithoutTLID
     { registerCount = 1; instructions = [ RT.LoadVal(0, RT.DUnit) ]; resultIn = 0 }
@@ -843,6 +866,8 @@ let tests =
       allowed
       nativeDenied
       nativeAllowedByAllowAll
+      datastoreReadDenied
+      datastoreWriteDenied
       newRunPolicyDenies
       namedApprovalSuppliesMissingAccess
       identicalAliasDoesNotInheritApproval

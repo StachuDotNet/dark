@@ -385,6 +385,7 @@ module Expect =
     | DDateTime _
     | DUuid _
     | DApplicable _
+    | DDB _
     | DBytes _
     | DStream _
     | DPromise _ -> true
@@ -592,6 +593,7 @@ module Expect =
       | DRecord _, _
       | DEnum _, _
       | DApplicable _, _
+      | DDB _, _
       | DBytes _, _
       | DStream _, _
       | DPromise _, _ -> check path actual expected
@@ -1033,6 +1035,7 @@ let interestingDvals () : List<string * RT.Dval * RT.TypeReference> =
     ("true", DBool true, TBool)
     ("false", DBool false, TBool)
     ("unit", DUnit, TUnit)
+    ("datastore", DDB("Visitors", ValueType.Known KTInt64), TDB TInt64)
     // Ephemeral blobs are intentionally excluded here — the Dval
     // binary serializer raises on them; promote to Persistent first.
     ("blob_persistent",

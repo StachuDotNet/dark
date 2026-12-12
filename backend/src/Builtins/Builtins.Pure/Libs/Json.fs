@@ -457,6 +457,7 @@ and private writeValue
 
   // Not supported
   | DApplicable _
+  | DDB _
   | DBytes _
   | DStream _
   | DPromise _ -> raise (CannotSerialize dv)
@@ -993,7 +994,8 @@ let parse
     | TVariable _, _
     | TFn _, _
     | TBytes, _
-    | TStream _, _ -> raiseError (ParseError.UnsupportedType typ)
+    | TStream _, _
+    | TDB _, _ -> raiseError (ParseError.UnsupportedType typ)
 
 
     // exhaust TypeReferences
@@ -1470,6 +1472,40 @@ let fns () : List<BuiltInFn> =
         | _ -> incorrectArgs ())
       previewable = Pure
       callEffects = Set.empty
+      deprecated = NotDeprecated }
+
+
+    { name = fn "jsonCheck" 0
+      typeParams = []
+      parameters =
+        [ Param.make
+            "type"
+            (TCustomType(NR.ok (RT2DT.TypeReference.typeName ()), []))
+            ""
+          Param.make "json" TString "" ]
+      returnType =
+        TypeReference.result TUnit (TCustomType(NR.ok (ParseError.typeName ()), []))
+      description =
+        "Whether <param json> parses as <param type>, as `Json.parse` would read it, and if not, why not. For a type known only when the program runs, such as one just saved."
+      fn =
+        (function
+        | exeState, vm, [], [| typ; DString arg |] ->
+          let typ = RT2DT.TypeReference.fromDT typ
+          let errType = KTCustomType(ParseError.typeName (), []) |> VT.known
+          let finish result =
+            match result with
+            | Ok _ -> TypeChecker.DvalCreator.Result.ok VT.unit errType DUnit
+            | Error e ->
+              TypeChecker.DvalCreator.Result.error
+                VT.unit
+                errType
+                (ParseError.toDT e)
+          match parseText arg with
+          | Error e -> finish (Error e)
+          | Ok root -> parseThen exeState vm typ root finish
+        | _ -> incorrectArgs ())
+      previewable = Pure
+      callEffects = set [ LibExecution.Effects.Effect.Raise ]
       deprecated = NotDeprecated } ]
 
 

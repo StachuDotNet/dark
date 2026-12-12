@@ -1,0 +1,79 @@
+module Darklang.Stdlib.DB.Tests.RowTypes
+
+// A save of a row type keeps the rows of its datastores readable. Each test authors its row
+// type and datastore under `Tests` in its own copy of the store, and writes rows as `Entry`,
+// the same shape, so the same type hash.
+
+type Entry =
+  { entrant: String }
+
+
+let author(m: String, source: String): Stdlib.Result.Result<Unit, String> =
+  SCM.Tests.Authoring.author(m, source)
+
+
+/// `Tests.<m>.Rows` over `Tests.<m>.Row`, committed, with two rows.
+let plant(m: String): Unit =
+  let _ = author(m, "type Row = { entrant: String }\n\n[<DB>]\ntype Rows = Row")
+  let _ = SCM.PackageOps.commitDraft(SCM.Tests.Authoring.main(), "rows")
+  let rows = Stdlib.DB.named<Entry>($"Tests.{m}.Rows")
+  let _ = Stdlib.DB.set(rows, "a", Entry { entrant = "Ada" })
+  Stdlib.DB.set(rows, "b", Entry { entrant = "Bob" })
+
+
+test aFieldRowsLackIsRefused =
+  let _ = plant("DbSchema")
+  match author("DbSchema", "type Row = { entrant: String, age: Int64 }") with
+  | Ok(_) -> Stdlib.Test.fail("saved a type its rows would not read as")
+  | Error(e) ->
+    Stdlib.String.contains(
+      e,
+      "Tests.DbSchema.Row: 2 of its 2 stored rows would not read")
+    |> Stdlib.Test.equal(true)
+
+
+test anOptionalFieldIsFineAndTheNextChangeIsCheckedToo =
+  let _ = plant("DbSchema")
+  let optional =
+    author(
+      "DbSchema",
+      "type Row = { entrant: String, age: Darklang.Stdlib.Option.Option<Int64> }")
+
+  let required =
+    author(
+      "DbSchema",
+      "type Row = { entrant: String, age: Darklang.Stdlib.Option.Option<Int64>, team: String }")
+    |> Stdlib.Result.isError
+
+  (optional, required) |> Stdlib.Test.equal((Ok(), true))
+
+
+test anyChangeWithNoRowsIsFine =
+  let _ =
+    author(
+      "DbSchema",
+      "type Row = { entrant: String }\n\n[<DB>]\ntype Rows = Row")
+
+  author("DbSchema", "type Row = { entrant: String, age: Int64 }")
+  |> Stdlib.Test.equal(Ok())
+
+
+test aDiscardedChangeStillGuardsTheRows =
+  let _ = plant("DbStranding")
+  let _ =
+    author(
+      "DbStranding",
+      "type Row = { entrant: String, age: Darklang.Stdlib.Option.Option<Int64> }")
+
+  let _ = SCM.PackageOps.discardDraftName("Tests", [ "DbStranding" ], "Row")
+  author("DbStranding", "type Row = { entrant: String, team: String }")
+  |> Stdlib.Result.isError
+  |> Stdlib.Test.equal(true)
+
+
+// `Tests.DbSchema.Row` has the same shape, so the same hash; its change is not this datastore's
+test aSameShapedTypeElsewhereIsNotGuarded =
+  let _ = author("DbSchema", "type Row = { entrant: String }")
+  let _ = plant("DbStranding")
+  author("DbSchema", "type Row = { entrant: String, age: Int64 }")
+  |> Stdlib.Test.equal(Ok())

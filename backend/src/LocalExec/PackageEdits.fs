@@ -172,7 +172,8 @@ let private parse (path : string) (text : string) : List<string> * List<Decl> =
             match d with
             | WT.DFunction f -> "fn", f.name.name, f.range
             | WT.DValue v -> "value", v.name.name, v.range
-            | WT.DType t -> "type", t.name.name, t.range
+            | WT.DType t
+            | WT.DTypeDB t -> "type", t.name.name, t.range
             | WT.DTest t -> "test", t.name.name, t.range
             | WT.DTrait t -> "trait", t.name.name, t.range
             | WT.DImpl i ->

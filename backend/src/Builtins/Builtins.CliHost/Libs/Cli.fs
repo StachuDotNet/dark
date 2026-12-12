@@ -1068,7 +1068,8 @@ let private meetsOtherNumbers
       | PT.TBigInt
       | PT.TFloat32 -> true
       | PT.TStream t
-      | PT.TList t -> go seen (Declared t :: rest)
+      | PT.TList t
+      | PT.TDB t -> go seen (Declared t :: rest)
       | PT.TTuple(a, b, more) -> go seen (List.map Declared (a :: b :: more) @ rest)
       | PT.TDict(k, v) -> go seen (Declared k :: Declared v :: rest)
       | PT.TFn(args, ret) ->
