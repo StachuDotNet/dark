@@ -484,7 +484,10 @@ function paint(id, v){
   const item = focused && v.menu[v.menuIndex];
   if(item && item.detail){
     if(!doc){ doc = document.createElement("div"); doc.className = "documentation-box absolute bottom-full left-0 w-[calc(100%-1.25rem)] py-1.5 px-2.5 bg-sidebar-bg text-xs text-white1 break-words font-text"; tl.prepend(doc) }
-    doc.innerHTML = '<div class="flex justify-between items-center mb-2"><span class="text-grey3 text-xs text-ellipsis w-max overflow-hidden whitespace-nowrap">'+esc(item.label)+'</span></div>'+esc(item.detail);
+    // as Classic's: the name, its description, then its signature
+    doc.innerHTML = '<div class="flex justify-between items-center mb-2"><span class="text-grey3 text-xs text-ellipsis w-max overflow-hidden whitespace-nowrap">'+esc(item.label)+'</span></div>'
+      + (item.doc ? '<div class="mb-2">'+esc(item.doc)+'</div>' : '')
+      + (item.detail ? '<div class="text-grey3 font-code">'+esc(item.detail)+'</div>' : '');
   } else if(doc) doc.remove();
   if(v.output && !isValue) showOut(id, v.saved, v.output.trim());
 }

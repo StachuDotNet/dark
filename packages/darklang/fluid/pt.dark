@@ -2028,6 +2028,23 @@ let fnNameNode(name: String, hash: String): Node =
   Node.make(exprKind("EFnName"), [ text("name", name), text("_hash", hash) ])
 
 
+/// A parameter's hole: its name, and its type when that type names no type variable, so what goes
+/// there can be ranked by it (and a number typed there gets the parameter's width).
+let argExpect(p: LanguageTools.ProgramTypes.PackageFn.Parameter): Expect =
+  if PrettyPrinter.ProgramTypes.typeVariables([], p.typ) == [] then
+    { exprExpect(p.name) with typ = Some(p.typ) }
+  else
+    exprExpect(p.name)
+
+
+/// `(String, String) -> String`: a function's parameter types and return type, as Classic's menu
+/// showed them.
+let signatureText(fn: LanguageTools.ProgramTypes.PackageFn.PackageFn): String =
+  let ctx = PrettyPrinter.ProgramTypes.Context.forModule(SCM.Branch.mainBranchId, [])
+  let ty = fun t -> PrettyPrinter.ProgramTypes.typeReference(ctx, t)
+  "(" + Stdlib.String.join(fn.parameters |> Stdlib.List.map(fun p -> ty(p.typ)), ", ") + ") -> " + ty(fn.returnType)
+
+
 /// A call with one hole per parameter, labelled by the parameter's name.
 let applyNode(fn: LanguageTools.ProgramTypes.PackageFn.PackageFn, name: String): Node =
   let hash = LanguageTools.ProgramTypes.hashToString(fn.hash)
@@ -2040,7 +2057,7 @@ let applyNode(fn: LanguageTools.ProgramTypes.PackageFn.PackageFn, name: String):
         (
           "args",
           Field.Many(
-            params |> Stdlib.List.map(fun p -> Slot.Empty(exprExpect(p.name))),
+            params |> Stdlib.List.map(fun p -> Slot.Empty(argExpect(p))),
             exprExpect("arg"))) ])
 
 
@@ -2055,7 +2072,7 @@ let pipeCallNode(fn: LanguageTools.ProgramTypes.PackageFn.PackageFn, name: Strin
       (
         "args",
         Field.Many(
-          rest |> Stdlib.List.map(fun p -> Slot.Empty(exprExpect(p.name))),
+          rest |> Stdlib.List.map(fun p -> Slot.Empty(argExpect(p))),
           exprExpect("arg"))) ])
 
 
@@ -2146,12 +2163,26 @@ let rankedNames(
   |> Stdlib.List.take(n)
 
 
-/// The best few functions for what was typed: full name and signature.
-let fnHits(typed: String, fns: List<(String * LanguageTools.ProgramTypes.Hash)>): List<(String * LanguageTools.ProgramTypes.PackageFn.PackageFn)> =
-  rankedNames(typed, maxSearchCandidates, fns, fun h -> LanguageTools.PackageManager.Function.locations(SCM.Branch.mainBranchId, h))
-  |> Stdlib.List.filterMap(fun item ->
-    let (name, hash) = item
-    LanguageTools.PackageManager.Function.getSignature(hash) |> Stdlib.Option.map(fun fn -> (name, fn)))
+/// The best few functions for what was typed: full name and signature. When the hole's type is known,
+/// the ones returning it come first (from a wider pool of name matches), as Classic's menu did.
+let fnHits(
+  typed: String,
+  want: Option<LanguageTools.ProgramTypes.TypeReference>,
+  fns: List<(String * LanguageTools.ProgramTypes.Hash)>)
+  : List<(String * LanguageTools.ProgramTypes.PackageFn.PackageFn)> =
+  let pool = if want == None then maxSearchCandidates else maxSearchCandidates * 4
+  let found =
+    rankedNames(typed, pool, fns, fun h -> LanguageTools.PackageManager.Function.locations(SCM.Branch.mainBranchId, h))
+    |> Stdlib.List.filterMap(fun item ->
+      let (name, hash) = item
+      LanguageTools.PackageManager.Function.getSignature(hash) |> Stdlib.Option.map(fun fn -> (name, fn)))
+
+  match want with
+  | None -> found
+  | Some(t) ->
+    let fits = found |> Stdlib.List.filter(fun hit -> (Stdlib.Tuple2.second(hit)).returnType == t)
+    let rest = found |> Stdlib.List.filter(fun hit -> (Stdlib.Tuple2.second(hit)).returnType != t)
+    Stdlib.List.concat(fits, rest) |> Stdlib.List.take(maxSearchCandidates)
 
 
 /// The best few values for what was typed: full name and hash.
@@ -2573,10 +2604,10 @@ let completeExpr(e: Expect, typed: String): List<Candidate> =
   else
     let (fnNames, valueNames) = searchNamesFor(typed)
     let fns =
-      fnHits(typed, fnNames)
+      fnHits(typed, e.typ, fnNames)
       |> Stdlib.List.map(fun hit ->
         let (name, fn) = hit
-        Spec.candidate(displayName(name), paramSummary(fn), applyNode(fn, name)))
+        { Spec.candidate(displayName(name), signatureText(fn), applyNode(fn, name)) with doc = fn.description })
 
     let values =
       valueHits(typed, valueNames)
@@ -2619,10 +2650,10 @@ let completePipeStep(e: Expect, typed: String): List<Candidate> =
   if Stdlib.Bool.not(shouldSearch(typed)) || (looksLikeATypeName(typed) && namesAModule(typed)) then
     []
   else
-    fnHits(typed, Stdlib.Tuple2.first(searchNamesFor(typed)))
+    fnHits(typed, None, Stdlib.Tuple2.first(searchNamesFor(typed)))
     |> Stdlib.List.map(fun hit ->
       let (name, fn) = hit
-      Spec.candidate(displayName(name), paramSummary(fn), pipeCallNode(fn, name)))
+      { Spec.candidate(displayName(name), signatureText(fn), pipeCallNode(fn, name)) with doc = fn.description })
 
 
 /// An identifier typed into an expression hole is a variable once the user types past it.

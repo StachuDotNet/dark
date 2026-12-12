@@ -60,7 +60,8 @@ type Run =
 
 type Item =
   { label: String
-    detail: String }
+    detail: String
+    doc: String }
 
 
 /// What the page paints after each key.
@@ -612,11 +613,11 @@ let view(id: String, s: Session, st: Darklang.Fluid.Editor.State, saved: Bool, o
         if st.paletteOpen then
           Darklang.Fluid.Editor.visibleActions(st)
           |> Stdlib.List.take(12)
-          |> Stdlib.List.map(fun a -> Item { label = a.name, detail = a.doc })
+          |> Stdlib.List.map(fun a -> Item { label = a.name, detail = a.doc, doc = "" })
         else if st.menuDismissed then
           []
         else
-          st.menu |> Stdlib.List.take(12) |> Stdlib.List.map(fun c -> Item { label = c.label, detail = c.detail })
+          st.menu |> Stdlib.List.take(12) |> Stdlib.List.map(fun c -> Item { label = c.label, detail = c.detail, doc = c.doc })
       menuIndex = if st.paletteOpen then st.paletteIndex else st.completionIndex
       palette = st.paletteOpen
       paletteFilter = st.paletteFilter

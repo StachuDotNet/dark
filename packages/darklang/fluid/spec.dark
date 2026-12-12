@@ -188,7 +188,10 @@ type Candidate =
     /// "start the next item" rather than "take the first entry" -- otherwise a bare Enter built a `let`.
     /// A candidate that came from `offers` is not that: the cases of the enum you are actually matching
     /// are a specific answer to a specific document, and Enter takes it.
-    fromContext: Bool }
+    fromContext: Bool
+
+    /// What it is, for a docs panel beside the menu: a function's description. Often empty.
+    doc: String }
 
 
 /// What typing a character into a hole creates.
@@ -695,6 +698,7 @@ module Spec =
         valid = Validity.Valid
         node = node
         fromContext = false
+        doc = ""
         keyword = true
         takesSpace = true }
 
@@ -717,6 +721,7 @@ module Spec =
         valid = Validity.Valid
         node = node
         fromContext = false
+        doc = ""
         keyword = true
         takesSpace = false }
 
@@ -728,6 +733,7 @@ module Spec =
         valid = Validity.Valid
         node = node
         fromContext = false
+        doc = ""
         keyword = false
         takesSpace = false }
 
@@ -740,6 +746,7 @@ module Spec =
         valid = Validity.Valid
         node = node
         fromContext = true
+        doc = ""
         keyword = true
         takesSpace = true }
 
