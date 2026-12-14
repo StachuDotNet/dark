@@ -1,0 +1,697 @@
+/// One exchange between a store and the hub it syncs through, as decisions over records: what each
+/// side says, what the hub answers, and how the store catches up both ways. No transport here: the
+/// client hands `exchange` a function that delivers a `Call` and brings back the `Reply`, and the hub
+/// answers each call with `welcome`, `pushed` and `pulled` over the record it keeps for that store.
+///
+/// Every step can be cut short and run again. Applying is one transaction, a cursor moves only once
+/// what it covers is applied, and applying the same changes twice changes nothing, so an exchange
+/// that dies midway resumes where its cursors say, and one that is repeated costs bytes, not
+/// correctness.
+module Darklang.Sync.Session
+
+/// The shape of what two stores say to each other. Each side refuses another.
+val format = "2"
+
+
+/// The furthest two clocks may disagree. A name both stores moved goes to the later stamp, so a
+/// machine whose clock is far off would win every such name.
+val maxSkewSeconds = 300
+
+
+/// How many journal entries one page of changes carries, so no request grows with the store.
+val pageSize = 2000
+
+
+/// What a build speaks: the sync wire, the ops it writes, how it hashes content, and the commit it
+/// was built from, which names a side to a person.
+type Versions =
+  { wire: String
+    ops: Int64
+    hashes: String
+    build: String }
+
+
+let versions(): Versions =
+  let f = Store.formats()
+  Versions
+    { wire = format, ops = f.ops, hashes = f.hashes, build = Cli.Installation.Helpers.buildHash() }
+
+
+/// Why two builds can't sync, or None when they can. Both sides ask it of the other.
+let mismatch(here: Versions, there: Versions): Option<String> =
+  if here.wire != there.wire then
+    Some($"sync format {there.wire} there, {here.wire} here")
+  else if here.ops != there.ops then
+    Some(
+      $"ops written in format {Stdlib.display(there.ops)} there, {Stdlib.display(here.ops)} here")
+  else if here.hashes != there.hashes then
+    Some("code hashes differently there")
+  else
+    None
+
+
+/// What a store says first.
+type Hello =
+  { versions: Versions
+
+    /// Its instance id, and the name a person reads.
+    id: String
+
+    name: String
+
+    /// Its clock, in seconds.
+    now: Int64 }
+
+
+/// What the hub answers.
+type Welcome =
+  { versions: Versions
+
+    id: String
+
+    name: String
+
+    now: Int64
+
+    /// The token only reads: nothing the store sends is taken.
+    readOnly: Bool
+
+    /// How far into the store's journal the hub holds everything; None the first time.
+    received: Option<Store.Cursor>
+
+    /// Where the hub stands.
+    cursor: Store.Cursor }
+
+
+/// Why the hub turned a store away.
+type Refusal =
+  /// It is a build the hub can't sync with; <param hub> is what the hub speaks.
+  | Versions(hub: Versions)
+
+  /// Its clock is this far off the hub's, in seconds.
+  | Clock(skewSeconds: Int64)
+
+  /// No token, or one the hub does not know or has revoked.
+  | Token
+
+  /// The token only reads.
+  | ReadOnly
+
+  /// The store already syncs as someone else: its drafts go only to that person.
+  | Owner(person: String)
+
+  /// It sent something before saying hello.
+  | NoHello
+
+  /// What it sent did not apply.
+  | Apply(Store.Failure)
+
+  /// The hub couldn't read its store.
+  | Read(Store.Failure)
+
+
+/// A refusal that holds until a person acts: a new token, another build, a clock set right. The
+/// others clear by themselves on a later exchange.
+let lasting(r: Refusal): Bool =
+  match r with
+  | NoHello -> false
+  | Apply(_) -> false
+  | Read(_) -> false
+  | _ -> true
+
+
+type PushRequest =
+  { id: String
+    contact: Store.Contact
+    changes: Store.Changes }
+
+
+type Pushed =
+  { /// How far into the store's journal the hub now holds everything.
+    received: Store.Cursor
+
+    applied: Store.Applied }
+
+
+type PullRequest =
+  { id: String
+
+    /// How far into the hub's journal the store holds everything; None the first time, with what
+    /// it holds instead.
+    since: Option<Store.Cursor>
+
+    have: Option<Store.Holdings> }
+
+
+/// What the hub remembers about one store that syncs with it.
+type Peer =
+  { id: String
+
+    name: String
+
+    /// Whose store it is: a store belongs to the first person it syncs as.
+    person: String
+
+    /// How far into its journal the hub holds everything.
+    received: Option<Store.Cursor>
+
+    /// How far into the hub's journal it said it holds everything.
+    acked: Int64
+
+    /// How far into the hub's journal the last answer to its pull reached.
+    sent: Int64
+
+    /// When it last said hello, in seconds.
+    seenAt: Int64 }
+
+
+/// Who is asking the hub: the person its token names, and whether the token only reads.
+type Caller =
+  { person: String
+    readOnly: Bool }
+
+
+let now(): Int64 =
+  Stdlib.DateTime.toSeconds(Stdlib.DateTime.now())
+
+
+/// <param text>, which may hold what the other side said, without anything a terminal would act
+/// on.
+let shown(text: String): String =
+  text
+  |> Stdlib.String.toCodepoints
+  |> Stdlib.List.filterMap(fun n ->
+    let i = Stdlib.UInt32.toInt64(n)
+    if i < 32 || i >= 127 && i < 160 then
+      None
+    else
+      Stdlib.Char.fromCodepoint(n) |> Stdlib.Option.map(fun c -> Stdlib.display(c)))
+  |> Stdlib.String.join("")
+
+
+/// This store's instance id.
+let id(): String =
+  LanguageTools.LocalStore.configGet("instance.id") |> Stdlib.Option.withDefault("")
+
+
+/// What this store calls itself to the other side: its `instance.name`, else the machine's name.
+let name(): String =
+  match LanguageTools.LocalStore.configGet("instance.name") with
+  | Some(n) when Stdlib.String.trim(n) != "" -> n
+  | _ ->
+    match Stdlib.Cli.Sys.hostname() with
+    | Ok(h) -> h
+    | Error(_) -> Stdlib.String.first(id(), 8)
+
+
+let hello(): Hello =
+  Hello { versions = versions(), id = id(), name = name(), now = now() }
+
+
+/// Apply <param changes> here, recording the conflicts in them: names this store moved while the
+/// other store, <param incomingLabel>, moved them too.
+let receive(
+  changes: Store.Changes,
+  contact: Store.Contact,
+  localLabel: String,
+  incomingLabel: String)
+  : Result<Store.Applied, Store.Failure> =
+  Store.incoming(changes, contact)
+  |> Stdlib.Result.andThen(fun arrived ->
+    let found = Conflicts.find(arrived, localLabel, incomingLabel)
+    Store.apply(changes, found, contact))
+
+
+/// Changes that carry nothing at all.
+let isEmpty(c: Store.Changes): Bool =
+  Stdlib.List.isEmpty(c.entries)
+  && Stdlib.List.isEmpty(c.ops)
+  && Stdlib.List.isEmpty(c.commits)
+  && Stdlib.List.isEmpty(c.blobs)
+
+
+// The hub's side
+
+/// The hub's answer to <param h> from <param caller>, and the record it keeps for that store from
+/// now on. <param known> is that record, if the store has synced here before.
+let welcome(h: Hello, caller: Caller, known: Option<Peer>): Result<(Welcome * Peer), Refusal> =
+  let here = now()
+  let skew = Stdlib.abs(h.now - here)
+  let mine = versions()
+  if Stdlib.Option.isSome(mismatch(mine, h.versions)) then
+    Error(Refusal.Versions(mine))
+  else if skew > maxSkewSeconds then
+    Error(Refusal.Clock(skew))
+  else
+    let peer =
+      match known with
+      | Some(p) -> p
+      | None ->
+        Peer
+          { id = h.id
+            name = h.name
+            person = caller.person
+            received = None
+            acked = 0
+            sent = 0
+            seenAt = here }
+
+    if peer.person != caller.person then
+      Error(Refusal.Owner(peer.person))
+    else
+      match Store.cursor() with
+      | Error(e) -> Error(Refusal.Read(e))
+      | Ok(cursor) ->
+        let peer = { peer with name = shown(h.name), seenAt = here }
+        let w =
+          Welcome
+            { versions = mine
+              id = id()
+              name = name()
+              now = here
+              readOnly = caller.readOnly
+              received = peer.received
+              cursor = cursor }
+
+        Ok((w, peer))
+
+
+/// Take what a store sent. The record moves on only once it has applied.
+let pushed(
+  req: PushRequest,
+  caller: Caller,
+  known: Option<Peer>)
+  : Result<(Pushed * Peer), Refusal> =
+  match known with
+  | None -> Error(Refusal.NoHello)
+  | Some(peer) ->
+    if caller.readOnly then
+      Error(Refusal.ReadOnly)
+    else if peer.person != caller.person then
+      Error(Refusal.Owner(peer.person))
+    else
+      // What came from this store is what the hub knows it as, whatever the request says.
+      let changes = { req.changes with from = peer.id }
+      match receive(changes, req.contact, name(), peer.name) with
+      | Error(e) -> Error(Refusal.Apply(e))
+      | Ok(applied) ->
+        let received = req.changes.upTo
+        Ok(
+          (
+            Pushed { received = received, applied = applied },
+            { peer with received = Some(received) }))
+
+
+/// What a store lacks of the hub: one page past where it says it stands, or, the first time,
+/// everything it does not hold. Another person's drafts stay on the hub. <param others> are the
+/// records of every other store.
+let pulled(
+  req: PullRequest,
+  caller: Caller,
+  known: Option<Peer>,
+  others: List<Peer>)
+  : Result<(Store.Changes * Peer), Refusal> =
+  match known with
+  | None -> Error(Refusal.NoHello)
+  | Some(peer) ->
+    if peer.person != caller.person then
+      Error(Refusal.Owner(peer.person))
+    else
+      let skip =
+        others
+        |> Stdlib.List.filter(fun o -> o.person != caller.person)
+        |> Stdlib.List.map(fun o -> o.id)
+
+      match req.since with
+      | Some(since) ->
+        match Store.changesSince(since, peer.id, skip, pageSize) with
+        | Error(e) -> Error(Refusal.Read(e))
+        | Ok(changes) ->
+          let acked = Stdlib.max(peer.acked, since.journal)
+          Ok((changes, { peer with acked = acked, sent = changes.upTo.journal }))
+      | None ->
+        let have =
+          req.have
+          |> Stdlib.Option.withDefault(
+            Store.Holdings { ops = [], commits = [], branches = [], blobs = [], entries = [] })
+
+        match Store.changesFor(have, skip) with
+        | Error(e) -> Error(Refusal.Read(e))
+        | Ok(changes) -> Ok((changes, { peer with sent = changes.upTo.journal }))
+
+
+/// How far into this store's journal every store that still syncs holds everything: a store not
+/// heard from in a week no longer holds trimming back.
+let heldByAll(peers: List<Peer>): Int64 =
+  let cutoff = now() - 7 * 86400
+  peers
+  |> Stdlib.List.filter(fun p -> p.seenAt >= cutoff)
+  |> Stdlib.List.map(fun p -> p.acked)
+  |> Stdlib.List.min
+  |> Stdlib.Option.withDefault(0)
+
+
+// The store's side
+
+/// What a store remembers about the hub it syncs through.
+type Link =
+  { /// Where the hub is, as the person gave it.
+    hub: String
+
+    hubId: String
+
+    hubName: String
+
+    /// How far into the hub's journal this store holds everything.
+    received: Option<Store.Cursor>
+
+    /// How far into this store's journal the hub holds everything.
+    acked: Int64
+
+    /// Where this store's journal was last trimmed to.
+    trimmed: Int64
+
+    /// The store it was made for. A store put back from a backup is another store, and starts over.
+    store: String }
+
+
+let newLink(hub: String): Link =
+  Link
+    { hub = hub, hubId = "", hubName = hub, received = None, acked = 0, trimmed = 0, store = id() }
+
+
+/// One request to the hub.
+type Call =
+  | Hello(Hello)
+  | Have
+  | Push(PushRequest)
+  | Pull(PullRequest)
+
+
+/// The hub's answer to one.
+type Reply =
+  | Welcomed(Welcome)
+  | Holding(Store.Holdings)
+  | Took(Pushed)
+  | Sent(Store.Changes)
+
+
+/// Why an exchange stopped.
+type Problem =
+  | Refused(Refusal)
+
+  /// The hub could not be reached, or stopped answering.
+  | Unreachable(message: String)
+
+  /// The hub answered with something this store cannot read.
+  | Garbled(message: String)
+
+  /// What arrived did not apply here.
+  | NotApplied(Store.Failure)
+
+  /// This store couldn't be read.
+  | NotRead(Store.Failure)
+
+
+/// What went one way in an exchange.
+type Moved =
+  { ops: Int64
+
+    /// The names those ops bind or unbind, each once.
+    names: List<String>
+
+    /// Ops that went away (discards), commits, and conflicts settled.
+    dropped: Int64
+
+    commits: Int64
+
+    settled: Int64
+
+    /// Ops here waiting for definitions that haven't arrived, after the last page.
+    waiting: Int64 }
+
+
+let nothingMoved(): Moved =
+  Moved { ops = 0, names = [], dropped = 0, commits = 0, settled = 0, waiting = 0 }
+
+
+/// The names <param c>'s ops bind or unbind, each once.
+let namesIn(c: Store.Changes): List<String> =
+  c.ops
+  |> Stdlib.List.map(fun o ->
+    o.namings
+    |> Stdlib.List.map(fun n ->
+      if n.modules == "" then
+        $"{n.owner}.{n.name}"
+      else
+        $"{n.owner}.{n.modules}.{n.name}"))
+  |> Stdlib.List.flatten
+  |> Stdlib.List.unique
+
+
+/// <param m> and one more page of <param c>, of which <param applied> took hold.
+let more(m: Moved, c: Store.Changes, applied: Option<Store.Applied>): Moved =
+  match applied with
+  | Some(a) ->
+    Moved
+      { ops = m.ops + a.ops
+        names =
+          if a.ops == 0 then
+            m.names
+          else
+            Stdlib.List.unique(Stdlib.List.concat(m.names, namesIn(c)))
+        dropped = m.dropped + a.dropped
+        commits = m.commits + a.commits
+        settled = m.settled + a.settled
+        waiting = a.waiting }
+  | None ->
+    Moved
+      { ops = m.ops + Stdlib.List.length(c.ops)
+        names = Stdlib.List.unique(Stdlib.List.concat(m.names, namesIn(c)))
+        dropped = m.dropped
+        commits = m.commits + Stdlib.List.length(c.commits)
+        settled = m.settled
+        waiting = m.waiting }
+
+
+/// What one exchange did.
+type Outcome =
+  { link: Link
+
+    /// What the hub took from here, and what this store took from the hub.
+    sent: Moved
+
+    took: Moved
+
+    /// Conflicts recorded here for the first time.
+    conflicts: List<SCM.Conflicts.Conflict>
+
+    /// The hub only reads what this store has.
+    readOnly: Bool }
+
+
+let __unexpected(r: Reply): Problem =
+  let what =
+    match r with
+    | Welcomed(_) -> "a welcome"
+    | Holding(_) -> "holdings"
+    | Took(_) -> "a receipt"
+    | Sent(_) -> "changes"
+
+  Problem.Garbled($"the hub answered with {what}")
+
+
+/// The hub's answer to <param sent>: a receipt for exactly what was sent. A receipt for more or
+/// less isn't one this store can trust, and the work is sent again next time.
+let took(answer: Reply, sent: Store.Changes): Result<Pushed, Problem> =
+  match answer with
+  | Took(p) when p.received == sent.upTo -> Ok(p)
+  | Took(p) ->
+    Error(
+      Problem.Garbled(
+        $"the hub's receipt (up to {Stdlib.display(p.received.journal)}) doesn't match what was sent (up to {Stdlib.display(sent.upTo.journal)})"))
+  | other -> Error(__unexpected(other))
+
+
+/// Send everything here the hub lacks, a page at a time. Answers how far the hub now holds this
+/// store, and what went.
+let __push(
+  w: Welcome,
+  send: Call -> Result<Reply, Problem>)
+  : Result<(Store.Cursor * Moved), Problem> =
+  let me = id()
+  match Store.cursor() with
+  | Error(e) -> Error(Problem.NotRead(e))
+  | Ok(here) ->
+    // A cursor past where this store stands was handed out by a copy of it (a restored backup).
+    let received =
+      match w.received with
+      | Some(c) when c.journal <= here.journal -> Some(c)
+      | _ -> None
+
+    match received with
+    | None ->
+      match send(Call.Have) with
+      | Error(e) -> Error(e)
+      | Ok(Holding(have)) ->
+        match Store.changesFor(have, []) with
+        | Error(e) -> Error(Problem.NotRead(e))
+        | Ok(changes) ->
+          match send(
+                  Call.Push(
+                    PushRequest { id = me, contact = Store.Contact.First, changes = changes })) with
+          | Error(e) -> Error(e)
+          | Ok(answer) ->
+            took(answer, changes)
+            |> Stdlib.Result.map(fun p -> (p.received, more(nothingMoved(), changes, None)))
+      | Ok(other) -> Error(__unexpected(other))
+    | Some(since) -> __pushSince(since, w.id, send, nothingMoved())
+
+
+let __pushSince(
+  since: Store.Cursor,
+  hubId: String,
+  send: Call -> Result<Reply, Problem>,
+  sent: Moved)
+  : Result<(Store.Cursor * Moved), Problem> =
+  match Store.changesSince(since, hubId, [], pageSize) with
+  | Error(e) -> Error(Problem.NotRead(e))
+  | Ok(changes) when changes.upTo == since -> Ok((since, sent))
+  | Ok(changes) ->
+    let req = PushRequest { id = id(), contact = Store.Contact.Again, changes = changes }
+    match send(Call.Push(req)) |> Stdlib.Result.andThen(fun a -> took(a, changes)) with
+    | Error(e) -> Error(e)
+    | Ok(p) ->
+      let sent = more(sent, changes, None)
+      if changes.more then
+        __pushSince(p.received, hubId, send, sent)
+      else
+        Ok((p.received, sent))
+
+
+/// A page that says more follows but doesn't move past where this store stands: asking again would
+/// get the same page forever.
+let __stuck(link: Link, c: Store.Changes): Bool =
+  match link.received with
+  | Some(r) -> c.more && c.upTo.journal <= r.journal
+  | None -> false
+
+
+/// Take everything the hub has that this store lacks, a page at a time, saving the link after each
+/// page so a cut exchange resumes from there.
+let __pull(
+  link: Link,
+  send: Call -> Result<Reply, Problem>,
+  save: Link -> Unit,
+  took: Moved,
+  conflicts: List<SCM.Conflicts.Conflict>)
+  : Result<(Link * Moved * List<SCM.Conflicts.Conflict>), Problem> =
+  let start =
+    match link.received with
+    | Some(_) -> Ok((Store.Contact.Again, None))
+    | None -> Store.holdings() |> Stdlib.Result.map(fun h -> (Store.Contact.First, Some(h)))
+
+  match start with
+  | Error(e) -> Error(Problem.NotRead(e))
+  | Ok((contact, have)) ->
+    let req = PullRequest { id = id(), since = link.received, have = have }
+    match send(Call.Pull(req)) with
+    | Error(e) -> Error(e)
+    | Ok(Sent(changes)) when __stuck(link, changes) ->
+      Error(Problem.Garbled("the hub keeps saying there's more without moving on"))
+    | Ok(Sent(changes)) ->
+      // What came from the hub is what this store knows it as, whatever the changes say.
+      let changes = { changes with from = link.hubId }
+      match receive(changes, contact, name(), link.hubName) with
+      | Error(e) -> Error(Problem.NotApplied(e))
+      | Ok(applied) ->
+        let link = { link with received = Some(changes.upTo) }
+        let _ = save(link)
+        let took = more(took, changes, Some(applied))
+        let conflicts = Stdlib.List.concat(conflicts, applied.conflicts)
+        if changes.more then
+          __pull(link, send, save, took, conflicts)
+        else
+          Ok((link, took, conflicts))
+    | Ok(other) -> Error(__unexpected(other))
+
+
+/// One whole exchange with the hub: hello, send what it lacks, take what this store lacks, and trim
+/// this store's journal once the hub holds it. <param save> is called each time the link moves.
+let exchange(
+  link: Link,
+  send: Call -> Result<Reply, Problem>,
+  save: Link -> Unit)
+  : Result<Outcome, Problem> =
+  let link = if link.store == id() then link else newLink(link.hub)
+  match send(Call.Hello(hello())) with
+  | Error(e) -> Error(e)
+  | Ok(Welcomed(w)) when Stdlib.Option.isSome(mismatch(versions(), w.versions)) ->
+    Error(Problem.Refused(Refusal.Versions(w.versions)))
+  | Ok(Welcomed(w)) ->
+    let sameHub =
+      match link.received with
+      | Some(c) -> w.id == link.hubId && c.journal <= w.cursor.journal
+      | None -> false
+
+    // Another hub at the same address, or the same hub put back to an earlier copy: start over
+    // both ways, whatever the hub says it holds of this store.
+    let (link, w) =
+      if sameHub then
+        ({ link with hubName = shown(w.name) }, w)
+      else
+        (
+          { link with hubId = w.id, hubName = shown(w.name), received = None },
+          { w with received = None })
+
+    let pushed =
+      if w.readOnly then
+        Ok(None)
+      else
+        __push(w, send) |> Stdlib.Result.map(fun r -> Some(r))
+
+    match pushed with
+    | Error(e) -> Error(e)
+    | Ok(pushedTo) ->
+      let link =
+        match pushedTo with
+        | Some((c, _)) -> { link with acked = c.journal }
+        | None -> link
+
+      let _ = save(link)
+      match __pull(link, send, save, nothingMoved(), []) with
+      | Error(e) -> Error(e)
+      | Ok((link, took, conflicts)) ->
+        // What just arrived is in this store's journal too, and the hub has to hear it holds that
+        // much; nothing of it goes back.
+        let after =
+          match pushedTo with
+          | Some((c, sent)) ->
+            __pushSince(c, w.id, send, sent) |> Stdlib.Result.map(fun r -> Some(r))
+          | None -> Ok(None)
+
+        match after with
+        | Error(e) -> Error(e)
+        | Ok(finished) ->
+          let (link, sent) =
+            match finished with
+            | Some((c, sent)) -> ({ link with acked = c.journal }, sent)
+            | None -> (link, nothingMoved())
+
+          // Trimming walks the journal, so only once a fair amount is held on the hub.
+          let link =
+            if link.acked - link.trimmed >= 1000 then
+              let _ = Store.trim(link.acked)
+              { link with trimmed = link.acked }
+            else
+              link
+
+          let _ = save(link)
+          Ok(
+            Outcome
+              { link = link
+                sent = sent
+                took = took
+                conflicts = conflicts
+                readOnly = w.readOnly })
+  | Ok(other) -> Error(__unexpected(other))

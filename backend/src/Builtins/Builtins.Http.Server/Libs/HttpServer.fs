@@ -248,12 +248,17 @@ let private rootOf = LibDB.PolicyStore.rootOf
 /// Use the router's saved approval if it has a name.
 /// Instance denies and the caller's restrictions still take priority.
 /// Anonymous handlers use the instance and caller's permissions.
+///
+/// A bundled Darklang router served by the trusted CLI (`dark sync serve`) is the CLI's own code,
+/// and runs with the CLI's trust.
 let private guestStateFor
   (exeState : ExecutionState)
   (invokerAccess : LibExecution.Permissions.Access)
   (handler : Applicable)
   : ExecutionState =
   match rootOf handler with
+  | [ hash ] when exeState.canManagePolicies && exeState.isBundledPackageFn hash ->
+    exeState
   | [] ->
     let guest = LibDB.PolicyStore.guestState exeState.accountID [] exeState
     { guest with
