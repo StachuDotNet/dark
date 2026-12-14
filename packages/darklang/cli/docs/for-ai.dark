@@ -18,7 +18,8 @@ rather than guess; one call checks all of them:
   search --fn --limit 3 "get a value from a dictionary"
   docs signatures Stdlib.String    # a module you use a lot: every fn, typed
 
-`view <name>` shows one item's code and docs.
+`view <name>` shows one item's code and docs, then the signatures of what it
+uses, what uses it, and its tests.
 
 ## Build, run, test
 

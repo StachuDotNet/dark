@@ -370,7 +370,8 @@ let functionTestRows(
   match results.fns with
   // ":" not "dark ": the workbench owns the terminal, and its command
   // bar runs registered commands in-frame.
-  | [_, ...] -> Packages.View.testRowsFrom(branchId, dependents, ":", sectionHeading("tests"))
+  | [fn, ...] ->
+    Packages.View.testRowsFrom(branchId, fn.location, dependents, ":", sectionHeading("tests"))
   | [] -> []
 
 

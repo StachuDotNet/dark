@@ -122,8 +122,8 @@ Errors return the current declaration on stdout, including any draft that was
 saved.
 
 `view --raw` prints code you can pass to `edit` or `import`. Plain `view` adds
-information for a person reading the code. `edit <name>` with no file opens
-$EDITOR; the file and stdin forms work without a terminal.
+what the item uses (as signatures), what uses it, and its tests. `edit <name>`
+with no file opens $EDITOR; the file and stdin forms work without a terminal.
 
 ## A command-line tool
 

@@ -161,61 +161,93 @@ test viewPrintsNoEffectRowOnAnUnannotatedTest =
       "the test's header has nothing between its name and `=`"))
 
 
-/// `view --include-tests` ends a function's view with the tests that call it, read from the result
-/// cache and never run. A fresh instance has never run `dark test run`, so this is also the path
-/// where the cache table does not exist yet, which `view` must answer without creating. Without the
-/// flag there is no section.
-test viewIncludeTestsListsTheTestsThatCallAFunction =
-  Instance.withInstance(fun i ->
-    let seen(args: List<String>): String =
-      Stdlib.Cli.Tui.Text.stripSgr(Instance.said(i, args))
+/// `view` ends with an item's neighbourhood, read off the dependency graph: the signatures of what
+/// it uses, the names of what uses it, and the tests that call it with their last results, read
+/// from the result cache and never run. A fresh instance has never run `dark test run`, so this is
+/// also the path where the cache table does not exist yet, which `view` must answer without
+/// creating. A Stdlib item gets the same, its long lists cut short.
+test viewShowsAnItemsNeighbourhood = Instance.withInstance(fun i ->
+  let seen(args: List<String>): String =
+    Stdlib.Cli.Tui.Text.stripSgr(Instance.said(i, args))
 
-    let sqrt =
-      seen([ "view", "Darklang.Stdlib.Float64.sqrt", "--include-tests" ])
+  let src =
+    [ "type Item = { cents: Int64 }"
+      ""
+      "let price(item: Item): Int64 = item.cents"
+      ""
+      "let total(items: List<Item>): Int64 ="
+      "  Stdlib.List.fold(items, 0, fun(acc, it) -> acc + price(it))"
+      ""
+      "let report(items: List<Item>): String = Stdlib.display(total(items))"
+      ""
+      "let unused(): Int64 = 7"
+      ""
+      "test totalOfNone = total([]) |> Stdlib.Test.equal(0)" ]
+    |> Stdlib.String.join("\n")
 
-    let head = seen([ "view", "Darklang.Stdlib.List.head", "--include-tests" ])
-    // A stdlib function can gain tests at any time, so the untested one is authored here, with a
-    // body no tested function shares.
-    let _ =
-      Instance.said(
-        i,
-        [ "fn"
-          "/Tests.ViewTests.unreferenced"
-          "() : String = \"view --include-tests unreferenced fixture\"" ])
+  let (imported, out) =
+    Instance.runWithStdin(i, [ "import", "-", "/Me.Shop" ], src)
 
-    let untested =
-      seen([ "view", "Tests.ViewTests.unreferenced", "--include-tests" ])
+  let total = seen([ "view", "Me.Shop.total" ])
+  let item = seen([ "view", "Me.Shop.Item" ])
+  let unused = seen([ "view", "Me.Shop.unused" ])
+  let head = seen([ "view", "Stdlib.List.head" ])
+  let map = seen([ "view", "Stdlib.List.map" ])
+  Stdlib.Test.all(
+    [ Instance.exitedWith(imported, 0, out)
+      Instance.says(total, "Uses:", "what total uses")
 
-    Stdlib.Test.all(
-      [ Instance.says(sqrt, "Tests:", "view lists the function's tests")
+      Instance.says(total, "Me.Shop.price(item: Item): Int64", "as a signature")
 
-        Instance.says(sqrt, "Darklang.Stdlib.Float64.Tests.sqrt", "by name")
+      Instance.says(
+        total,
+        "type Me.Shop.Item = { cents: Int64 }",
+        "and a type's definition")
 
-        Instance.says(
-          sqrt,
-          "no result for this build",
-          "with no result before any run")
+      Instance.says(total, "List.fold(", "Stdlib's too")
 
-        Instance.says(
-          sqrt,
-          "`dark test run` runs them",
-          "and says how to get one")
+      Instance.says(total, "Used by:", "what uses it")
 
-        Instance.doesNotSay(
-          seen([ "view", "Darklang.Stdlib.Float64.sqrt" ]),
-          "Tests:",
-          "without the flag, view shows no tests")
+      Instance.says(total, "Me.Shop.report", "by name")
 
-        Instance.says(
-          head,
-          "Darklang.Stdlib.List.Tests.head",
-          "List.head's tests are listed")
+      Instance.says(total, "Me.Shop.totalOfNone", "its test")
 
-        Instance.says(untested, "let unreferenced", "the fixture exists")
-        Instance.doesNotSay(
-          untested,
-          "Tests:",
-          "a function no test calls has no tests section") ]))
+      Instance.says(
+        total,
+        "no result for this build",
+        "with no result before any run")
+
+      Instance.says(
+        total,
+        "`dark test run Me.Shop` runs them",
+        "and how to get one")
+
+      Instance.says(
+        item,
+        "Me.Shop.price, Me.Shop.report, Me.Shop.total",
+        "a type's users")
+
+      Instance.says(unused, "let unused", "the fixture exists")
+      Instance.doesNotSay(unused, "Used by:", "nothing uses it")
+      Instance.doesNotSay(unused, "Tests:", "no test calls it")
+      Instance.says(head, "Used by:", "a Stdlib fn's users")
+
+      Instance.says(
+        head,
+        "Darklang.Stdlib.List.Tests.head",
+        "its own tests first, within the cap")
+
+      Instance.says(
+        map,
+        "more (`dark deps usedby",
+        "a long list stops at the cap")
+
+      Instance.says(map, "more tests (`dark test run", "and so do its tests")
+
+      Instance.says(
+        map,
+        "Darklang.Stdlib.List.Tests.map",
+        "its own test among those shown") ]))
 
 
 /// `deps` names what an item uses.

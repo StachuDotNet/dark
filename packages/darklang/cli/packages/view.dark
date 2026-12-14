@@ -244,30 +244,16 @@ let terminalContext(branchId: Uuid, modulePath: List<String>): PrettyPrinter.Pro
   { PrettyPrinter.ProgramTypes.Context.forModule(branchId, modulePath) with width = width }
 
 
-/// The tests that call <param location> directly, each with its last stored
-/// result. Read-only: nothing runs here, and a test with no stored result for
-/// this build says so. Deprecated (deleted) tests are left out, as `dark test run`
-/// leaves them out.
+/// The tests among <param dependents>, each with its last stored result. Read-only: nothing runs
+/// here, and a test with no stored result for this build says so. Deprecated (deleted) tests are
+/// left out, as `dark test run` leaves them out. Tests of <param location> itself come first: those
+/// in its module or its `Tests` module, the ones named after it before the rest.
 ///
-/// <param cmdPrefix> is how the reader runs a command where these rows are
-/// shown: "dark " in a shell, ":" in the workbench's command bar.
-let testRows(
-  branchId: Uuid,
-  location: LanguageTools.ProgramTypes.ItemLocation,
-  kind: LanguageTools.ProgramTypes.ItemKind,
-  cmdPrefix: String,
-  heading: String)
-  : List<String> =
-  testRowsFrom(
-    branchId,
-    SCM.Deps.dependentsFor(SCM.PackageOps.currentBranch(), [ (location, kind) ]),
-    cmdPrefix,
-    heading)
-
-
-/// <fn testRows>, from the item's dependents the caller already read.
+/// <param cmdPrefix> is how the reader runs a command where these rows are shown: "dark " in a
+/// shell, ":" in the workbench's command bar.
 let testRowsFrom(
   branchId: Uuid,
+  location: LanguageTools.ProgramTypes.ItemLocation,
   dependents:
     List<
       (LanguageTools.ProgramTypes.Hash *
@@ -285,6 +271,16 @@ let testRowsFrom(
     |> Stdlib.List.sortBy(fun((_, loc, _)) ->
       PrettyPrinter.ProgramTypes.ItemLocation.itemLocation(loc))
 
+  let home = Stdlib.List.prepend(location.modules, location.owner)
+  let (own, others) = Stdlib.List.partition(tests, fun((_, loc, _)) ->
+    let path = Stdlib.List.prepend(loc.modules, loc.owner)
+    path == home || path == Stdlib.List.append(home, "Tests"))
+
+  let (named, rest) =
+    Stdlib.List.partition(own, fun((_, loc, _)) ->
+      Stdlib.String.startsWith(loc.name, location.name))
+
+  let tests = Stdlib.List.flatten([ named, rest, others ])
   match tests with
   | [] -> []
   | _ ->
@@ -292,7 +288,7 @@ let testRowsFrom(
     let failMark = Stdlib.Cli.UI.Colors.error("✗")
     let noResult = Stdlib.Cli.UI.Colors.dimText("no result for this build")
     let outcomes = Test.lastOutcomes(branchId, tests |> Stdlib.List.map(fun((hash, _, _)) -> hash))
-    let rows =
+    let perTest =
       Stdlib.List.zipShortest(tests, outcomes)
       |> Stdlib.List.map(fun(((_, loc, _), outcome)) ->
         let name = PrettyPrinter.ProgramTypes.ItemLocation.itemLocation(loc)
@@ -307,7 +303,6 @@ let testRowsFrom(
           | None -> [ $"  · {name}  {noResult}" ]
 
         result)
-      |> Stdlib.List.flatten
 
     // One module holds them all (the usual case): name it, so the hint runs
     // exactly these.
@@ -322,25 +317,134 @@ let testRowsFrom(
       | [only] -> $"`{cmdPrefix}test run {only}` runs them"
       | _ -> $"`{cmdPrefix}test run` runs them"
 
+    // capped when piped too: a Stdlib fn can have hundreds
+    let (shown, left) =
+      Listing.cut(perTest, Listing.defaultLimit, true, Stdlib.List.length, fun _ -> 1)
+
     Stdlib.List.flatten(
       [ [ "", heading ]
-        Listing.capped(rows, Listing.defaultLimit, Listing.shouldCap(false), "tests")
-        [ Stdlib.Cli.UI.Colors.dimText($"  {runHint}") ] ])
+        Listing.withFooterSeeAlso(Stdlib.List.flatten(shown), left, "tests", runHint)
+        if left > 0 then [] else [ Stdlib.Cli.UI.Colors.dimText($"  {runHint}") ] ])
 
 
-/// Whether viewing a function also shows its tests. `--include-tests` asks for them.
-type Tests =
+/// Whether a view ends with the item's neighbourhood (<fn neighbourRows>).
+type Neighbours =
   | Show
   | Hide
 
 
-module Tests =
-  /// {{Show}} when <param asked>, the way `view` reads `--include-tests`.
-  let showIf(asked: Bool): Cli.Packages.View.Tests =
-    if asked then Cli.Packages.View.Tests.Show else Cli.Packages.View.Tests.Hide
+/// How many rows of signatures, and how many caller names, a view shows before it points at
+/// `dark deps`.
+val neighbourLimit = 15
 
 
-let entityRows(branchId: Uuid, location: Location, tests: Tests): List<String> =
+/// Below an item's source: the signatures of what it uses, the names of what uses it, and its
+/// tests with their last results, all read off the dependency graph. The same for every owner;
+/// each list stops at <val neighbourLimit> and says how to see the rest.
+let neighbourRows(
+  branchId: Uuid,
+  location: LanguageTools.ProgramTypes.ItemLocation,
+  kind: LanguageTools.ProgramTypes.ItemKind,
+  hash: LanguageTools.ProgramTypes.Hash)
+  : List<String> =
+  let dependents = SCM.Deps.dependentsFor(SCM.PackageOps.currentBranch(), [ (location, kind) ])
+  Stdlib.List.flatten(
+    [ usesRows(branchId, location, kind, hash)
+      usedByRows(branchId, location, dependents)
+      testRowsFrom(branchId, location, dependents, "dark ", "Tests:") ])
+
+
+/// One line per item <param location> uses: a fn's signature, a type's definition. Items of the
+/// same owner come first.
+let usesRows(
+  branchId: Uuid,
+  location: LanguageTools.ProgramTypes.ItemLocation,
+  kind: LanguageTools.ProgramTypes.ItemKind,
+  hash: LanguageTools.ProgramTypes.Hash)
+  : List<String> =
+  let fqn = PrettyPrinter.ProgramTypes.ItemLocation.itemLocation
+  let ctx =
+    PrettyPrinter.ProgramTypes.Context.forModule(
+      branchId,
+      Stdlib.List.prepend(location.modules, location.owner))
+
+  let (sameOwner, others) =
+    SCM.Deps.dependencyEdges(
+      branchId,
+      location,
+      LanguageTools.ProgramTypes.Reference.fromHashAndKind(hash, kind))
+    |> Stdlib.Result.withDefault([])
+    |> Stdlib.List.filter(fun((_, _, loc)) -> loc != location)
+    |> Stdlib.List.sortBy(fun((_, _, loc)) -> fqn(loc))
+    |> Stdlib.List.partition(fun((_, _, loc)) -> loc.owner == location.owner)
+
+  let rows =
+    Stdlib.List.concat(sameOwner, others)
+    |> Stdlib.List.filterMap(fun((h, k, loc)) ->
+      match k with
+      | Fn ->
+        LanguageTools.PackageManager.Function.getSignature(h)
+        |> Stdlib.Option.map(fun fn -> $"  {fqn(loc)}{Signatures.formatFn(ctx, fn)}")
+      | Type ->
+        LanguageTools.PackageManager.Type.get(h)
+        |> Stdlib.Option.map(fun t -> "  " + Signatures.formatType(ctx, fqn(loc), t))
+      | Value -> Some($"  val {fqn(loc)}")
+      | _ -> None)
+
+  match rows with
+  | [] -> []
+  | _ ->
+    let (shown, left) = Listing.cut(rows, neighbourLimit, true, (fun _ -> 1), fun _ -> 1)
+    Stdlib.List.flatten(
+      [ [ "", "Uses:" ]
+        Listing.withFooterSeeAlso(shown, left, "items", $"`dark deps uses {fqn(location)}`") ])
+
+
+/// The names of what uses <param location>, tests aside, on one line.
+let usedByRows(
+  branchId: Uuid,
+  location: LanguageTools.ProgramTypes.ItemLocation,
+  dependents:
+    List<
+      (LanguageTools.ProgramTypes.Hash *
+       LanguageTools.ProgramTypes.ItemLocation *
+       LanguageTools.ProgramTypes.ItemKind)>)
+  : List<String> =
+  let depSets = Query.loadDeprecationSets(branchId)
+  let names =
+    dependents
+    |> Stdlib.List.filter(fun((hash, loc, depKind)) ->
+      depKind != LanguageTools.ProgramTypes.ItemKind.Test
+      && Stdlib.Bool.not(Query.isDeprecatedAtLocation(depSets, loc, hash)))
+    |> Stdlib.List.map(fun((_, loc, _)) ->
+      PrettyPrinter.ProgramTypes.ItemLocation.itemLocation(loc))
+    |> Stdlib.List.unique
+
+  match names with
+  | [] -> []
+  | _ ->
+    let n = Stdlib.List.length(names)
+    let more =
+      if n > neighbourLimit then
+        let name = PrettyPrinter.ProgramTypes.ItemLocation.itemLocation(location)
+        $", and {Stdlib.display(n - neighbourLimit)} more (`dark deps usedby {name}`)"
+      else
+        ""
+
+    let shown = Stdlib.String.join(Stdlib.List.take(names, neighbourLimit), ", ")
+    [ "", "Used by:", $"  {shown}{more}" ]
+
+
+let entityRows(branchId: Uuid, location: Location, near: Neighbours): List<String> =
+  let neighbours(
+    name: LanguageTools.ProgramTypes.ItemLocation,
+    kind: LanguageTools.ProgramTypes.ItemKind,
+    hash: LanguageTools.ProgramTypes.Hash)
+    : List<String> =
+    match near with
+    | Show -> neighbourRows(branchId, name, kind, hash)
+    | Hide -> []
+
   match location with
   | Root | At(Module(_)) ->
     let path = modulePathOf(location)
@@ -475,7 +579,8 @@ let entityRows(branchId: Uuid, location: Location, tests: Tests): List<String> =
             item.entity.hash,
             LanguageTools.ProgramTypes.ItemKind.Type)
 
-          sourceRows(highlighted) ])
+          sourceRows(highlighted)
+          neighbours(name, LanguageTools.ProgramTypes.ItemKind.Type, item.entity.hash) ])
   | At(Fn(name)) ->
     let modulePath = Stdlib.List.prepend(name.modules, name.owner)
     let results = Query.searchExactMatch(branchId, modulePath, name.name)
@@ -505,15 +610,7 @@ let entityRows(branchId: Uuid, location: Location, tests: Tests): List<String> =
           sourceRows(highlighted)
           [ "" ]
           permissionLines |> Stdlib.List.map(Stdlib.Cli.UI.Colors.dimText)
-          if tests == Tests.Show then
-            testRows(
-              branchId,
-              name,
-              LanguageTools.ProgramTypes.ItemKind.Fn,
-              "dark ",
-              Display.getSectionHeader("test"))
-          else
-            [] ])
+          neighbours(name, LanguageTools.ProgramTypes.ItemKind.Fn, item.entity.hash) ])
   | At(Value(name)) ->
     let modulePath = Stdlib.List.prepend(name.modules, name.owner)
     let results = Query.searchExactMatch(branchId, modulePath, name.name)
@@ -536,7 +633,8 @@ let entityRows(branchId: Uuid, location: Location, tests: Tests): List<String> =
             item.entity.hash,
             LanguageTools.ProgramTypes.ItemKind.Value)
 
-          sourceRows(highlighted) ])
+          sourceRows(highlighted)
+          neighbours(name, LanguageTools.ProgramTypes.ItemKind.Value, item.entity.hash) ])
   | At(Trait(name)) ->
     let modulePath = Stdlib.List.prepend(name.modules, name.owner)
     let results = Query.searchExactMatch(branchId, modulePath, name.name)
@@ -605,8 +703,8 @@ let entityRows(branchId: Uuid, location: Location, tests: Tests): List<String> =
           sourceRows(highlighted) ])
 
 
-let viewEntity(branchId: Uuid, location: Location, tests: Tests): Unit =
-  entityRows(branchId, location, tests) |> Stdlib.printLines
+let viewEntity(branchId: Uuid, location: Location, near: Neighbours): Unit =
+  entityRows(branchId, location, near) |> Stdlib.printLines
 
 
 /// What `view` shows. Source is the default and the only one that works for every kind of item; `Ast`
@@ -631,31 +729,21 @@ let modeName(mode: ViewMode): String =
   | Ast -> "--ast"
 
 
-// TODO: neither `--raw` nor `--include-tests` has earned its place, and both should be
-// settled rather than left.
-//
-// `--raw` prints one declaration with no chrome, for a pipe. That is a real need, and it
-// is not clear it is a MODE: the default view already decides what to print from what you
-// named, so the difference is presentation, and presentation is also what the colour and
-// the capping are. If the answer is "no decoration when stdout is not a terminal" then
-// `--raw` is a flag for overriding a detection, not a view of its own, and it belongs with
-// whatever we do about ANSI in piped output generally.
-//
-// `--include-tests` is one hardcoded filter on what a listing shows, and `view` on a module
-// mostly duplicates `ls` anyway (the keep-or-kill sheet calls ls / tree / view / moduleRows
-// four spellings of one listing). A filter belongs on that one listing, as something
-// general -- kinds, deprecation, tests -- not as a boolean threaded through this file in
-// four places. Deciding that is the prerequisite; this flag should not be extended first.
+// TODO: `--raw` prints one declaration with no chrome, for a pipe. That is a real need, and
+// it is not clear it is a MODE: the default view already decides what to print from what you
+// named, so the difference is presentation, and presentation is also what the colour and the
+// capping are. If the answer is "no decoration when stdout is not a terminal" then `--raw` is a
+// flag for overriding a detection, not a view of its own, and it belongs with whatever we do
+// about ANSI in piped output generally.
 
 /// Flags are accepted in any position, so `view --ast List.last` and `view List.last --ast` both work.
-/// Returns the paths given (none means the current location), the mode, and whether
-/// `--include-tests` was passed, or an error naming the bad flag.
-let parseArgs(args: List<String>): Result<(List<String> * ViewMode * Bool), String> =
+/// Returns the paths given (none means the current location) and the mode, or an error naming the
+/// bad flag.
+let parseArgs(args: List<String>): Result<(List<String> * ViewMode), String> =
   let isFlag(a: String): Bool = Stdlib.String.startsWith(a, "-")
-  let includeTests = Stdlib.List.contains(args, "--include-tests")
-  let flags = Stdlib.List.filter(args, fun a -> isFlag(a) && a != "--include-tests")
+  let flags = Stdlib.List.filter(args, fun a -> isFlag(a))
   let paths = Stdlib.List.filter(args, fun a -> Stdlib.Bool.not(isFlag(a)))
-  let modeResult = Stdlib.List.fold(flags, Ok(ViewMode.Source), fun(acc, flag) ->
+  Stdlib.List.fold(flags, Ok(ViewMode.Source), fun(acc, flag) ->
     match acc with
     | Error(e) -> Error(e)
     | Ok(_) ->
@@ -663,16 +751,7 @@ let parseArgs(args: List<String>): Result<(List<String> * ViewMode * Bool), Stri
       | "--raw" -> Ok(ViewMode.Raw)
       | "--ast" -> Ok(ViewMode.Ast)
       | other -> Error($"unknown option `{other}`"))
-
-  match modeResult with
-  | Error(e) -> Error(e)
-  | Ok(mode) ->
-    if includeTests && mode != ViewMode.Source then
-      // The other modes print one declaration for a machine or a debugger;
-      // a tests list in that output would break the pipe `--raw` exists for.
-      Error("`--include-tests` goes with the default view only")
-    else
-      Ok((paths, mode, includeTests))
+  |> Stdlib.Result.map(fun mode -> (paths, mode))
 
 
 /// The function at a location, if the location names one. `--ast` is a function-only
@@ -735,7 +814,7 @@ let viewCompiled(branchId: Uuid, location: Location, mode: ViewMode): Unit =
         | _ -> ""
 
       astRows(branchId, shortName, fn) |> Stdlib.printLines
-    | Source -> viewEntity(branchId, location, Tests.Hide)
+    | Source -> viewEntity(branchId, location, Neighbours.Hide)
     | Raw -> printRaw(branchId, location)
 
 
@@ -821,13 +900,7 @@ let printProfileCost(location: Location): Unit =
 
 /// View one item: <param pathArg>, or the current location when there is none. <param failure>
 /// goes before the line that says it is not there.
-let viewOne(
-  state: AppState,
-  pathArg: Option<String>,
-  mode: ViewMode,
-  includeTests: Bool,
-  failure: String)
-  : AppState =
+let viewOne(state: AppState, pathArg: Option<String>, mode: ViewMode, failure: String): AppState =
   let branchId = state.currentBranchId
   let locationResult =
     match pathArg with
@@ -855,7 +928,7 @@ let viewOne(
         printErr(e)
         { state with exitCode = 1 }
     | Source ->
-      viewEntity(branchId, location, Tests.showIf(includeTests))
+      viewEntity(branchId, location, Neighbours.Show)
       // Show the trace hint and the cost only for the human-readable source view.
       printProfileCost(location)
       printTraceHint(branchId, location)
@@ -872,7 +945,7 @@ let execute(state: AppState, args: List<String>): AppState =
     Stdlib.printErrorLine(help(state))
     { state with exitCode = 1 }
   | Ok(parsed) ->
-    let (paths, mode, includeTests) = parsed
+    let (paths, mode) = parsed
 
     // Several items are each viewed under their name. Under --raw the name is a comment, so the
     // output is still source that `dark import` reads. A failure names the path, because the
@@ -882,11 +955,11 @@ let execute(state: AppState, args: List<String>): AppState =
       | Raw -> Stdlib.printLine($"// {p}")
       | _ -> Stdlib.printLine(Stdlib.Cli.UI.Colors.boldText($"# {p}"))
 
-      viewOne(acc, Some(p), mode, includeTests, $"{p}: ")
+      viewOne(acc, Some(p), mode, $"{p}: ")
 
     match paths with
-    | [] -> viewOne(state, None, mode, includeTests, "")
-    | [p] -> viewOne(state, Some(p), mode, includeTests, "")
+    | [] -> viewOne(state, None, mode, "")
+    | [p] -> viewOne(state, Some(p), mode, "")
     | [first, ...rest] ->
       rest
       |> Stdlib.List.fold(viewNamed(state, first), fun(acc, p) ->
@@ -899,7 +972,7 @@ let complete(state: AppState, args: List<String>): List<Completion.CompletionIte
   // Complete the path as before, and offer the view flags once something is typed. Flags are filtered
   // out of the path completion so `view List.last --a` completes the flag, not a package path.
   let flagCompletions(partial: String): List<Completion.CompletionItem> =
-    [ "--raw", "--ast", "--include-tests" ]
+    [ "--raw", "--ast" ]
     |> Stdlib.List.filter(fun name -> Stdlib.String.startsWith(name, partial))
     |> Stdlib.List.map(fun name -> Completion.simple(name))
 
@@ -913,10 +986,12 @@ let complete(state: AppState, args: List<String>): List<Completion.CompletionIte
 
 
 let help(_state: AppState): String =
-  [ "Usage: view [path...] [--include-tests] [--raw | --ast]"
+  [ "Usage: view [path...] [--raw | --ast]"
     "View a function, type, value, trait, implementation, test or module."
     ""
-    "With path: View the specified item with syntax highlighting."
+    "With path: View the specified item with syntax highlighting. Below a function,"
+    "type or value of your own: the signatures of what it uses, what uses it, and"
+    "its tests with their last results for this build. Nothing is run."
     "With several paths: View each in turn, under its name."
     "Without path: View current location."
     ""
@@ -928,9 +1003,6 @@ let help(_state: AppState): String =
     "                    `dark import` reads back: `view MyApp --raw` is a whole app."
     ""
     "Options (functions only):"
-    "  --include-tests   Also list the tests that call the function, each with"
-    "                    its last result for this build. Nothing is run;"
-    "                    `dark test run` runs them."
     "  --ast             The ProgramTypes tree the parser built, before compilation."
     ""
     "Examples:"
@@ -941,6 +1013,5 @@ let help(_state: AppState): String =
     "  view Stdlib.List                - View contents of Stdlib.List module"
     "  view List.head --raw            - Print just the declaration"
     "  view Me.Example --raw > ex.dark - Save a module as a file `dark import` reads"
-    "  view Float64.add --include-tests  - Float64.add and the tests that call it"
     "  view List.last --ast            - View List.last as a syntax tree" ]
   |> Stdlib.String.join("\n")

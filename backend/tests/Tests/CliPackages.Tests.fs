@@ -234,7 +234,7 @@ let cachedTestsRerunWhenWhatTheyUseChanges =
       do!
         shows
           state
-          [ "view"; "Tests.CacheT.outer"; "--include-tests" ]
+          [ "view"; "Tests.CacheT.outer" ]
           "expected 2, got 3"
           "views still show the last failure"
       do!

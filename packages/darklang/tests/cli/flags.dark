@@ -94,7 +94,7 @@ module Query =
         |> Stdlib.Test.equal(Cli.Packages.Query.Internal.Hide) ])
 
 
-// `diff --source`, `commits --all`, `view --include-tests` and `branches --all` each pick their case.
+// `diff --source`, `commits --all` and `branches --all` each pick their case.
 test showIfAtTheCommandLine =
   Stdlib.Test.all(
     [ Cli.Branch.Source.showIf(true)
@@ -108,12 +108,6 @@ test showIfAtTheCommandLine =
 
       Cli.Commits.Housekeeping.showIf(false)
       |> Stdlib.Test.equal(Cli.Commits.Housekeeping.Hide)
-
-      Cli.Packages.View.Tests.showIf(true)
-      |> Stdlib.Test.equal(Cli.Packages.View.Tests.Show)
-
-      Cli.Packages.View.Tests.showIf(false)
-      |> Stdlib.Test.equal(Cli.Packages.View.Tests.Hide)
 
       Cli.Branch.Merged.showIf(true)
       |> Stdlib.Test.equal(Cli.Branch.Merged.Show)

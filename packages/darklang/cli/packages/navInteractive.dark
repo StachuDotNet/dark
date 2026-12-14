@@ -275,7 +275,7 @@ let loadFocusRows(branchId: Uuid, location: Location): List<String> =
     Stdlib.List.flatten([ [ locationStr ], submoduleRows, typeRows ])
   | _ ->
     // Individual entities are typically small enough to show in full.
-    View.entityRows(branchId, location, View.Tests.Hide)
+    View.entityRows(branchId, location, View.Neighbours.Hide)
 
 
 /// Refresh derived focus content after a state transition.
