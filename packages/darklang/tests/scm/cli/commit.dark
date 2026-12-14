@@ -436,3 +436,47 @@ test aCommitKeepsTheDraftOverAnOlderMergedEdit =
         [ "eval", $"{p}.g()" ],
         "blocked from running",
         "and so is the draft's deprecation") ])
+
+
+test probesStayOutOfACommitAndItDropsThem =
+  scenario(fun dark ->
+    [ saveNumber(dark, "Tests.App.a", "1")
+      save(dark, "Probe.check", "(): Int64 = Tests.App.a() + 1")
+      save(dark, "Probe.twice", "(): Int64 = Probe.check() * 2")
+      refuses(
+        dark,
+        [ "fn", "Probe.broken", "(): Int64 = \"x\"" ],
+        "Probe.broken",
+        "a probe with a type error is saved like any other draft")
+
+      evals(dark, "Probe.twice()", "4", "a probe runs like any other code")
+      same(draft(dark), [ "new Tests.App.a" ], "status leaves the probes out")
+      saysAll(
+        dark,
+        [ "commit", "save a", "-y" ],
+        [ "dropped 3 probes", "committed " ],
+        "a broken probe does not block the commit, and the commit drops them")
+
+      notFound(dark, "Probe.check()", "the probes are gone")
+      says(
+        dark,
+        [ "discard", "-y" ],
+        "nothing to discard",
+        "with their content")
+
+      same(commits(dark), [ "save a" ], "the commit holds the rest")
+      evals(dark, "Tests.App.a()", "1", "which still runs") ])
+
+
+test aDraftOfOnlyProbesHasNothingToCommit =
+  scenario(fun dark ->
+    [ saveNumber(dark, "Probe.check", "1")
+      says(dark, [ "status" ], "clean", "status does not count a probe")
+      refuses(
+        dark,
+        [ "commit", "try", "-y" ],
+        "nothing to commit",
+        "a draft of probes alone commits nothing")
+
+      notFound(dark, "Probe.check()", "and the probe is dropped")
+      same(commits(dark), [], "history is untouched") ])

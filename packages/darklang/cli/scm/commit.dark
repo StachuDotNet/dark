@@ -380,9 +380,21 @@ let commitSelected(
         Ok((c.hash, c.stamped, moved))
 
 
+/// Drop the `Probe` names from the draft, saying which went: they were for trying things out, and
+/// a commit is where that ends.
+let dropProbes(): Unit =
+  match SCM.PackageOps.dropProbes(SCM.PackageOps.currentBranch()) with
+  | Ok([]) -> ()
+  | Ok(names) ->
+    Stderr.ok(
+      $"  dropped {Text.plural(Stdlib.List.length(names), "probe")}: {Stdlib.String.join(names, ", ")}")
+  | Error(e) -> printErr($"couldn't drop the probes: {e}")
+
+
 /// Commit the whole draft. Propagate FIRST, so the repoint ops land in this commit rather than dangling as
 /// a fresh draft the moment you finished committing.
 let commit(state: AppState, r: Review, message: String): Result<(String * Int64 * Int64), String> =
+  dropProbes()
   let moved = propagateAll(state, r)
 
   // Collapse BEFORE committing (main only). Until now every version in the draft is
@@ -427,11 +439,7 @@ let executeJson(state: AppState, args: List<String>): AppState =
     else
       ""
 
-  let refusal =
-    if SCM.PackageOps.draftOpCount() == 0 then
-      "nothing-to-commit"
-    else
-      quietRefusal()
+  let refusal = if SCM.Draft.opCount() == 0 then "nothing-to-commit" else quietRefusal()
 
   // `failure` is a commit that was asked for (`-y`) and did not happen. It is not a refusal: the
   // checks passed and the store said no, so the JSON still says `committed: false`, the reason
@@ -439,7 +447,7 @@ let executeJson(state: AppState, args: List<String>): AppState =
   let (didCommit, hash, ops, moved, failure) =
     // Ask the DRAFT, not the changed-bindings list, for the same reason `executePretty` does: a
     // draft holding only a `Deprecate` binds no name and is still not empty.
-    if SCM.PackageOps.draftOpCount() == 0 then
+    if SCM.Draft.opCount() == 0 then
       (false, "", 0, 0, "")
     else if refusal != "" then
       (false, "", 0, 0, "")
@@ -562,7 +570,7 @@ let executePretty(state: AppState, args: List<String>): AppState =
   // `changed`, and a draft holding only `dark delete X` is not empty: judged by that list it would never
   // commit, and would ship in the seed as somebody else's mystery op.
   // Nothing was committed, so it is a refusal: `dark commit -y && dark push` must not carry on.
-  if SCM.PackageOps.draftOpCount() == 0 then
+  if SCM.Draft.opCount() == 0 then
     printErr("nothing to commit -- your draft is empty.")
     { state with exitCode = 1 }
   // A commit is what other machines pull, and its message is the one sentence they get. An empty
@@ -684,7 +692,7 @@ let executePretty(state: AppState, args: List<String>): AppState =
           else
             // Ops AND items: status speaks items and this line speaks ops, so the reader does not have
             // to reconcile two counts mid-commit.
-            let heldOps = SCM.PackageOps.draftOpCount()
+            let heldOps = SCM.Draft.opCount()
             let heldItems = Stdlib.List.length(SCM.PackageOps.draftBindings())
             $"; {Text.plural(heldOps, "op")} ({Text.plural(heldItems, "item")}) still in the draft"
 
@@ -698,10 +706,16 @@ let execute(state: AppState, args: List<String>): AppState =
   // commits history.
   if refuseUnknownFlags(args) then
     { state with exitCode = 1 }
-  else if ScmJson.wantsJson(args) then
-    executeJson(state, args)
   else
-    executePretty(state, args)
+    // with -y the commit is decided, so probes go before the checks: a broken probe must not
+    // block it
+    let parsed = parseArgs(ScmJson.stripJson(args))
+    if parsed.autoConfirm && Stdlib.List.isEmpty(parsed.include) then dropProbes()
+
+    if ScmJson.wantsJson(args) then
+      executeJson(state, args)
+    else
+      executePretty(state, args)
 
 
 let help(_state: AppState): String =
@@ -714,6 +728,10 @@ let help(_state: AppState): String =
     "This is not a gate. Your edits are already live; commit is where"
     "you LOOK at them as one dep-closed change, let propagation run over"
     "the final versions, and bless the result."
+    ""
+    "Names under `Probe` (`dark fn Probe.check ...`) are for trying things out:"
+    "status and the review leave them out, and committing the whole draft"
+    "drops them."
     ""
     "  CHANGED           the names you bound (five edits to one fn appear once);"
     "                    `>` marks one that followed your edit rather than being one"

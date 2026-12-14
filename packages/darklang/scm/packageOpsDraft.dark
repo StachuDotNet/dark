@@ -358,3 +358,89 @@ let dropPutBack(branchId: Uuid): Result<Int64, String> =
     | Ok(n) ->
       discardDraftNameOn(branchId, Deps.locationOf(b.owner, b.modules, b.name))
       |> Stdlib.Result.map(fun m -> n + m))
+
+
+/// Saves under `Probe` are for trying something out: status and commit leave them out, and a
+/// commit drops them from the draft.
+let isProbe(owner: String): Bool =
+  owner == "Probe"
+
+
+/// The `Probe` names <param branchId>'s draft binds or removes, and the hashes they bind.
+let draftProbesFor(
+  branchId: Uuid)
+  : (List<LanguageTools.ProgramTypes.PackageLocation> * List<String>) =
+  let words =
+    bindingEntriesFromOpRows(draftOpRowsFor(branchId))
+    |> Stdlib.List.filter(fun w -> isProbe(w.owner))
+
+  let locations =
+    words
+    |> Stdlib.List.map(fun w -> Deps.locationOf(w.owner, w.modules, w.name))
+    |> Stdlib.List.unique
+
+  let hashes =
+    words |> Stdlib.List.filterMap(fun w -> w.binding |> Stdlib.Option.map(fun b -> b.hash))
+
+  (locations, hashes)
+
+
+/// How many of <param branchId>'s draft ops belong to `Probe` names: what binds, documents or
+/// deprecates one, and content nothing else in the draft names.
+let probeOpCountFor(branchId: Uuid): Int64 =
+  let (locations, probeHashes) = draftProbesFor(branchId)
+  if Stdlib.List.isEmpty(locations) then
+    0
+  else
+    let others =
+      draftBindingsFor(branchId)
+      |> Stdlib.List.filter(fun b -> Stdlib.Bool.not(isProbe(b.owner)))
+      |> Stdlib.List.map(fun b -> b.hash)
+
+    let contentOnly =
+      probeHashes |> Stdlib.List.filter(fun h -> Stdlib.Bool.not(Stdlib.List.contains(others, h)))
+
+    draftEntriesFor(branchId)
+    |> Stdlib.List.filter(fun e ->
+      match e.op with
+      | SetName(l, _, _)
+      | Unbind(l, _)
+      | Deprecate(l, _, _, _, _)
+      | Undeprecate(l, _, _)
+      | UpdateDoc(l, _, _, _, _)
+      | SetReferenceNames(l, _, _, _)
+      | Decision(_, l, _, _) ->
+        isProbe(l.owner)
+      | Rename(oldLoc, newLoc, _, _, _) -> isProbe(oldLoc.owner) && isProbe(newLoc.owner)
+      | _ -> Stdlib.Option.isSome(PartialCommit.contentIdIfWanted(contentOnly, e)))
+    |> Stdlib.List.length
+
+
+/// Drop every `Probe` name from <param branchId>'s draft, and the content only they named.
+/// Gives the names it dropped.
+let dropProbes(branchId: Uuid): Result<List<String>, String> =
+  let (locations, probeHashes) = draftProbesFor(branchId)
+  let dropped =
+    locations
+    |> Stdlib.List.fold(Ok(0), fun(total, loc) ->
+      match total with
+      | Error(e) -> Error(e)
+      | Ok(n) -> discardDraftNameOn(branchId, loc) |> Stdlib.Result.map(fun m -> n + m))
+
+  match dropped with
+  | Error(e) -> Error(e)
+  | Ok(_) ->
+    // a probe calling another probe keeps the callee's content alive through the first drop
+    let named = draftBindingsFor(branchId) |> Stdlib.List.map(fun b -> b.hash)
+    let orphaned =
+      probeHashes |> Stdlib.List.filter(fun h -> Stdlib.Bool.not(Stdlib.List.contains(named, h)))
+
+    let ids =
+      draftEntriesFor(branchId)
+      |> Stdlib.List.filterMap(fun e -> PartialCommit.contentIdIfWanted(orphaned, e))
+
+    dropBranchOps(branchId, ids)
+    |> Stdlib.Result.map(fun _ ->
+      locations
+      |> Stdlib.List.map(fun l ->
+        Conflicts.fqn(l.owner, Stdlib.String.join(l.modules, "."), l.name)))

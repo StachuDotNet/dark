@@ -35,9 +35,27 @@ type Picture =
     ops: Int64 }
 
 
+/// What the draft changes, `Probe` names left out (<fn PackageOps.isProbe>).
+let changes(): List<Conflicts.Binding> =
+  PackageOps.draftChanges()
+  |> Stdlib.List.filter(fun b -> Stdlib.Bool.not(PackageOps.isProbe(b.owner)))
+
+
+/// What the draft removes, `Probe` names left out.
+let removals(): List<String> =
+  PackageOps.draftRemovals()
+  |> Stdlib.List.filter(fun fqn -> Stdlib.Bool.not(Stdlib.String.startsWith(fqn, "Probe.")))
+
+
+/// How many ops the draft holds, `Probe` ones left out.
+let opCount(): Int64 =
+  let branch = PackageOps.currentBranch()
+  PackageOps.draftOpCountFor(branch) - PackageOps.probeOpCountFor(branch)
+
+
 /// Read the whole picture. One call, five reads, and the only place they happen.
 let read(unit: Unit): Picture =
-  let bindings = PackageOps.draftChanges()
+  let bindings = changes()
   let review = PackageOps.dependencyReview(bindings)
   // A review that fails repoints nothing; `pendingConstraints.blocked` says why.
   let (_, repoints) = review |> Stdlib.Result.withDefault(([], []))
@@ -47,12 +65,12 @@ let read(unit: Unit): Picture =
 
   Picture
     { bindings = bindings
-      removed = PackageOps.draftRemovals()
+      removed = removals()
       propagated = PackageOps.propagatedNames()
       repoints = PackageOps.repointsFromReview(repoints)
       conflicts = Conflicts.pending()
       constraints = Stdlib.List.length(pendingConstraints.findings)
-      ops = PackageOps.draftOpCount() }
+      ops = opCount() }
 
 
 /// Just the counts, for the hot path.
@@ -81,7 +99,7 @@ type Counts =
 
 
 let counts(unit: Unit): Counts =
-  let bindings = PackageOps.draftChanges()
+  let bindings = changes()
   let review = PackageOps.dependencyReview(bindings)
   // A review that fails repoints nothing; `pendingConstraints.blocked` says why.
   let (_, repoints) = review |> Stdlib.Result.withDefault(([], []))
@@ -104,12 +122,12 @@ let counts(unit: Unit): Counts =
         |> Stdlib.List.filter(fun b ->
           Stdlib.List.contains(propagated, Conflicts.fqn(b.owner, b.modules, b.name)))
         |> Stdlib.List.length
-      removed = Stdlib.List.length(PackageOps.draftRemovals())
+      removed = Stdlib.List.length(removals())
       repoints = Stdlib.List.length(repoints)
       conflicts = Conflicts.pendingCount()
       constraints = Stdlib.List.length(pendingConstraints.findings)
       constraintsFromDraft = Stdlib.List.length(fromDraft)
-      ops = PackageOps.draftOpCount() }
+      ops = opCount() }
 
 
 /// Did PROPAGATION write this name's current binding, rather than a person?
