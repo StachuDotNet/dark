@@ -1,0 +1,192 @@
+module Darklang.Cli.Packages.AlreadyInStdlib
+
+// Under a save that creates a fn: the Stdlib fn it seems to rewrite, so the next step can be
+// calling that instead. Two ways to match, both strict, so a hint is rare and worth reading:
+// - the name spells a Stdlib module and fn (`parseCsv` is `Stdlib.Csv.parse`) and the
+//   argument count matches;
+// - the name is a Stdlib fn's name in a module the save mentions (its own module or a
+//   parameter type: `isDigit(c: Char)` is `Stdlib.Char.isDigit`) and the types fit.
+
+/// <param name> split at its capitals, lowercase: `parseCsvLine` is `[parse, csv, line]`.
+let words(name: String): List<String> =
+  let (done, current) =
+    String.toList(name)
+    |> List.fold(([], ""), fun((done, current), c) ->
+      if Char.isUppercase(c) && current != "" then
+        (List.append(done, current), String.fromChar(c))
+      else
+        (done, current + String.fromChar(c)))
+
+  List.append(done, current)
+  |> List.filter(fun w -> w != "")
+  |> List.map(fun w -> String.toLowercase(w))
+
+
+/// <param ws> as one camelCase name.
+let camel(ws: List<String>): String =
+  match ws with
+  | [first, ...rest] -> first + String.join(List.map(rest, fun w -> String.capitalize(w)), "")
+  | [] -> ""
+
+
+/// The Stdlib fn at `Stdlib.<module>.<name>`.
+let stdlibFn(
+  branchId: Uuid,
+  module_: String,
+  name: String)
+  : Option<
+  (LanguageTools.ProgramTypes.ItemLocation * LanguageTools.ProgramTypes.PackageFn.PackageFn)> =
+  let location =
+    LanguageTools.ProgramTypes.ItemLocation
+      { owner = "Darklang", modules = [ "Stdlib", String.capitalize(module_) ], name = name }
+
+  LanguageTools.PackageManager.Function.find(branchId, location)
+  |> Option.andThen(fun h -> LanguageTools.PackageManager.Function.get(h))
+  |> Option.map(fun fn -> (location, fn))
+
+
+/// The module a type is named for, as a word: `List<String>` is `list`.
+let typeWords(t: LanguageTools.ProgramTypes.TypeReference): List<String> =
+  match t with
+  | TList(_) -> [ "list" ]
+  | TDict(_, _) -> [ "dict" ]
+  | TString -> [ "string" ]
+  | TChar -> [ "char" ]
+  | TBytes -> [ "bytes" ]
+  | TInt64 -> [ "int64" ]
+  | TFloat64 -> [ "float" ]
+  | TDateTime -> [ "dateTime" ]
+  | TCustomType(resolution, _) ->
+    match resolution.resolved with
+    | Ok(found) ->
+      match found.location with
+      | Some(location) -> List.last(location.modules) |> Option.toList
+      | None -> []
+    | Error(_) -> []
+  | _ -> []
+
+
+/// Binds the type variables of <param theirs> so it reads as <param mine>, or None when no
+/// binding does.
+let bind(
+  theirs: LanguageTools.ProgramTypes.TypeReference,
+  mine: LanguageTools.ProgramTypes.TypeReference,
+  bound: List<(String * LanguageTools.ProgramTypes.TypeReference)>)
+  : Option<List<(String * LanguageTools.ProgramTypes.TypeReference)>> =
+  match theirs, mine with
+  | TVariable(v), _ ->
+    match List.findFirst(bound, fun((name, _)) -> name == v) with
+    | Some((_, t)) -> if t == mine then Some(bound) else None
+    | None -> Some(List.append(bound, (v, mine)))
+  | TList(a), TList(b) -> bind(a, b, bound)
+  | TStream(a), TStream(b) -> bind(a, b, bound)
+  | TDict(k1, v1), TDict(k2, v2) -> bindAll([ k1, v1 ], [ k2, v2 ], bound)
+  | TTuple(a1, b1, r1), TTuple(a2, b2, r2) ->
+    bindAll(List.concat([ a1, b1 ], r1), List.concat([ a2, b2 ], r2), bound)
+  | TFn(p1, r1), TFn(p2, r2) -> bindAll(List.append(p1, r1), List.append(p2, r2), bound)
+  | TCustomType(n1, args1), TCustomType(n2, args2) ->
+    if Result.isOk(n1.resolved) && n1.resolved == n2.resolved then
+      bindAll(args1, args2, bound)
+    else
+      None
+  | _ -> if theirs == mine then Some(bound) else None
+
+
+let bindAll(
+  theirs: List<LanguageTools.ProgramTypes.TypeReference>,
+  mine: List<LanguageTools.ProgramTypes.TypeReference>,
+  bound: List<(String * LanguageTools.ProgramTypes.TypeReference)>)
+  : Option<List<(String * LanguageTools.ProgramTypes.TypeReference)>> =
+  if List.length(theirs) != List.length(mine) then
+    None
+  else
+    List.zipShortest(theirs, mine)
+    |> List.fold(Some(bound), fun(acc, (t, m)) -> Option.andThen(acc, fun b -> bind(t, m, b)))
+
+
+/// What a fn returns, and what it returns inside a `Result` or an `Option`.
+let returns(
+  t: LanguageTools.ProgramTypes.TypeReference)
+  : List<LanguageTools.ProgramTypes.TypeReference> =
+  match t with
+  | TCustomType(resolution, [inner, ...rest]) ->
+    match resolution.resolved with
+    | Ok(found) ->
+      match found.location with
+      | Some(location)
+        when location.modules == [ "Stdlib", "Result" ]
+             || location.modules == [ "Stdlib", "Option" ] ->
+        [ t, inner ]
+      | _ -> [ t ]
+    | Error(_) -> [ t ]
+  | _ -> [ t ]
+
+
+/// Whether <param theirs> takes what <param mine> takes and gives what it gives.
+let fits(
+  theirs: LanguageTools.ProgramTypes.PackageFn.PackageFn,
+  mine: LanguageTools.ProgramTypes.PackageFn.PackageFn)
+  : Bool =
+  match bindAll(
+          List.map(theirs.parameters, fun p -> p.typ),
+          List.map(mine.parameters, fun p -> p.typ),
+          []) with
+  | Some(bound) ->
+    returns(theirs.returnType) |> List.any(fun r -> Option.isSome(bind(r, mine.returnType, bound)))
+  | None -> false
+
+
+/// The Stdlib fn <param fn>, just saved at <param location>, seems to rewrite.
+let find(
+  branchId: Uuid,
+  location: LanguageTools.ProgramTypes.ItemLocation,
+  fn: LanguageTools.ProgramTypes.PackageFn.PackageFn)
+  : Option<
+  (LanguageTools.ProgramTypes.ItemLocation * LanguageTools.ProgramTypes.PackageFn.PackageFn)> =
+  let nameWords = words(location.name)
+  let arity = List.length(fn.parameters)
+  let spelled =
+    nameWords
+    |> List.indexedMap(fun(i, w) ->
+      let rest =
+        nameWords
+        |> List.indexedMap(fun(j, other) -> if j == i then None else Some(other))
+        |> Option.values
+
+      stdlibFn(branchId, w, camel(rest)))
+    |> Option.values
+    |> List.filter(fun((_, theirs)) -> List.length(theirs.parameters) == arity)
+
+  let mentioned =
+    List.flatten(
+      [ nameWords
+        location.modules
+        |> List.last
+        |> Option.toList
+        |> List.map(fun m -> String.toLowercase(m))
+
+        fn.parameters
+        |> List.map(fun p -> typeWords(p.typ))
+        |> List.flatten ])
+    |> List.unique
+    |> List.map(fun m -> stdlibFn(branchId, m, location.name))
+    |> Option.values
+    |> List.filter(fun((_, theirs)) -> fits(theirs, fn))
+
+  if location.owner == "Darklang" then
+    None
+  else
+    List.head(List.concat(spelled, mentioned))
+
+
+/// The hint line for <fn find>'s answer.
+let hint(
+  branchId: Uuid,
+  location: LanguageTools.ProgramTypes.ItemLocation,
+  fn: LanguageTools.ProgramTypes.PackageFn.PackageFn)
+  : Option<String> =
+  find(branchId, location, fn)
+  |> Option.map(fun((theirs, theirFn)) ->
+    let name = String.join(List.append(theirs.modules, theirs.name), ".")
+    let ctx = Signatures.rootContext(branchId, [])
+    $"  Stdlib already has {name}{Signatures.formatFn(ctx, theirFn)}")

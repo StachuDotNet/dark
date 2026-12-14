@@ -553,6 +553,17 @@ let save(state: AppState, modulePath: String, source: String, mode: SaveMode): A
                         Some((location, kind))
                     | _ -> None)
 
+                ops
+                |> List.filterMap(fun op ->
+                  match op with
+                  | SetName(location, PackageFn(_), _)
+                    when Bool.not(List.any(updates, fun u -> u.location == location)) ->
+                    LanguageTools.PackageManager.Function.find(branchId, location)
+                    |> Option.andThen(fun h -> LanguageTools.PackageManager.Function.get(h))
+                    |> Option.andThen(fun fn -> AlreadyInStdlib.hint(branchId, location, fn))
+                  | _ -> None)
+                |> List.iter(fun hint -> printLine(Cli.UI.Colors.hint(hint)))
+
                 Test.runTouched(branchId, changed)
 
               state

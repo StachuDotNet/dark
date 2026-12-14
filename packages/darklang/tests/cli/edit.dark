@@ -600,3 +600,32 @@ test aWrongCallToAnOwnFnShowsItsSignature =
     Test.all(
       [ Instance.says(flat(arity), signature, arity)
         Instance.says(flat(wrongType), signature, wrongType) ]))
+
+
+/// A new fn that rewrites a Stdlib fn names it: by a name that spells a Stdlib module and fn,
+/// or by the same name and types. A near name or other types say nothing.
+test creatingAStdlibLookalikeNamesIt = Instance.withInstance(fun instance ->
+  let save = fun args ->
+    (Instance.call(instance, Instance.command(List.prepend(args, "fn")))).stdout
+
+  let csv =
+    save([ "Me.Report.parseCsv", "(text: String): List<List<String>> = []" ])
+
+  let digit = save([ "Me.Text.isDigit", "(c: Char): Bool = false" ])
+  let sorted =
+    save([ "Me.Text.sortByScore", "(xs: List<Int64>): List<Int64> = xs" ])
+
+  let last = save([ "Me.Text.last", "(xs: List<String>): Int64 = 0" ])
+  Test.all(
+    [ Instance.says(
+        csv,
+        "Stdlib already has Stdlib.Csv.parse(text: String)",
+        "a spelled name")
+
+      Instance.says(
+        digit,
+        "Stdlib already has Stdlib.Char.isDigit(c: Char): Bool",
+        "the same name and types")
+
+      Instance.doesNotSay(sorted, "Stdlib already has", "a longer name")
+      Instance.doesNotSay(last, "Stdlib already has", "other types") ]))
