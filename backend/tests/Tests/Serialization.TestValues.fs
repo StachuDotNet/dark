@@ -902,9 +902,9 @@ module ProgramTypes =
         typeArgs = [ TBigInt ] }
     let traitCall =
       EApply(
-        gid (),
+        id,
         EFnName(
-          gid (),
+          id,
           NameResolution.ok (
             // With an implementation chosen, which is what a saved call carries.
             FQFnName.TraitMethod
@@ -928,7 +928,7 @@ module ProgramTypes =
           []
         ),
         [],
-        NEList.singleton (EArg(gid (), 0))
+        NEList.singleton (EArg(id, 0))
       )
     { hash = Hash "bounded-fn"
       body = traitCall

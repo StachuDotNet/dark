@@ -66,4 +66,5 @@ notes/
 
 # Python bytecode, from the build scripts.
 __pycache__/
-*.pyc
+*.pyc# What the op golden test gives when it differs from package-ops.golden
+backend/testfiles/data/package-ops.actual

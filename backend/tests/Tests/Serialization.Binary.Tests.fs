@@ -12,6 +12,7 @@ module PT = LibExecution.ProgramTypes
 module RT = LibExecution.RuntimeTypes
 
 module BS = LibSerialization.Binary.Serialization
+module Hashing = LibSerialization.Hashing.Hashing
 
 module Values = SerializationTestValues
 
@@ -116,6 +117,55 @@ module PT =
         |> BS.PT.PackageOp.serialize (System.Guid.NewGuid())
         |> BS.PT.PackageOp.deserialize (System.Guid.NewGuid()))
       Values.ProgramTypes.packageOps
+
+  /// Every op in the corpus, byte for byte, with its op hash and, for an `Add*` op, its item's
+  /// content hash. A roundtrip cannot see a format change, since both ends move together.
+  ///
+  /// On a mismatch this writes what the build gives to `package-ops.actual` beside the golden
+  /// file. If the change is meant, move it over `package-ops.golden` and commit that.
+  let packageOpGoldens =
+    test "every op keeps its bytes and its hashes" {
+      let hex (PT.Hash h) = h
+      let line (op : PT.PackageOp) =
+        let itemHash =
+          match op with
+          | PT.PackageOp.AddType t -> hex (Hashing.computeTypeHash Hashing.Normal t)
+          | PT.PackageOp.AddValue v ->
+            hex (Hashing.computeValueHash Hashing.Normal v)
+          | PT.PackageOp.AddFn f -> hex (Hashing.computeFnHash Hashing.Normal f)
+          | PT.PackageOp.AddTrait t ->
+            hex (Hashing.computeTraitHash Hashing.Normal t)
+          | PT.PackageOp.AddTraitImpl i ->
+            hex (Hashing.computeImplHash Hashing.Normal i)
+          | PT.PackageOp.AddTest t -> hex (Hashing.computeTestHash Hashing.Normal t)
+          | _ -> "-"
+        let bytes = BS.PT.PackageOp.serialize System.Guid.Empty op
+        let opHash = hex (Hashing.computeOpHash op)
+        $"{BS.PT.PackageOp.kind op} {opHash} {itemHash} {System.Convert.ToHexString bytes}"
+
+      let actual = Values.ProgramTypes.packageOps |> List.map line
+      let expected =
+        try
+          File.readfile Config.Testdata "package-ops.golden"
+          |> String.splitOnNewline
+          |> List.filter (fun l -> l <> "")
+        with _ ->
+          []
+
+      if actual <> expected then
+        File.writefileBytes
+          Config.Testdata
+          "package-ops.actual"
+          (actual |> String.concat "\n" |> (fun s -> UTF8.toBytes (s + "\n")))
+        let n = max actual.Length expected.Length
+        let changed =
+          [ 0 .. n - 1 ]
+          |> List.filter (fun i -> List.tryItem i actual <> List.tryItem i expected)
+          |> List.map string
+          |> String.concat ", "
+        failtest
+          $"ops {changed} changed. If meant: mv backend/testfiles/data/package-ops.actual backend/testfiles/data/package-ops.golden"
+    }
 
   /// The fold stores an item's `pt_def` by cutting it out of its op's blob (`itemBlob`) rather than
   /// writing the item again, so the cut has to be exactly what the item's own writer gives. And it
@@ -512,6 +562,7 @@ let tests =
           PT.implTests
           PT.packageTestTests
           PT.packageOpTests
+          PT.packageOpGoldens
           PT.itemBlobIsTheItemsOwnBlob
 
           PT.legacyRecoveryHoleTagRejected
