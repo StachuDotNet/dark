@@ -2713,9 +2713,8 @@ let typeOne(st: State, c: String): State =
               // collapses the construct back to the slot that held its operand -- which is exactly the undo this
               // branch performs when the pipe turns out to have been an accident.
               //
-              // Three specs declare `collapsesWhenEmptied` and only the pipe's names a LIST, so `InItem` plus the lead
-              // punct picks it out today; MPListCons and EInfix collapse a One slot and have no item lead at all. A
-              // DSL whose own led list collapses the same way gets this without a kernel branch.
+              // Only the pipe's collapse rule names a list. A DSL whose own led list collapses the same
+              // way gets this without a kernel branch.
               let inPipeSteps =
                 match caret.part with
                 | InItem(s, _) ->
@@ -3233,10 +3232,19 @@ let typeOneRaw(st: State, c: String): State =
       // What stays in the kernel is what is true of any language: the list must be EMPTY (otherwise the
       // character means whatever it means after a filled list) and it must actually be a Many.
       let openFields = if atEnd then opensItemSlot(st.reg, n, c) else None
-      // Space at the end of a completed leaf means "done here" -> advance to the next hole, so you can type
-      // `let x <space> 1 <space> body` close to writing it as text. A STRING body (slot "body") keeps its
-      // spaces; everything else (names, digits, float parts) treats space as "next".
-      if Stdlib.Option.isSome(openFields) then
+      if
+        c == "."
+        && atEnd
+        && Stdlib.String.contains(old, ".")
+        && n.kind == PT.exprKind("EVariable")
+        && PT.looksLikeATypeName(old)
+      then
+        // Continuing a settled module path needs the same completions as typing it in one go.
+        let partial = Slot.Partial(old + ".", Slot.Empty(expectForSlot(st, caret.node)))
+        let next = commit(st, [ Edit.Replace(caret.node, partial) ], caret)
+        let start = navCaretFor(next.root, caret.node)
+        { next with caret = { start with offset = caret.offset + 1 } }
+      else if Stdlib.Option.isSome(openFields) then
         let itemSlot = openFields |> Stdlib.Option.withDefault("")
         // Built the way `addSibling` builds one, not as a bare hole. `newItemForEach` gives a kind with
         // nothing to type into its TEMPLATE, so the hole you land in is one that means something.
@@ -4010,7 +4018,18 @@ let textSlotRejection(
   : Option<String> =
   match textClassOf(reg, n.kind, slot) with
   | Some(cls) ->
-    if textFits(reg, cls, next, true) then
+    // A settled leaf can hold an unresolved qualified name. Allow edits to its letters
+    // if the same resolver would still produce that kind of leaf. New dots still go
+    // through the structural rules, and binders and fields keep their own validation.
+    if
+      textFits(reg, cls, next, true)
+      || (isIdentifierChar(c)
+          && Stdlib.String.contains(next, ".")
+          && mergeSlotOf(reg, n) == Some(slot)
+          && (match Registry.findTypeLevel(reg, n.kind) |> Stdlib.Option.andThen(fun s -> s.resolve(next)) with
+              | Some(resolved) -> resolved.kind == n.kind
+              | None -> false))
+    then
       None
     else
       match cls with
@@ -4183,9 +4202,8 @@ let collapsesToHole(n: Node): Bool =
   emptyCollection || Stdlib.List.isEmpty(n.fields)
 
 
-/// Backspace at the very start of an untouched construct deletes it: an empty `let`/`if`/`match`/lambda
-/// collapses to a blank expression hole, so a keyword typed by mistake is one keystroke to undo. Only
-/// fires from the construct's first hole and only when nothing is filled in, so real work is never lost.
+/// Backspace at an empty function slot can unwrap a single argument. An untouched
+/// construct such as a fresh `let` collapses back to a blank from its first hole.
 let tryCollapseConstruct(st: State): Option<State> =
   let caret = st.caret
   if caret.offset != 0 then
@@ -4195,14 +4213,35 @@ let tryCollapseConstruct(st: State): Option<State> =
     | Some(n) ->
       let fe = firstEditable(caret.node, n)
       let atStart = fe.part == caret.part && allHolesEmpty(n)
-      match constructTargetSlot(st.reg, n) with
-      | Some(target) ->
+      match constructTargetSlot(st.reg, n), emptiedCollapseOf(st.reg, n) with
+      | _, Some((trigger, keep)) when
+          caret.part == Part.InSlot(trigger)
+          && Stdlib.List.any(Node.items(n, keep), fun item -> Stdlib.Bool.not(Slot.isEmpty(item)))
+          && (Node.slot(n, trigger) |> Stdlib.Option.map(Slot.isEmpty) |> Stdlib.Option.withDefault(false)) ->
+        // Backspace on ⟨fn⟩(x) removes just the call. Never discard other arguments or
+        // explicit type arguments. Even a complete argument like () can look hollow.
+        let noOtherInputs =
+          n.fields
+          |> Stdlib.List.all(fun ((name, field)) ->
+            name == trigger
+            || name == keep
+            || (match field with
+                | Many([], _) -> true
+                | Text(_) -> Stdlib.String.startsWith(name, "_")
+                | _ -> false))
+
+        match Node.items(n, keep) with
+        | [Filled(child)] when noOtherInputs && Kind.sameType(child.kind, n.kind) ->
+          let after = Caret.afterNode(caret.node)
+          Some(commit(st, [ Edit.Replace(caret.node, Slot.Filled(child)) ], after))
+        | _ -> None
+      | Some(target), _ ->
         if atStart then
           let st1 = commit(st, [ Edit.Replace(caret.node, target) ], caret)
           Some({ st1 with caret = navCaretFor(st1.root, caret.node), mode = Mode.Insert })
         else
           None
-      | None ->
+      | None, _ ->
         // No survivor to collapse to, but an empty collection still has to go somewhere: back to the
         // hole it came from.
         if atStart && collapsesToHole(n) then
@@ -4328,7 +4367,12 @@ let tryCollapseBinary(st: State): Option<State> =
       match emptiedCollapseOf(st.reg, n) with
       | Some(pair) ->
         let (trigger, survivor) = pair
-        if onEmptySlot(trigger) || onEmptyItems(trigger) then
+        let emptyText =
+          match caret.part with
+          | InText(name) -> name == trigger && Node.text(n, name) == Some("")
+          | _ -> false
+
+        if emptyText || onEmptySlot(trigger) || onEmptyItems(trigger) then
           collapseTo(survivor)
         else
           None

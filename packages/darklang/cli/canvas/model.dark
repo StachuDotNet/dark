@@ -394,6 +394,26 @@ let canvasEffects(line: String): String =
   | _ -> line
 
 
+/// A box owns one declaration. Check the actual source before the module importer
+/// can bind a different name, even when two functions currently share a hash.
+let saveBox(state: AppState, canvas: String, id: String, code: String): Saved =
+  let refused = fun message -> Saved { ok = false, stored = false, output = message }
+  match find(canvas, id) with
+  | None -> refused("This box no longer exists.")
+  | Some(t) ->
+    match LanguageTools.Parser.Parse.parse(LanguageTools.Parser.FileKind.PackagePartialSave, code) with
+    | Some(SourceFile(file)), [] when file.exprsToEval == [] ->
+      match file.declarations, declNames(t) with
+      | [ Function(fn) ], [ ("fn", name) ] when fn.name.name == name -> saveCode(state, canvas, code)
+      | [ Type(typ) ], [ ("type", name) ] when typ.name.name == name -> saveCode(state, canvas, code)
+      | _ -> refused("Keep the original declaration name. Use the box header to rename it.")
+    | _, [ (range, message), ... ] ->
+      let line = Stdlib.display(range.start.row + 1)
+      let col = Stdlib.display(range.start.column + 1)
+      refused($"Parse error at line {line}, column {col}: {message}")
+    | _ -> refused("Save one complete declaration in this box.")
+
+
 let saveCode(state: AppState, canvas: String, code0: String): Saved =
   let code = withDbDeclarations(canvas, code0)
   let (after, output) =

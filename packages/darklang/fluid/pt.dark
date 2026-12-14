@@ -1572,8 +1572,12 @@ let fromDoc(n: Node): Result<Expr, String> =
     slotResults(Node.items(n, "pairs"), fun c -> pairFromDoc(c))
     |> Stdlib.Result.map(fun pairs -> Expr.EDict(gid(), pairs))
   | Some("ERecordFieldAccess") ->
-    slotExpr(n, "record")
-    |> Stdlib.Result.map(fun r -> Expr.ERecordFieldAccess(gid(), r, textOf(n, "field")))
+    let field = textOf(n, "field")
+    if field == "" then
+      Error("missing field name after the dot")
+    else
+      slotExpr(n, "record")
+      |> Stdlib.Result.map(fun r -> Expr.ERecordFieldAccess(gid(), r, field))
   | Some("EValue") ->
     let hash = textOf(n, "_hash")
     if hash == "" then
@@ -4376,6 +4380,7 @@ let moreSpecs(): List<Spec> =
             [ ("record", Field.One(Slot.Empty(exprExpect("record")))), text("field", "") ])),
         [ ("field", TextClass.Word(("<nameStart>", "<identifier>"))) ]),
       fieldAccessOffers)
+    |> Spec.collapsingWhenEmptied("field", "record")
 
     simpleExpr(
       "EValue",
@@ -4741,6 +4746,7 @@ let baseSpecs(): List<Spec> =
           ("typeArgs", Field.Many([], Types.typeExpect("type")))
           ("args", Field.Many([ Slot.Empty(exprExpect("arg")) ], exprExpect("arg"))) ]))
     |> (fun sp -> { sp with maxItems = applyMaxItems })
+    |> Spec.collapsingWhenEmptied("fn", "args")
 
     simpleExpr(
       "EFnName",

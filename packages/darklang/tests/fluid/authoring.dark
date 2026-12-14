@@ -339,6 +339,18 @@ module FieldAccess =
 
         Stdlib.Test.equal(Fixtures.screen([ "r", "." ]), "r.~⟨field⟩")
 
+        Stdlib.Test.equal(Fixtures.screen([ "r", ".", "<BS>" ]), "r~")
+
+        Stdlib.Test.equal(Fixtures.screen([ "r", ".", "x", "<BS>" ]), "r.~⟨field⟩")
+
+        Stdlib.Test.equal(Fixtures.screen([ "r", ".", "x", ".", "<BS>" ]), "r.x~")
+
+        Stdlib.Test.equal(Fixtures.screen([ "r", ".", "x", "<Left>", "<BS>" ]), "r.~x")
+
+        Stdlib.Test.equal(Fixtures.screen([ "r", ".", "<BS>", "<C-z>" ]), "r.~⟨field⟩")
+
+        Stdlib.Test.equal(Fixtures.screen([ "d", "l", "i", "b", ".", "<BS>", "<BS>" ]), "dli~")
+
         // Chaining: another `.` while sitting in a field name wraps again, so it nests as `(r.a).b` and prints
         // `r.a.b` -- not a single field named `a.b`.
         Stdlib.Test.equal(
@@ -1707,6 +1719,38 @@ module BackspaceAnEmptyCall =
         Stdlib.Test.equal(
           Fixtures.screen(Stdlib.List.concat(Fixtures.chars("Stdlib.String.length(1"), [ "<BS>" ])),
           "Stdlib.String.length(~⟨arg⟩)") ])
+
+
+module BackspaceAnEmptyFunction =
+  let call(args: List<Fluid.Slot>, types: List<Fluid.Slot>): Fluid.Slot =
+    Fluid.Slot.Filled(
+      Fluid.Node.make(
+        Fluid.PT.exprKind("EApply"),
+        [ ("fn", Fluid.Field.One(Fluid.Slot.Empty(Fluid.PT.exprExpect("fn"))))
+          ("typeArgs", Fluid.Field.Many(types, Fluid.PT.Types.typeExpect("type")))
+          ("args", Fluid.Field.Many(args, Fluid.PT.exprExpect("arg"))) ]))
+
+
+  let edit(root: Fluid.Slot, keys: List<String>): Fluid.Slot =
+    let st = Fluid.Editor.init(Fixtures.reg(), root, 80)
+    let start = { st with caret = Fluid.Caret.inSlot([], "fn", 0), mode = Fluid.Editor.Mode.Insert }
+    Fluid.Test.drive(start, keys).root
+
+
+  test backspaceAnEmptyFunction =
+    let x = Fluid.Slot.Filled(Fluid.PT.variableNode("x"))
+    let unit = Fluid.Slot.Filled(Fluid.Node.make(Fluid.PT.exprKind("EUnit"), []))
+    let single = BackspaceAnEmptyFunction.call([ x ], [])
+    let two = BackspaceAnEmptyFunction.call([ x, unit ], [])
+    let typed = BackspaceAnEmptyFunction.call([ x ], [ Fluid.Slot.Empty(Fluid.PT.Types.typeExpect("type")) ])
+    Stdlib.Test.all(
+      [ Stdlib.Test.equal(BackspaceAnEmptyFunction.edit(single, [ "<BS>" ]), x)
+        Stdlib.Test.equal(BackspaceAnEmptyFunction.edit(single, [ "<BS>", "<C-z>" ]), single)
+        Stdlib.Test.equal(BackspaceAnEmptyFunction.edit(two, [ "<BS>" ]), two)
+        Stdlib.Test.equal(BackspaceAnEmptyFunction.edit(typed, [ "<BS>" ]), typed)
+        Stdlib.Test.equal(
+          BackspaceAnEmptyFunction.edit(BackspaceAnEmptyFunction.call([ unit ], []), [ "<BS>" ]),
+          unit) ])
 
 
 module PastedPipe =
@@ -3361,6 +3405,39 @@ module AWildcardParamDoesNotSwallowTheBody =
         Stdlib.Test.equal(
           Fixtures.screen(Fixtures.chars("fun x")),
           "(fun x~ -> ⟨body⟩)") ])
+
+
+module EditSettledQualifiedName =
+  let edit(name: String, offset: Int64, keys: List<String>): String =
+    Fluid.Test.runFrom(
+      Fixtures.reg(),
+      Fluid.Slot.Filled(Fluid.PT.variableNode(name)),
+      80,
+      Fluid.Caret.inText([], "name", offset),
+      keys)
+
+
+  test editSettledQualifiedName =
+    Stdlib.Test.all(
+      [ Stdlib.Test.equal(
+          EditSettledQualifiedName.edit("Stdlib.Date", 11, [ "T", "i", "m", "e" ]),
+          "Stdlib.DateTime~")
+
+        Stdlib.Test.equal(
+          EditSettledQualifiedName.edit("Stdlib.Dte", 8, [ "a" ]),
+          "Stdlib.Da~te")
+
+        Stdlib.Test.equal(
+          EditSettledQualifiedName.edit("Stdlib.Date", 11, [ "Time", "<C-z>" ]),
+          "Stdlib.Date~")
+
+        Stdlib.Test.equal(
+          EditSettledQualifiedName.edit("user", 2, [ "." ]),
+          "us~er")
+
+        Stdlib.Test.equal(
+          EditSettledQualifiedName.edit("user", 4, [ "." ]),
+          "user.~⟨field⟩") ])
 
 
 module AQualifiedNameTheStoreDoesNotKnowStillSettles =

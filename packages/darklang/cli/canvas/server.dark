@@ -358,7 +358,9 @@ let canvasData(state: AppState, canvas: Darklang.Canvas.Canvas): CanvasView =
       traces =
         Darklang.Cli.Canvas.Exec.traces(canvas.name)
         |> Stdlib.List.map(fun r ->
-          { r with input = redact(canvas.name, r.input), result = redact(canvas.name, r.result) })
+          { r with
+              input = redact(canvas.name, r.input)
+              result = redact(canvas.name, stripAnsi(r.result)) })
       canvases = Darklang.Cli.Canvas.Model.list()
       pins = Darklang.Cli.Canvas.Model.pins(canvas.name)
       side = "" }
@@ -515,6 +517,19 @@ let api(state: AppState, req: Stdlib.Http.Request, segs: List<String>): Stdlib.H
     match result with
     | Ok(_) -> message(true, body.name)
     | Error(e) -> message(false, e)
+  | "GET", ["fluid", session] ->
+    match Darklang.Cli.Canvas.FluidWeb.load(session) with
+    | None -> message(false, "this editor session is gone; open the toplevel again")
+    | Some(s) ->
+      let st = Darklang.Cli.Canvas.FluidWeb.toState(s)
+      json<Darklang.Cli.Canvas.FluidWeb.View>(Darklang.Cli.Canvas.FluidWeb.render(session, s, st, false, ""))
+  | "POST", ["fluid", session, "typing"] ->
+    match Stdlib.Json.parse<Darklang.Cli.Canvas.FluidWeb.Typing>(Stdlib.Utf8.decodeWithReplacement(req.body)) with
+    | Error(_) -> message(false, "invalid typing run")
+    | Ok(input) ->
+      match Darklang.Cli.Canvas.FluidWeb.typeRun(session, input) with
+      | Ok(v) -> json<Darklang.Cli.Canvas.FluidWeb.View>(v)
+      | Error(e) -> message(false, e)
   | "POST", ["fluid", session, "key"] ->
     // one key for a Fluid session; the body is the key, not the editor's usual Body
     match Stdlib.Json.parse<Darklang.Cli.Canvas.FluidWeb.Key>(Stdlib.Utf8.decodeWithReplacement(req.body)) with
@@ -571,7 +586,7 @@ let api(state: AppState, req: Stdlib.Http.Request, segs: List<String>): Stdlib.H
       | Ok(added) -> message(added.saved.ok, stripAnsi(added.saved.output))
       | Error(e) -> message(false, e)
   | "POST", ["c", canvas, "code"] ->
-    let saved = Darklang.Cli.Canvas.Model.saveCode(state, canvas, body.code)
+    let saved = Darklang.Cli.Canvas.Model.saveBox(state, canvas, body.id, body.code)
     message(saved.ok, stripAnsi(saved.output))
   | "POST", ["c", canvas, "move"] ->
     Darklang.Cli.Canvas.Model.move(canvas, body.id, body.x, body.y)

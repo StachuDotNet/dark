@@ -24,7 +24,7 @@ async function http(method, p, body) {
 }
 
 (async () => {
-  const chrome = ['/home/stachu/.cache/ms-playwright/chromium-1234/chrome-linux64/chrome'].find(f => fs.existsSync(f));
+  const chrome = process.env.PUPPETEER_EXECUTABLE_PATH || ['/home/stachu/.cache/ms-playwright/chromium-1234/chrome-linux64/chrome'].find(f => fs.existsSync(f));
   const browser = await puppeteer.launch({ executablePath: chrome, args: ['--no-sandbox'], headless: 'new' });
   let page;
   const errors = [];
@@ -85,6 +85,25 @@ async function http(method, p, body) {
     return r;
   };
   const fnName = async id => (await tl(t => t.id == id)).fnName;
+  const result = id => page.evaluate(id => document.querySelector('#ret-' + id + ' .value')?.textContent, id);
+  const clickEnd = async (id, text) => {
+    const point = await page.evaluate((id, text) => {
+      const token = [...document.getElementById('fluid-' + id).querySelectorAll('[data-t]')].find(e => e.dataset.t === text);
+      if (!token) throw new Error('missing token ' + text);
+      const b = token.getBoundingClientRect();
+      return [b.right - 1, b.y + b.height / 2];
+    }, id, text);
+    await page.mouse.click(...point);
+  };
+  const hold = endpoint => page.evaluate(endpoint => {
+    const original = window.fetch;
+    const pause = new Promise(resolve => { window.resumeEditor = resolve });
+    window.fetch = async (url, opts) => {
+      if (String(url).endsWith('/' + endpoint)) { window.fetch = original; await pause }
+      return original(url, opts);
+    };
+  }, endpoint);
+  const resume = id => page.evaluate(async id => { window.resumeEditor(); await fluid[id].queue }, id);
 
   const scenarios = [
     ['new canvas', async () => {
@@ -191,8 +210,8 @@ async function http(method, p, body) {
       await keys('1 + 41'); await sleep(500);
       await saved(id);
       await page.evaluate(id => run(id), id);
-      const out = await until('output', () => page.evaluate(id => outputs[id] && outputs[id].html, id));
-      if (!/42/.test(out)) throw new Error('REPL said ' + out);
+      const out = await until('output', () => result(id));
+      if (out !== '42') throw new Error('REPL said ' + out);
       return out;
     }],
     ['function with a parameter', async () => {
@@ -203,12 +222,307 @@ async function http(method, p, body) {
       await keys('double'); await sleep(1500); await press('Enter'); await sleep(500); await keys('21'); await sleep(500);
       await saved(repl);
       await page.evaluate(id => run(id), repl);
-      const out = await until('output', () => page.evaluate(id => outputs[id] && outputs[id].html, repl));
-      if (!/42/.test(out)) throw new Error('double(21) said ' + out);
+      const out = await until('output', () => result(repl));
+      if (out !== '42') throw new Error('double(21) said ' + out);
       // its own double, not one in a canvas made before
       const rc = await until('repl code', async () => { const c = (await tl(t => t.id == repl)).code; return /double/.test(c) && c });
       if (!/\n\s*double\(21\)/.test(rc)) throw new Error('called ' + rc);
       return out;
+    }],
+    ['run before autosave with a trailing blank', async () => {
+      const id = await omni('testing', 'function');
+      await keys('x + 2');
+      await page.keyboard.press('Enter');
+      dialogs = ['2'];
+      // The box can move while Fluid lays out the last keystroke.
+      await page.evaluate(id => document.querySelector('#tl-' + id + ' .execution-button.is-ready').click(), id);
+      const out = await until('result after clicking Run', () => result(id));
+      if (out !== '4') throw new Error('testing(2) said ' + out);
+      const count = await page.evaluate(id => document.querySelectorAll('#ret-' + id + ' .out, #ret-' + id + ' .value').length, id);
+      if (count !== 1) throw new Error('expected one result, saw ' + count);
+      const t = await tl(t => t.id === id);
+      if (!t.code.includes('x + 2')) throw new Error('saved ' + t.code);
+    }],
+    ['run blocks incomplete edits', async () => {
+      const id = await omni('unfinished', 'function');
+      await keys('x + ');
+      dialogs = ['2'];
+      await page.evaluate(id => execFn(id), id);
+      if ((await st()).traces.some(t => t.tlid === id)) throw new Error('ran the starter code');
+      const error = await page.evaluate(id => document.querySelector('#ret-' + id + ' .err')?.textContent, id);
+      if (!error) throw new Error('missing explanation for incomplete edit');
+      await keys('2');
+      await press('Enter');
+      await saved(id);
+      await until('autosaved final expression', async () => (await tl(t => t.id === id)).code.includes('x + 2'));
+      dialogs = ['3'];
+      await page.evaluate(id => execFn(id), id);
+      if (await result(id) !== '5') throw new Error('completed edit did not run');
+      await page.evaluate(id => {
+        toggleText(id);
+        const text = document.getElementById('code-' + id);
+        text.value = text.value.replace('x + 2', 'x + 7');
+        text.dispatchEvent(new Event('input'));
+      }, id);
+      dialogs = ['3'];
+      await page.evaluate(id => execFn(id), id);
+      if ((await st()).traces.filter(t => t.tlid === id).length !== 1 || await result(id))
+        throw new Error('ran old code behind an unsaved text edit');
+      await page.evaluate(id => toggleText(id), id);
+    }],
+    ['a box cannot save over another function', async () => {
+      // Identical starter bodies share a hash. A different name can still be a real binding.
+      const other = await omni('alphab', 'function');
+      await keys('x + 1', 0);
+      await page.evaluate(id => fluid[id].queue, other);
+      await saved(other);
+      const id = await omni('alpha', 'function');
+      await keys('x + 2', 0);
+      await page.evaluate(id => fluid[id].queue, id);
+      await clickEnd(id, 'alpha');
+      await keys('b', 0);
+      dialogs = ['3'];
+      await page.evaluate(id => execFn(id), id);
+      const check = async () => {
+        const s = await (await fetch(base + '/api/c/' + C)).json();
+        const pair = s.toplevels.filter(t => t.id === id || t.id === other);
+        if (pair.length !== 2 || !pair.every(t => t.code.includes('x + 1')) || s.traces.some(t => t.tlid === id))
+          throw new Error('saved or ran the wrong code: ' + JSON.stringify(pair.map(t => t.code)));
+      };
+      await check();
+      await page.keyboard.down('Control'); await press('s'); await page.keyboard.up('Control');
+      await page.evaluate(id => fluid[id].queue, id);
+      const warned = await page.evaluate(id => fluid[id].view.dirty && outputs[id]?.html.includes('header'), id);
+      if (!warned) throw new Error('missing rename warning or draft');
+      await check();
+      await keys('c', 0);
+      await page.evaluate(id => fluid[id].queue, id);
+      await until('idle save refuses a new name', () => page.evaluate(id =>
+        fluid[id].view.dirty && fluid[id].view.output.includes('header'), id));
+      await check();
+      await page.keyboard.press('Backspace');
+      await page.keyboard.press('Backspace');
+      dialogs = ['3'];
+      await page.evaluate(id => execFn(id), id);
+      if (await result(id) !== '5' || !(await tl(t => t.id === other)).code.includes('x + 1'))
+        throw new Error('could not safely save after restoring the name');
+      const wrong = await page.evaluate(id => api('code', {id, code:'let alphab(x: Int64): Int64 = x + 9'}), id);
+      if (wrong.ok) throw new Error('text mode allowed a different declaration');
+      await page.evaluate(id => setSpec(id, {name:'renamedAlpha'}), id);
+      if (await fnName(id) !== 'renamedAlpha' || !(await tl(t => t.id === id)).code.includes('x + 2'))
+        throw new Error('explicit rename failed');
+    }],
+    ['backspace through a field during rapid typing', async () => {
+      const id = await omni('rapid', 'function');
+      // Send the next keys while the first request is in flight, as when holding Backspace.
+      const burst = keys => page.evaluate(async (id, keys) => {
+        const el = document.getElementById('fluid-' + id);
+        for (const key of keys) el.dispatchEvent(new KeyboardEvent('keydown', {key, bubbles:true}));
+        await fluid[id].queue;
+        const v = fluid[id].view;
+        return v.runs.filter(r => r.row >= v.bodyRow).map(r => r.text).join('');
+      }, id, keys);
+      const sent = [];
+      const observe = req => {
+        if (req.url().endsWith('/typing')) sent.push(JSON.parse(req.postData()));
+      };
+      page.on('request', observe);
+      const field = await burst([...('x.name'), ...Array(4).fill('Backspace')]);
+      page.off('request', observe);
+      if (!field.includes('x.⟨field⟩')) throw new Error('empty field: ' + field);
+      if (!sent.some(r => r.Text?.[0].length > 1) || !sent.some(r => r.Backspaces?.[0] === 4))
+        throw new Error('keys were not grouped: ' + JSON.stringify(sent));
+      const expression = await burst(['Backspace', ...' + 2']);
+      if (!expression.includes('x + 2')) throw new Error('after dot: ' + expression);
+      dialogs = ['2'];
+      await page.evaluate(id => execFn(id), id);
+      if (await result(id) !== '4') throw new Error('run after rapid edit failed');
+    }],
+    ['typing appears before the server replies', async () => {
+      const id = await omni('echoKeys', 'repl');
+      const seen = await page.evaluate(async id => {
+        const f = fluid[id], el = document.getElementById('fluid-' + id);
+        await f.queue;
+        const key = key => el.dispatchEvent(new KeyboardEvent('keydown', {key, bubbles:true}));
+        const shown = () => el.querySelector('.fl-caret').parentElement.textContent;
+        const original = window.fetch, initial = f.view;
+        let release;
+        const hold = new Promise(resolve => { release = resolve });
+        window.fetch = async (url, opts) => {
+          if (String(url).endsWith('/typing')) await hold;
+          return original(url, opts);
+        };
+        try {
+          key('4');
+          const first = f.queue;
+          await new Promise(requestAnimationFrame);
+          const single = shown();
+          key('2'); key('3'); key('Backspace');
+          const burst = shown(), unchanged = f.view === initial;
+          release();
+          await first;
+          const partial = shown();
+          await f.queue;
+          return {single, burst, unchanged, partial, final: shown()};
+        } finally { release(); window.fetch = original }
+      }, id);
+      if (seen.single !== '4' || !seen.unchanged || [seen.burst, seen.partial, seen.final].some(v => v !== '42'))
+        throw new Error('pending input changed or repeated: ' + JSON.stringify(seen));
+      await page.evaluate(id => run(id), id);
+      if (await result(id) !== '42') throw new Error('saved result differs from displayed text');
+    }],
+    ['click during typing follows the formatted expression', async () => {
+      const id = await omni('clickRace', 'repl');
+      const burst = async (input, token, expected, value) => {
+        await page.evaluate(id => fluid[id].queue, id);
+        await hold('typing');
+        try {
+          await keys(input, 0);
+          await clickEnd(id, token);
+          await keys('9', 0);
+        } finally { await resume(id) }
+        await page.evaluate(id => run(id), id);
+        const code = (await tl(t => t.id === id)).code;
+        if (!code.endsWith(expected) || await result(id) !== value) throw new Error('saved ' + code);
+      };
+      // First the click is in a single preview token. Then the token before it changes width.
+      await burst('12+3456', '12+3456', '12 + 34569', '34581');
+      await clickEnd(id, '12');
+      await burst('88', '34569', '1288 + 345699', '346987');
+    }],
+    ['a click on an unmatched preview stops queued edits', async () => {
+      const id = await omni('ambiguousClick', 'repl');
+      await hold('typing');
+      try {
+        // Fluid creates an argument hole after the operator. The raw preview has none.
+        await keys('12+', 0);
+        await clickEnd(id, '12+');
+        await keys('9', 0);
+      } finally { await resume(id) }
+      await page.evaluate(id => run(id), id);
+      const stopped = await page.evaluate(id => {
+        const f = fluid[id];
+        return f.interrupted && f.view.dirty && !f.view.runs.some(r => r.text.includes('9'))
+          && outputs[id]?.html.includes('Click again') && !state.traces.some(t => t.tlid === id);
+      }, id);
+      if (!stopped) throw new Error('unmatched click applied keys or executed code');
+    }],
+    ['typing during a click and autosave', async () => {
+      const id = await omni('clickAndType', 'repl');
+      const setup = await asText(id, `let ${await fnName(id)}(): String =\n  "tick"`);
+      if (!setup.ok) throw new Error(setup.html);
+      // Start with an existing box in NAV. Hold each request until the preview is visible.
+      await page.reload({waitUntil:'domcontentloaded'});
+      await page.waitForFunction(id => fluid[id]?.view?.mode === 'NAV', {}, id);
+      const shown = () => page.evaluate(id => document.getElementById('fluid-' + id).querySelector('.fluid-tokens').textContent, id);
+      await hold('click');
+      const target = await page.evaluate(id => {
+        const token = [...document.getElementById('fluid-' + id).querySelectorAll('.fluid-string')].find(e => e.textContent === 'tick');
+        const b = token.getBoundingClientRect();
+        return [b.right - 1, b.y + b.height / 2];
+      }, id);
+      await page.mouse.click(...target);
+      await page.keyboard.press('Backspace');
+      const deleted = await shown();
+      await keys('k!', 0);
+      const clicked = await shown();
+      await resume(id);
+      if (!deleted.includes('"tic"')) throw new Error('Backspace before closing quote: ' + deleted);
+      if (!clicked.includes('"tick!"') || !(await shown()).includes('"tick!"')) throw new Error('click and type: ' + clicked);
+      await hold('autosave');
+      await page.evaluate(id => { send(id, 'autosave', {}) }, id);
+      await page.keyboard.press('ArrowLeft');
+      await keys('s', 0);
+      const duringSave = await shown();
+      await resume(id);
+      if (!duringSave.includes('"ticks!"') || !(await shown()).includes('"ticks!"')) throw new Error('autosaving: ' + duringSave);
+      await page.evaluate(id => run(id), id);
+      if (!(await result(id))?.includes('ticks!')) throw new Error('saved result differs from the preview');
+    }],
+    ['continue a qualified name before a closing parenthesis', async () => {
+      const id = await omni('displayTime', 'repl');
+      const setup = await asText(id, `let ${await fnName(id)}(): String =\n  ""`);
+      if (!setup.ok) throw new Error(setup.html);
+      await page.evaluate(id => {
+        document.getElementById('fluid-' + id).focus();
+        return send(id, 'blank', {});
+      }, id);
+      await keys('Stdlib.display(Stdlib.Date)', 0);
+      await page.evaluate(id => fluid[id].queue, id);
+      const target = await page.evaluate(id => {
+        const name = [...document.getElementById('fluid-' + id).querySelectorAll('.fluid-variable')].find(e => e.textContent === 'Stdlib.Date');
+        const b = name.getBoundingClientRect();
+        return [b.right - 1, b.y + b.height / 2];
+      }, id);
+      await page.mouse.click(...target);
+      await keys('Time', 0);
+      const confirmed = () => page.evaluate(async id => {
+        await fluid[id].queue;
+        const v = fluid[id].view;
+        return v.runs.filter(r => r.row >= v.bodyRow).map(r => r.text).join('').trim();
+      }, id);
+      const edited = await confirmed();
+      if (edited !== 'Stdlib.display(Stdlib.DateTime)') throw new Error('after Time: ' + edited);
+      await keys('.now()', 0);
+      const call = await confirmed();
+      if (call !== 'Stdlib.display(Stdlib.DateTime.now())') throw new Error('after .now(): ' + call);
+      await page.evaluate(id => run(id), id);
+      if (!await result(id)) throw new Error('could not run the edited call');
+    }],
+    ['backspace on an empty function keeps its argument', async () => {
+      const id = await omni('unwrapTime', 'repl');
+      const setup = await asText(id, `let ${await fnName(id)}(): String =\n  ""`);
+      if (!setup.ok) throw new Error(setup.html);
+      await page.evaluate(id => {
+        document.getElementById('fluid-' + id).focus();
+        return send(id, 'blank', {});
+      }, id);
+      await keys('Stdlib.display(x(Stdlib.DateTime.now()))', 0);
+      const clickToken = async text => {
+        await page.evaluate(id => fluid[id].queue, id);
+        await clickEnd(id, text);
+      };
+      await clickToken('x');
+      await page.keyboard.press('Backspace');
+      await clickToken('⟨fn⟩');
+      await page.keyboard.press('Backspace');
+      await page.evaluate(id => run(id), id);
+      const stored = (await tl(t => t.id === id)).code;
+      if (!stored.includes('Stdlib.display(Stdlib.DateTime.now())') || !await result(id))
+        throw new Error('failed to unwrap the call: ' + stored);
+    }],
+    ['typing recovers after a disconnect', async () => {
+      const id = await omni('recover', 'repl');
+      // Lose one request before delivery, then lose a reply after the edit was stored.
+      const edit = (char, loss) => page.evaluate(async (id, char, loss) => {
+        const original = window.fetch;
+        if (loss) window.fetch = async (url, opts) => {
+          if (!String(url).endsWith('/typing')) return original(url, opts);
+          if (loss === 'reply') await original(url, opts);
+          throw new TypeError('simulated disconnect');
+        };
+        try {
+          send(id, 'key', {key:char, char, ctrl:false, alt:false, shift:false});
+          if (loss) send(id, 'key', {key:'s', char:'', ctrl:true, alt:false, shift:false});
+          await fluid[id].queue;
+          const v = fluid[id].view;
+          return v.runs.filter(r => r.row >= v.bodyRow).map(r => r.text).join('').trim();
+        } finally { window.fetch = original }
+      }, id, char, loss);
+      const saves = [];
+      const observe = req => { if (req.url().endsWith('/key')) saves.push(req.postData()) };
+      page.on('request', observe);
+      await edit('9', 'request');
+      if (await edit('4', 'reply') !== '4') throw new Error('lost reply did not recover the draft');
+      page.off('request', observe);
+      if (saves.length) throw new Error('accepted a save queued before the warning');
+      if (await edit('2') !== '42') throw new Error('queue stalled or repeated a key');
+      await page.evaluate(id => run(id), id);
+      if ((await st()).traces.some(t => t.tlid === id)) throw new Error('ran unconfirmed code');
+      await page.keyboard.down('Control'); await press('s'); await page.keyboard.up('Control');
+      await saved(id);
+      await page.evaluate(id => run(id), id);
+      if (await result(id) !== '42') throw new Error('could not run after saving');
     }],
     ['change a return type, then a body using it', async () => {
       const id = await omni('label', 'function');

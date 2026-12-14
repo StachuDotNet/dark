@@ -466,8 +466,9 @@ type Spec =
     /// match on kind names, and the doc comment above them already stated the general rule while the
     /// code beside it listed EInfix, MPListCons and EPipe.
     ///
-    /// `trigger` may be a `One` slot or a `Many` field; the Many case fires when it holds exactly one
-    /// item and that item is empty, which is what a fresh pipe stage looks like.
+    /// `trigger` can be empty text (the field after a dot), an empty `One` slot, or a `Many`
+    /// field holding exactly one empty item (a fresh pipe stage). A list survivor
+    /// must hold a single filled item, as in a call whose function name was erased.
     collapsesWhenEmptied: Option<(String * String)>
 
     /// The one text slot a LEAF keeps its bare content in: an int's digits, a variable's name.

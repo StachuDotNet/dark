@@ -133,7 +133,7 @@ let runText(state: AppState, canvas: String, t: Toplevel, input: String, expr: S
             Darklang.Cli.Eval.Harmful.Halt,
             Darklang.Cli.Eval.noGrants(),
             Some(traceId)) with
-    | Ok(Some(text)) -> (true, text)
+    | Ok(Some(text)) -> (true, Darklang.Cli.Canvas.Server.stripAnsi(text))
     | Ok(None) -> (true, "()")
     | Error(err) -> (false, errorText(state, err))
 

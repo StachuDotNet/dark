@@ -1,8 +1,8 @@
 /// Fluid in the browser: the same editor `dark edit` opens in a terminal, driven over HTTP.
 ///
 /// Dark does everything: the document, the caret, completion, what each key means. The page sends
-/// one key at a time and paints the cells it gets back. Between keys the editor's state is kept in
-/// a session file, so any request (and a restarted server) picks it up where it was.
+/// commands and runs of typing and paints the cells it gets back. Each request saves the session
+/// once so another request (and a restarted server) can pick it up where it was.
 module Darklang.Cli.Canvas.FluidWeb
 
 /// What survives between keys: the editor's state without its registry and caches, which are
@@ -55,6 +55,8 @@ type Run =
     cls: String
     /// part of the node(s) NAV has selected
     sel: Bool
+    /// Whether a click can place the caret in this cell.
+    editable: Bool
     hole: Bool }
 
 
@@ -95,6 +97,12 @@ type Key =
     ctrl: Bool
     alt: Bool
     shift: Bool }
+
+
+/// Consecutive keystrokes from INSERT mode. Commands and caret moves travel separately.
+type Typing =
+  | Text(String)
+  | Backspaces(Int64)
 
 
 let dir(): String = Darklang.Canvas.root() + "/.fluid"
@@ -554,6 +562,10 @@ let afterSignature(rows: List<Darklang.Fluid.Layout.Row>): (Int64 * Int64) =
 
 
 let view(id: String, s: Session, st: Darklang.Fluid.Editor.State, saved: Bool, output: String): View =
+  { render(id, s, st, saved, output) with live = liveAt(s, st) }
+
+
+let render(id: String, s: Session, st: Darklang.Fluid.Editor.State, saved: Bool, output: String): View =
   let ran =
     s.values
     |> Stdlib.List.map(fun pair ->
@@ -595,6 +607,10 @@ let view(id: String, s: Session, st: Darklang.Fluid.Editor.State, saved: Bool, o
                 col = col
                 text = c.text
                 style = styleName(c.style)
+                editable =
+                  match c.tag with
+                  | Some(t) -> t.part != Darklang.Fluid.Part.Decoration
+                  | None -> false
                 hole =
                   match c.style with
                   | Hole -> true
@@ -638,7 +654,7 @@ let view(id: String, s: Session, st: Darklang.Fluid.Editor.State, saved: Bool, o
       bodyRow = bodyRow
       bodyCol = bodyCol
       copied = ""
-      live = liveAt(s, st)
+      live = ""
       liveFrom = Stdlib.String.first(s.valuesFrom, 8)
       message = st.message
       dirty = Darklang.Fluid.Slot.withoutIds(st.root) != Darklang.Fluid.Slot.withoutIds(s.saved)
@@ -647,16 +663,12 @@ let view(id: String, s: Session, st: Darklang.Fluid.Editor.State, saved: Bool, o
 
 
 let load(id: String): Option<Session> =
-  if Stdlib.Cli.File.exists(path(id)) then
-    match Stdlib.Cli.File.readText(path(id)) with
-    | Ok(text) -> Stdlib.Json.parse<Session>(text) |> Stdlib.Result.toOption
-    | Error(_) -> None
-  else
-    None
+  match Stdlib.Cli.File.readText(path(id)) with
+  | Ok(text) -> Stdlib.Json.parse<Session>(text) |> Stdlib.Result.toOption
+  | Error(_) -> None
 
 
 let store(id: String, s: Session): Unit =
-  let _ = Stdlib.Cli.Dir.createRecursive(dir())
   Darklang.Canvas.writeJson<Session>(path(id), s)
 
 
@@ -805,6 +817,44 @@ let press(k: Key): Stdlib.Cli.UI.Widget.KeyPress =
       char = if k.char == "" then None else Some(k.char) }
 
 
+/// Enter after the final expression opens a new line. Keep it in the editor for the next
+/// keystroke, but omit it from the source until the user starts another expression.
+let withoutTrailingLine(body: Darklang.Fluid.Slot): Darklang.Fluid.Slot =
+  match body with
+  | Filled(n) when n.kind == Darklang.Fluid.PT.exprKind("EStatement") ->
+    match Darklang.Fluid.Node.slot(n, "first"), Darklang.Fluid.Node.slot(n, "next") with
+    | Some(first), Some(Empty(_)) -> first
+    | _, Some(next) ->
+      let path = [ Darklang.Fluid.Step.Into("next") ]
+      Darklang.Fluid.setSlotAtPath(body, path, withoutTrailingLine(next))
+    | _ -> body
+  | Filled(n) when n.kind == Darklang.Fluid.PT.exprKind("ELet") ->
+    match Darklang.Fluid.Node.slot(n, "body") with
+    | Some(rest) ->
+      let path = [ Darklang.Fluid.Step.Into("body") ]
+      Darklang.Fluid.setSlotAtPath(body, path, withoutTrailingLine(rest))
+    | None -> body
+  | _ -> body
+
+
+/// Explicit save and both autosave paths must agree on what constitutes a complete declaration.
+let sourceFor(s: Session, root: Darklang.Fluid.Slot): Result<String, String> =
+  let loc = location(s.canvas, s.fnName)
+  match target(s.canvas, s.fnName, s.isType) with
+  | Ok((_, FnBody(fn, _))) ->
+    let path = [ Darklang.Fluid.Step.Into("body") ]
+    let doc =
+      match Darklang.Fluid.slotAtPath(root, path) with
+      | Some(body) -> Darklang.Fluid.setSlotAtPath(root, path, withoutTrailingLine(body))
+      | None -> root
+
+    Darklang.Fluid.App.fnSourceFor(fn, loc, doc) |> Stdlib.Result.map(Stdlib.Tuple2.second)
+  | Ok((_, TypeDef(pt, _))) ->
+    Darklang.Fluid.App.typeSourceFor(pt, loc, root) |> Stdlib.Result.map(Stdlib.Tuple2.second)
+  | Ok(_) -> Error("expected a function or type")
+  | Error(e) -> Error(e)
+
+
 let applyKey(
   state: AppState,
   id: String,
@@ -814,28 +864,24 @@ let applyKey(
   : Result<View, String> =
   match Darklang.Fluid.Widget.onKey(st, k) with
   | Emitted(st2, Save(root)) ->
-    let location = location(s.canvas, s.fnName)
+    // The printer can fall back to the old name when the edited name has no binding.
+    // Check the document too, so that edit can never be marked saved.
     let source =
-      match target(s.canvas, s.fnName, s.isType) with
-      | Ok((_, FnBody(fn, _))) -> Some(Darklang.Fluid.App.fnSourceFor(fn, location, root))
-      | Ok((_, TypeDef(pt, _))) -> Some(Darklang.Fluid.App.typeSourceFor(pt, location, root))
-      | _ -> None
+      match root with
+      | Filled(n) when Darklang.Fluid.Node.text(n, "name") == Some(s.fnName) -> sourceFor(s, root)
+      | _ -> Error($"Keep the declaration name {s.fnName}. Use the box header to rename it.")
 
     match source with
-    | Some(made) ->
-      match made with
-      | Ok((_, source)) ->
-        let result = Darklang.Cli.Canvas.Model.saveCode(state, s.canvas, source)
-        // a refused save (a row type that breaks rows) is put back, so the document is still unsaved;
-        // a draft that fails the type check is saved, its errors shown below the box
-        let s2 = if result.stored then { fromKey(s, st2) with saved = root } else fromKey(s, st2)
-        store(id, s2)
-        Ok(view(id, s2, st2, result.ok, Darklang.Cli.Canvas.Server.stripAnsi(result.output)))
-      | Error(e) ->
-        let s2 = fromKey(s, st2)
-        store(id, s2)
-        Ok(view(id, s2, st2, false, e))
-    | None -> Error("the declaration is gone")
+    | Ok(source) ->
+      let result = Darklang.Cli.Canvas.Model.saveBox(state, s.canvas, s.tlid, source)
+      // Keep the editor's root, including the caret's blank line, as the saved snapshot.
+      let s2 = if result.stored then { fromKey(s, st2) with saved = root } else fromKey(s, st2)
+      store(id, s2)
+      Ok(view(id, s2, st2, result.ok, Darklang.Cli.Canvas.Server.stripAnsi(result.output)))
+    | Error(e) ->
+      let s2 = fromKey(s, st2)
+      store(id, s2)
+      Ok(view(id, s2, st2, false, e))
   | Emitted(st2, _) ->
     let s2 = fromKey(s, st2)
     store(id, s2)
@@ -958,7 +1004,7 @@ let evaluateHere(s: Session, st: Darklang.Fluid.Editor.State): String =
 
     let full = context + "let canvas = " + Darklang.Cli.Canvas.Exec.quote(s.canvas) + "\n" + src
     match Darklang.Cli.Eval.evaluateRaw(None, SCM.Branch.mainBranchId, full, [ "Canvases", Darklang.Canvas.pascal(s.canvas) ], Darklang.Cli.Eval.Harmful.Halt) with
-    | Ok(Some(printed)) -> "= " + printed
+    | Ok(Some(printed)) -> "= " + Darklang.Cli.Canvas.Server.stripAnsi(printed)
     | Ok(None) -> "(no value)"
     | Error(e) -> "error: " + Darklang.Cli.Canvas.Server.stripAnsi(Darklang.Cli.ExecutionError.formatForTerminal(None, SCM.Branch.mainBranchId, "v", e))
 
@@ -1320,21 +1366,15 @@ let autosave(state: AppState, id: String): Result<View, String> =
 
   match load(id) with
   | None -> Error("this editor session is gone; open the toplevel again")
-  | Some(s) ->
+  | Some(session) ->
+    let s = refreshValues(session)
     let st0 = toState(s)
     // a row left empty, as Enter after the last column leaves one, is not part of the schema
     let st = if s.isType then { st0 with root = dropEmptyItems(st0.root) } else st0
     if Darklang.Fluid.Slot.withoutIds(st.root) == Darklang.Fluid.Slot.withoutIds(s.saved) then
       Ok(view(id, s, st0, false, ""))
     else
-      let location = location(s.canvas, s.fnName)
-      let complete =
-        match target(s.canvas, s.fnName, s.isType) with
-        | Ok((_, FnBody(fn, _))) -> Stdlib.Result.isOk(Darklang.Fluid.App.fnSourceFor(fn, location, st.root))
-        | Ok((_, TypeDef(pt, _))) -> Stdlib.Result.isOk(Darklang.Fluid.App.typeSourceFor(pt, location, st.root))
-        | _ -> false
-
-      if complete then
+      if Stdlib.Result.isOk(sourceFor(s, st.root)) then
         applyKey(state, id, s, st, press(ctrlS))
       else if typedNameIsTop(st) then
         // `name` typed in full and left there: take it, as Enter would, then save if that completes it
@@ -1393,14 +1433,11 @@ let autosaveOnce(state: AppState, id: String): Result<View, String> =
   | None -> Error("this editor session is gone; open the toplevel again")
   | Some(s) ->
     let st = toState(s)
-    let complete =
-      match target(s.canvas, s.fnName, s.isType) with
-      | Ok((_, FnBody(fn, _))) -> Stdlib.Result.isOk(Darklang.Fluid.App.fnSourceFor(fn, location(s.canvas, s.fnName), st.root))
-      | Ok((_, TypeDef(pt, _))) -> Stdlib.Result.isOk(Darklang.Fluid.App.typeSourceFor(pt, location(s.canvas, s.fnName), st.root))
-      | _ -> false
-
     let ctrlS = Key { key = "s", char = "", ctrl = true, alt = false, shift = false }
-    if complete then applyKey(state, id, s, st, press(ctrlS)) else Ok(view(id, s, st, false, ""))
+    if Stdlib.Result.isOk(sourceFor(s, st.root)) then
+      applyKey(state, id, s, st, press(ctrlS))
+    else
+      Ok(view(id, s, st, false, ""))
 
 
 /// Whether the caret is in a partial whose text is exactly the top completion's name.
@@ -1413,6 +1450,31 @@ let typedNameIsTop(st: Darklang.Fluid.Editor.State): Bool =
 /// A key as the browser sends it.
 let key(state: AppState, id: String, k: Key): Result<View, String> =
   keyPress(state, id, press(k))
+
+
+/// Keep the session in memory through a burst. Fluid's paste path already handles the points
+/// where a character needs an updated completion menu. Replay live values at the idle save.
+let typeRun(id: String, input: Typing): Result<View, String> =
+  match load(id) with
+  | None -> Error("this editor session is gone; open the toplevel again")
+  | Some(s) when Stdlib.Bool.not(s.insert) || s.paletteOpen -> Error("not in insert mode")
+  | Some(s) ->
+    let st = toState(s)
+    let edited =
+      match input with
+      | Text(text) when text != "" -> Ok(Darklang.Fluid.Editor.typeChar(st, text))
+      | Backspaces(n) when n > 0 && n <= 32 ->
+        Stdlib.List.range(1, n)
+        |> Stdlib.List.fold(st, fun(acc, _) -> Darklang.Fluid.Editor.backspace(acc))
+        |> Result.Ok
+      | _ -> Error("invalid typing run")
+
+    edited
+    |> Stdlib.Result.map(fun next ->
+      let ready = Darklang.Fluid.Editor.refreshMenu(next)
+      let saved = fromKey(s, ready)
+      store(id, saved)
+      render(id, saved, ready, false, ""))
 
 
 /// A trace dot picked: values at the caret now come from that trace.
@@ -1455,7 +1517,7 @@ let blankBody(id: String): Result<View, String> =
 
     let st2 = { st2 with root = root }
     let st3 = { st2 with menu = Darklang.Fluid.Editor.computeCandidates(st2) }
-    let s2 = fromState(s, st3)
+    let s2 = fromKey(s, st3)
     store(id, s2)
     Ok(view(id, s2, st3, false, ""))
 
@@ -1517,6 +1579,6 @@ let click(id: String, row: Int64, col: Int64): Result<View, String> =
             lastTyped = None }
 
       let st3 = { st2 with menu = Darklang.Fluid.Editor.computeCandidates(st2) }
-      let s2 = fromState(s, st3)
+      let s2 = fromKey(s, st3)
       store(id, s2)
       Ok(view(id, s2, st3, false, ""))

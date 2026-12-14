@@ -31,7 +31,7 @@ val css: String =
 #app .toplevel textarea{width:100%;min-height:60px;background:#282828;color:#e8e8e8;border:0;font:13.33px/1.4 "Fira Mono",monospace;padding:4px;resize:vertical;outline:none;white-space:pre;tab-size:2}
 #app .toplevel textarea.dirty{background:#2c2a2e}
 .return-value .out{white-space:pre-wrap}
-.return-value .out.err{color:#ab4642}
+.return-value .err{color:#ab4642}
 .return-value details summary{cursor:pointer;color:#888}
 .return-value .unrun{opacity:.35}
 .return-value table{border-collapse:collapse}
@@ -160,9 +160,10 @@ function renderReturn(id){
   const t = state.toplevels.find(x=>x.id==id), el = document.getElementById("ret-"+id); if(!el || !t) return;
   const cur = tracesFor(id).find(r=>r.traceId==selTrace[id]);
   let html = "";
-  if(outputs[id]) html += '<div class="out'+(outputs[id].ok?'':' err')+'">'+outputs[id].html+'</div>';
-  if(cur){
-    html += '<div class="value">'+esc(cur.result)+'</div>';
+  const out = outputs[id];
+  if(out) html += '<div class="out'+(out.ok?'':' err')+'">'+out.html+'</div>';
+  if(cur && (!out || out.ok)){
+    html += '<div class="value'+(cur.ok?'':' err')+'">'+esc(cur.result)+'</div>';
     if(live[cur.traceId]) html += '<details'+(t.kind=="db"||t.kind=="type"?' open':'')+'><summary>the whole run, values beside each line</summary><div>'+liveHtml(live[cur.traceId])+'</div></details>';
   }
   el.innerHTML = html;
@@ -264,8 +265,9 @@ function deselect(){ select(null); $(".overlay").classList.remove("show"); $("#c
 function showOut(id, ok, text){ outputs[id] = {ok, html: esc(text)}; renderReturn(id); if(!ok) select(id) }
 async function save(id){
   const ta = document.getElementById("code-"+id);
-  const r = await api("code",{code:ta.value});
-  ta.classList.remove("dirty");
+  const code = ta.value;
+  const r = await api("code",{id,code});
+  if(r.ok && ta.value===code) ta.classList.remove("dirty");
   showOut(id, r.ok, r.output.trim());
   await refresh();
 }
@@ -329,7 +331,7 @@ function focusTl(id){
   pan = {x: -t.x + 120, y: -t.y + 80}; setPan();
   select(id); $(".overlay").classList.add("show"); $("#canvas").className = "canvas focused-handler";
 }
-function pickTrace(id, tr){ selTrace[id] = tr; renderDots(); send(id, "trace", {traceId: tr}) }
+function pickTrace(id, tr){ delete outputs[id]; selTrace[id] = tr; renderDots(); send(id, "trace", {traceId: tr}) }
 // Classic faded code a trace did not run: an `if`/`match` arm with no value in it did not run
 function liveHtml(text){
   const lines = text.split("\n"), ind = l => l.length - l.trimStart().length, dim = new Array(lines.length).fill(false);
@@ -346,12 +348,38 @@ async function showLive(id, tr){
   const r = await api("live",{id, traceId:tr});
   live[tr] = r.output.trim() || "(no live values: is trace recording on? dark traces record on)"; renderReturn(id);
 }
-async function run(id){ const r = await api("run",{id}); showOut(id, r.ok, r.text); selTrace[id]=r.traceId; await refresh() }
+// A click can beat both the last keystroke and its delayed autosave. Wait for the editor
+// before asking the server to execute the stored function.
+async function executeSaved(id, action, body){
+  const f = fluid[id];
+  try {
+    if(textMode[id]){
+      if(document.getElementById("code-"+id).classList.contains("dirty"))
+        return showOut(id, false, "Save your text edits before running (Ctrl-S or Cmd-S).");
+    } else {
+      if(!f || !f.view) return showOut(id, false, "Wait for the editor to load before running.");
+      await f.queue;
+      if(fluid[id] !== f) return showOut(id, false, "The editor changed. Check the code and run again.");
+      if(f.interrupted) return showOut(id, false, f.interrupted.message);
+      if(f.view.dirty) await send(id, "autosave", {});
+      if(f.interrupted || f.failed || f.view.dirty || fluid[id] !== f)
+        return showOut(id, false, f.interrupted?.message || f.failed || "Finish the incomplete expression before running.");
+    }
+    const r = await api(action, {id, ...body});
+    if(!r.traceId) return showOut(id, false, r.output || "Run failed.");
+    selTrace[id] = r.traceId;
+    // The selected trace already contains the result, including any redactions.
+    delete outputs[id];
+    select(id);
+    await refresh();
+  } catch(e) { showOut(id, false, "Could not confirm the save or run. "+e.message) }
+}
+function run(id){ return executeSaved(id, "run", {}) }
 async function execFn(id){
   const v = prompt("Arguments, as Dark expressions separated by ;",""); if(v===null) return;
-  const r = await api("run",{id, args: v.trim()==""?[]:v.split(";").map(s=>s.trim())}); showOut(id, r.ok, r.text); selTrace[id]=r.traceId; await refresh()
+  return executeSaved(id, "run", {args: v.trim()==""?[]:v.split(";").map(s=>s.trim())});
 }
-async function replay(id){ const r = await api("replay",{id, traceId: selTrace[id]||""}); showOut(id, r.ok, r.text); selTrace[id]=r.traceId; await refresh() }
+function replay(id){ return executeSaved(id, "replay", {traceId:selTrace[id]||""}) }
 async function pause(id, p){ await api("worker",{id, paused:p}); await refresh(); render() }
 async function emit(name){ const v = prompt("Event, as JSON",'"hello"'); if(v===null) return; await api("emit",{name, value:v}); await refresh() }
 async function rows(id, name){
@@ -515,7 +543,7 @@ async function attachFluid(t){
   // version of it was saved: an unfinished box keeps showing what was typed
   const prev = fluid[t.id];
   const reuse = !!(prev && prev.view && (prev.code === t.code || prev.view.dirty));
-  const mine = reuse ? prev : (fluid[t.id] = {queue: Promise.resolve(), view: null, kind: t.kind, code: t.code});
+  const mine = reuse ? prev : (fluid[t.id] = {queue: Promise.resolve(), waiting: [], view: null, kind: t.kind, code: t.code});
   // a busy server can drop a connection: one more try before the box stays plain text
   const open = () => post("/api/c/"+canvasName+"/fluid-open", {id:t.id, x:COLS});
   const v = reuse ? prev.view : await open().catch(() => new Promise(r => setTimeout(r, 700)).then(open));
@@ -537,7 +565,11 @@ async function attachFluid(t){
     pendingFocus = null;
     if(e.target.closest("#fluid-dropdown, .command-palette")) return;
     const hit = hitTest(el, e);
-    if(hit){ e.preventDefault(); el.focus({preventScroll: true}); send(t.id, "click", {x: hit.col, y: hit.row}) }
+    if(hit){
+      const shown = mine.shown;
+      e.preventDefault(); el.focus({preventScroll: true});
+      send(t.id, "click", {x: hit.col, y: hit.row}, shown);
+    }
   });
 }
 // which cell a click is on: the token under the mouse knows its row and column; the offset in it
@@ -553,9 +585,40 @@ function hitTest(el, e){
   const r = +span.dataset.r, c = +span.dataset.c, len = (span.dataset.t||"").length;
   let k = len;
   const range = document.caretRangeFromPoint && document.caretRangeFromPoint(e.clientX, e.clientY);
-  if(range && span.contains(range.startContainer)) k = range.startOffset;
+  if(range && span.contains(range.startContainer)){
+    k = range.startOffset;
+    if(range.startContainer.previousSibling?.classList?.contains("fl-caret")) k += span.firstChild.textContent.length;
+  }
   else { const b = span.getBoundingClientRect(); if(e.clientX < b.right) k = Math.round((e.clientX-b.left)/Math.max(1,b.width)*len) }
   return {row: r, col: c + Math.min(len, k)};
+}
+// A pending edit can turn one preview token into several cells on different
+// lines. Locate the same character in Fluid's layout, ignoring layout spaces.
+function clickPosition(batch, view){
+  const hit = batch.keys[0], shown = batch.shown;
+  if(!shown || shown===view) return hit;
+  const compact = text => text.replace(/\s/g, "");
+  const content = v => compact(v.runs.map(r=>r.text).join(""));
+  if(content(shown)!==content(view)) return null;
+  const index = shown.runs.findLastIndex(r=>r.editable && r.row===hit.y && r.col<=hit.x && hit.x<=r.col+r.text.length);
+  if(index<0) return null;
+  const cell = shown.runs[index], offset = hit.x-cell.col;
+  const start = compact(shown.runs.slice(0,index).map(r=>r.text).join("")).length;
+  const at = start + compact(cell.text.slice(0,offset)).length;
+  let pos = 0, mapped = null;
+  for(const r of view.runs){
+    const end = pos + compact(r.text).length;
+    if(r.editable && pos===start && r.text===cell.text)
+      return {x:r.col+offset, y:r.row};
+    if(r.editable && pos<=at && at<=end && end>pos){
+      // Prefer the exact cell above, including spaces inside strings. A split
+      // preview token must resolve to just one editable cell.
+      if(mapped || /\s/.test(r.text)) return null;
+      mapped = {x:r.col+at-pos, y:r.row};
+    }
+    pos = end;
+  }
+  return mapped;
 }
 // a handler's body is drawn alone, as in Classic: its generated header (`let httpGet...(request) =`)
 // stays hidden unless the caret goes there
@@ -567,7 +630,11 @@ function bodyView(id, v){
   return hide ? {fromRow: v.bodyRow, shift: v.bodyCol} : {fromRow: 0, shift: 0};
 }
 function paint(id, v){
-  const f = fluid[id]; if(!f) return; f.view = v;
+  const f = fluid[id]; if(!f) return;
+  const changed = f.view !== v;
+  f.view = v;
+  v = previewTyping(f);
+  f.shown = v;
   const el = document.getElementById("fluid-"+id); if(!el) return;
   const {fromRow, shift} = bodyView(id, v);
   const rows = [];
@@ -583,7 +650,7 @@ function paint(id, v){
       const cls = "fluid-entry "+(r.cls||"")+(r.sel && focused?" selected":"");
       // Classic drew a lambda as `\x -> ...`; with the toggle on, `fun` is drawn that way (display only)
       const shown = glyphs && r.text=="fun" && cls.includes("fluid-lambda-symbol") ? "\\" : r.text;
-      const here = i==v.caretRow && v.caretCol>=col && v.caretCol<=col+r.text.length && !line.includes('fl-caret') && !(v.caretCol==col+r.text.length && runs.some(o=>o.col==v.caretCol && o.text.length));
+      const here = v.previewRun ? r===v.previewRun : i==v.caretRow && v.caretCol>=col && v.caretCol<=col+r.text.length && !line.includes('fl-caret') && !(v.caretCol==col+r.text.length && runs.some(o=>o.col==v.caretCol && o.text.length));
       if(here){
         const k = v.caretCol-col;
         const ks = shown==r.text ? k : (k>0 ? shown.length : 0);
@@ -611,7 +678,7 @@ function paint(id, v){
   // Classic's live value: a box to the left of the code, level with the caret
   const lv = el.closest(".handler-body, .function-body").querySelector(".live-value");
   const isValue = v.output && (v.output.startsWith("= ") || v.output.startsWith("error: ") || v.output.startsWith("can't evaluate"));
-  const liveText = isValue ? (v.output.startsWith("= ") ? v.output.slice(2) : v.output) : v.live;
+  const liveText = v.previewRun ? "" : isValue ? (v.output.startsWith("= ") ? v.output.slice(2) : v.output) : v.live;
   const caret = el.querySelector(".fl-caret");
   if(liveText && focused && caret){
     lv.innerHTML = esc(liveText)+'<div class="copy-value" title="Copy this expression\'s value to the clipboard" onmousedown="event.stopPropagation();navigator.clipboard&&navigator.clipboard.writeText(this.parentElement.dataset.v)"><i class="fa fa-copy "></i></div>';
@@ -619,8 +686,8 @@ function paint(id, v){
     lv.style.display = "block";
     lv.style.top = (caret.getBoundingClientRect().top - el.closest(".handler-body, .function-body").getBoundingClientRect().top - 2)+"px";
   } else lv.style.display = "none";
-  if(v.message) toast(v.message);
-  if(v.copied){ lastCopied = {id: id, text: v.copied}; copyText(v.copied) }
+  if(changed && v.message) toast(v.message);
+  if(changed && v.copied){ lastCopied = {id: id, text: v.copied}; copyText(v.copied) }
   // Classic's documentation box above the box: the highlighted completion or action
   const tl = el.closest(".toplevel");
   let doc = tl.querySelector(".documentation-box");
@@ -634,7 +701,7 @@ function paint(id, v){
       + (item.doc ? '<div class="mb-2">'+esc(item.doc)+'</div>' : '')
       + (item.detail ? '<div class="text-grey3 font-code">'+esc(item.detail)+'</div>' : '');
   } else if(doc) doc.remove();
-  if(v.output && !isValue) showOut(id, v.saved, v.output.trim());
+  if(changed && v.output && !isValue) showOut(id, v.saved, v.output.trim());
 }
 // Fluid's two modes, said under the focused box: which one, and the keys that matter in it
 function modeBar(el, v, focused){
@@ -661,18 +728,148 @@ function dropdownHtml(v){
   if(v.palette) return '<div class="command-palette"><input id="cmd-filter" spellcheck="false" autocomplete="off" readonly value="'+esc(v.paletteFilter||"")+'"><div id="fluid-dropdown">'+items+'</div></div>';
   return '<div id="fluid-dropdown">'+items+'</div>';
 }
-function send(id, kind, body){
+// Derive the display from the last reply and the input still in flight. Only Fluid
+// edits the document. Stop at commands or movement outside the current text cell.
+function previewTyping(f){
+  const v = f.view;
+  if(!f.waiting.length || v.palette || f.interrupted) return v;
+  let row = v.caretRow, col = v.caretCol, clicked = false, edited = false;
+  let i = 0;
+  while(i < f.waiting.length){
+    const batch = f.waiting[i];
+    if(batch.kind=="click"){
+      const hit = clickPosition(batch, v);
+      if(!hit) return v;
+      row = hit.y; col = hit.x; clicked = true;
+    } else if(batch.kind!="autosave") break;
+    i++;
+  }
+  if(!clicked && (v.mode!="INSERT" || i==f.waiting.length)) return v;
+  // Same boundary rule as FluidWeb.click: prefer the cell inside the click to
+  // the one ending there. A closing quote is decoration, never a text cell.
+  const cell = v.runs.findLast(r => r.editable && r.row==row && r.col<=col && col<=r.col+r.text.length);
+  if(!cell) return v;
+  const offset = cell.hole ? 0 : col-cell.col;
+  let left = cell.hole ? "" : cell.text.slice(0,offset);
+  let right = cell.hole ? "" : cell.text.slice(offset);
+  let moved = clicked;
+  for(;i<f.waiting.length;i++){
+    const batch = f.waiting[i], key = batch.keys[0];
+    if(batch.kind=="autosave") continue;
+    if(batch.type=="Text") left += batch.keys.map(k=>k.char).join("");
+    else if(batch.type=="Backspaces"){
+      const chars = Array.from(left);
+      if(chars.length < batch.keys.length) break;
+      left = chars.slice(0,-batch.keys.length).join("");
+    } else if(batch.kind=="key" && !key.ctrl && !key.alt && !key.shift){
+      if(key.key=="ArrowLeft" && left){ right = left.slice(-1)+right; left = left.slice(0,-1) }
+      else if(key.key=="ArrowRight" && right){ left += right[0]; right = right.slice(1) }
+      else break;
+      moved = true;
+      continue;
+    } else break;
+    edited = true;
+  }
+  if(!edited && !moved) return v;
+  const token = edited ? {...cell, text:left+right, hole:false, cls:cell.hole?"":cell.cls} : cell;
+  const delta = token.text.length - cell.text.length;
+  const runs = v.runs.map(r => r===cell ? token : delta && r.row==row && r.col>cell.col ? {...r,col:r.col+delta} : r);
+  return {...v, runs, previewRun:token, caretRow:row, caretCol:cell.col+left.length,
+    mode:"INSERT", menu:[], dirty:v.dirty || edited};
+}
+function send(id, kind, body, shown){
   const f = fluid[id]; if(!f || !f.view) return;
+  // Start the first request immediately. Only combine keys still waiting behind it.
+  // A command, a click or a change of direction always ends the run.
+  const plain = kind=="key" && !body.ctrl && !body.alt;
+  const type = plain && body.key=="Backspace" ? "Backspaces"
+    : plain && body.char.length==1 ? "Text" : null;
+  if(kind=="key") clearTimeout(f.auto);
+  if(type && f.pending?.type===type && f.pending.keys.length<32){
+    f.pending.keys.push(body);
+    paint(id, f.view);
+    return f.queue;
+  }
+  const batch = {kind, type, keys:[body], shown};
+  f.pending = type ? batch : null;
+  f.waiting.push(batch);
+  if(type || kind=="click" || body.key=="ArrowLeft" || body.key=="ArrowRight") paint(id, f.view);
+  const save = kind=="key" && body.ctrl && body.key.toLowerCase()=="s";
+  const reviewed = f.interrupted?.synced && f.interrupted;
+  const session = "/api/fluid/"+f.view.session;
   f.queue = f.queue.then(async () => {
-    const r = await fetch("/api/fluid/"+f.view.session+"/"+kind, {method:"POST", body: JSON.stringify(kind=="key" ? body : Object.assign({}, defaults, body))});
+    if(f.pending===batch) f.pending = null;
+    if(fluid[id]!==f || batch.cancelled) return;
+    if(kind=="click"){
+      body = clickPosition(batch, f.view);
+      if(!body){
+        // Later keys were intended for this click. Applying them at the old
+        // caret would silently change a different expression.
+        clearTimeout(f.auto);
+        f.pending = null;
+        f.waiting.forEach(b=>b.cancelled = true);
+        f.interrupted = {synced:true, message:"The code changed before the click. Click again, retype the edit and press Ctrl-S or Cmd-S."};
+        paint(id, f.view);
+        return showOut(id, false, f.interrupted.message);
+      }
+    }
+    // A save queued before the warning cannot confirm an edit the user has not seen.
+    if(f.interrupted && kind=="autosave") return;
+    if(f.interrupted && save && reviewed!==f.interrupted){
+      if(!f.interrupted.synced) await recover();
+      return;
+    }
+    // Check the mode after earlier keys (including Escape) have taken effect.
+    if(type && f.view.mode=="INSERT" && !f.view.palette){
+      const value = type=="Text" ? batch.keys.map(k=>k.char).join("") : batch.keys.length;
+      await request("typing", {[type]:[value]});
+    } else if(type){
+      batch.type = null;
+      for(const key of batch.keys) await request("key", key, key===batch.keys.at(-1));
+    } else await request(kind, kind=="key" ? body : Object.assign({}, defaults, body));
+  }).catch(recover).finally(finish);
+  return f.queue;
+
+  function finish(){
+    if(f.waiting[0]===batch) f.waiting.shift();
+  }
+
+  async function recover(){
+    if(fluid[id]!==f) return;
+    clearTimeout(f.auto);
+    // The server may have applied the edit before the connection broke. Never replay it.
+    f.interrupted = {message:"Connection interrupted. Check your last edit, then press Ctrl-S or Cmd-S to save."};
+    paint(id, f.view);
+    showOut(id, false, f.interrupted.message);
+    try {
+      const current = await (await fetch(session, {cache:"no-store"})).json();
+      if(fluid[id]===f && current.runs){ paint(id, current); f.interrupted.synced = true }
+    } catch { /* The next key can still reach the session when the connection returns. */ }
+  }
+
+  async function request(endpoint, payload, last=true){
+    const r = await fetch(session+"/"+endpoint, {method:"POST", body: JSON.stringify(payload)});
+    if(!r.ok) throw new Error("Editor request failed");
     const v = await r.json();
+    if(fluid[id]!==f) return;
+    if(last) finish();
     // saved, or saved as a draft with errors: the store has the code either way
     const was = f.view && f.view.dirty;
-    if(v.runs) { paint(id, v); if(v.saved || (was && !v.dirty)) refresh() } else showOut(id, false, v.output||"");
+    if(!v.runs) {
+      paint(id, f.view);
+      f.failed = v.output || "The editor could not apply your change.";
+      return showOut(id, false, f.failed);
+    }
+    if(kind=="autosave" || save) f.failed = v.saved ? null : v.output;
+    if(save && v.saved) f.interrupted = null;
+    paint(id, v);
+    if(f.interrupted) f.interrupted.synced = true;
+    if(v.saved || (was && !v.dirty)) refresh();
     // Classic saved as you typed: after a pause, save if the code is complete
-    clearTimeout(f.auto);
-    if(kind=="key" && v.dirty) f.auto = setTimeout(() => send(id, "autosave", {}), 1500);
-  });
+    if(kind=="key" || kind=="autosave") clearTimeout(f.auto);
+    if(!f.interrupted && kind=="key" && (v.dirty || endpoint=="typing"))
+      f.auto = setTimeout(() => { if(fluid[id]===f) send(id, "autosave", {}) }, 1500);
+  }
 }
 const PASS = ["Shift","Control","Alt","Meta","CapsLock"];
 let lastCopied = null;
