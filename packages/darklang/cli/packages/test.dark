@@ -100,7 +100,7 @@ let testJson(name: String, outcome: Outcome, cached: Bool): TestJson =
 
 
 val usage =
-  "Usage: test run [--force] [--brief | --verbose] [--json] [--jobs <count>] [--seed <n>] [name-or-module ... | <script>.dark]\n       test count [--for <item>] [module]\n       test add <location> <body> | <source-file> | - [--description <text>]\n       test from-trace <trace> <name>"
+  "Usage: test run [--force] [--brief | --verbose] [--json] [--jobs <count>] [--seed <n>] [name-or-module ... | <script>.dark]\n       test compare [name-or-module ...]\n       test count [--for <item>] [module]\n       test add <location> <body> | <source-file> | - [--description <text>]\n       test from-trace <trace> <name>"
 
 
 let fullPath(
@@ -482,6 +482,175 @@ let addFromTrace(state: AppState, ref: String, name: String): AppState =
   | Ok((trace, body)) -> addTest(state, name, body, Some($"From trace {trace.id}."))
 
 
+/// The tests the draft adds or changes, including those that follow a changed fn.
+let draftTests(
+  branchId: Uuid)
+  : List<
+  LanguageTools.ProgramTypes.LocatedItem<LanguageTools.ProgramTypes.PackageTest.PackageTest>> =
+  SCM.PackageOps.draftChangesFor(branchId)
+  |> Stdlib.List.filter(fun b -> b.itemType == "test")
+  |> Stdlib.List.filterMap(fun b ->
+    LanguageTools.PackageManager.Test.get(LanguageTools.ProgramTypes.Hash.Hash(b.hash))
+    |> Stdlib.Option.map(fun test ->
+      LanguageTools.ProgramTypes.LocatedItem
+        { entity = test, location = SCM.Deps.locationOf(b.owner, b.modules, b.name) }))
+  |> Stdlib.List.sortBy(groupedPath)
+
+
+/// <param item> saved again from its source on <param scratch>, a branch that sees only committed
+/// work, so its names resolve to the code as it was before the draft.
+let savedBefore(
+  branchId: Uuid,
+  scratch: Uuid,
+  item: LanguageTools.ProgramTypes.LocatedItem<LanguageTools.ProgramTypes.PackageTest.PackageTest>)
+  : Result<
+  LanguageTools.ProgramTypes.LocatedItem<LanguageTools.ProgramTypes.PackageTest.PackageTest>,
+  String> =
+  let location = item.location
+  let home = Stdlib.List.prepend(location.modules, location.owner)
+  let source =
+    PrettyPrinter.ProgramTypes.packageTestNamed(
+      PrettyPrinter.ProgramTypes.Context.forModule(branchId, home),
+      location.name,
+      item.entity)
+
+  let ctx =
+    LanguageTools.NameResolver.NRContext
+      { onMissing = LanguageTools.NameResolver.OnMissing.Allow
+        pm = LanguageTools.PackageManager.pm()
+        branchId = scratch
+        owner = location.owner
+        currentModule = location.modules }
+
+  match LanguageTools.Parser.Parse.parse(LanguageTools.Parser.FileKind.Package, source) with
+  | Some(SourceFile(file)), _ ->
+    match file.declarations with
+    | [Test(written)] ->
+      match LanguageTools.WrittenTypesToProgramTypes.TestDeclaration.toTestPT(ctx, written) with
+      | test, [] ->
+        let ops =
+          [ LanguageTools.ProgramTypes.PackageOp.AddTest(test)
+            LanguageTools.ProgramTypes.PackageOp.SetName(
+              location,
+              LanguageTools.ProgramTypes.Reference.PackageTest(test.hash),
+              None) ]
+
+        SCM.PackageOps.addAuthored(scratch, ops)
+        |> Stdlib.Result.andThen(fun _ ->
+          LanguageTools.PackageManager.Test.find(scratch, location)
+          |> Stdlib.Option.andThen(LanguageTools.PackageManager.Test.get)
+          |> Stdlib.Option.map(fun test -> { item with entity = test })
+          |> Stdlib.Option.toResult("it did not save"))
+      | _, missing ->
+        let names =
+          missing
+          |> Stdlib.List.map(fun((_, name, _)) -> Stdlib.String.join(name, "."))
+          |> Stdlib.List.unique
+
+        Error($"uses {Stdlib.String.join(names, ", ")}, which the last commit does not have")
+    | _ -> Error("its source did not read back as one test")
+  | _ -> Error("its source did not read back as one test")
+
+
+/// Each of <param items> run on <param branchId>, in order, with <param seed>.
+let outcomesOn(
+  branchId: Uuid,
+  seed: Int64,
+  items:
+    List<
+      Result<
+        LanguageTools.ProgramTypes.LocatedItem<LanguageTools.ProgramTypes.PackageTest.PackageTest>,
+        String>>)
+  : List<Outcome> =
+  LanguageTools.PackageManager.Test.withStoreSnapshot(branchId, seed, fun run ->
+    items
+    |> Stdlib.List.map(fun item ->
+      match item with
+      | Ok(item) -> runFresh(run, branchId, item)
+      | Error(why) -> Outcome.RuntimeFailed($"cannot run: {why}")))
+
+
+let outcomeLines(outcome: Outcome): List<String> =
+  match outcome with
+  | Passed -> [ "passes" ]
+  | Failed(messages) -> messages
+  | RuntimeFailed(message) -> [ message ]
+  | Rows(_) ->
+    match summary(outcome) with
+    | Passed -> [ "passes" ]
+    | Failed(messages) -> messages
+    | other -> outcomeLines(other)
+
+
+let printCompared(name: String, now: Outcome, before: Outcome): Unit =
+  if now == before then
+    let how = if isPassed(now) then "passes" else "fails"
+    Stdlib.printLine($"same     {name}  ({how} on both)")
+  else
+    Stdlib.printLine(Stdlib.Cli.UI.Colors.warning($"differs  {name}"))
+    let side(label: String, outcome: Outcome): Unit =
+      outcomeLines(outcome)
+      |> Stdlib.List.indexedMap(fun(i, line) ->
+        if i == 0 then $"  {label} {line}" else $"          {line}")
+      |> Stdlib.List.iter(fun line -> Stdlib.printLine(line))
+
+    side("now:   ", now)
+    side("before:", before)
+
+
+/// `test compare [names]`: run each test on the draft and on the last commit, and say which answer
+/// differently. Without names, the tests the draft adds or changes. The old side runs on a scratch
+/// branch off this one, which sees only committed work, and is archived afterwards.
+let compareTests(state: AppState, filters: List<String>): AppState =
+  let branchId = state.currentBranchId
+  let tests =
+    if Stdlib.List.isEmpty(filters) then
+      draftTests(branchId)
+    else
+      selectedTests(branchId, filters)
+
+  if Stdlib.List.isEmpty(SCM.PackageOps.draftChangesFor(branchId)) then
+    Stdlib.printLine("The draft is empty, so every test answers as at the last commit.")
+    state
+  else if Stdlib.List.isEmpty(tests) then
+    printErr("No tests to compare: the draft adds or changes none.")
+    printHint("`dark test compare <names>` compares the ones you name")
+    failed(state)
+  else
+    let seed = freshSeed()
+    let scratchName =
+      "test-compare-"
+      + (Stdlib.Uuid.generate()
+         |> Stdlib.display
+         |> Stdlib.String.first(8))
+
+    match SCM.PackageOps.ensureBranch(scratchName, branchId) with
+    | Error(e) ->
+      printErr($"Could not start a branch for the old side: {SCM.Actions.failureMessage(e)}")
+      failed(state)
+    | Ok((scratch, _)) ->
+      let before = tests |> Stdlib.List.map(fun item -> savedBefore(branchId, scratch, item))
+      let beforeOutcomes = outcomesOn(scratch, seed, before)
+      let _ = SCM.PackageOps.archiveBranch(scratch)
+      let nowOutcomes = outcomesOn(branchId, seed, tests |> Stdlib.List.map(fun t -> Ok(t)))
+      let rows =
+        Stdlib.List.zipShortest(tests, Stdlib.List.zipShortest(nowOutcomes, beforeOutcomes))
+        |> Stdlib.List.map(fun((item, (now, before))) -> (shownName(item), now, before))
+
+      rows |> Stdlib.List.iter(fun((name, now, before)) -> printCompared(name, now, before))
+      let differing =
+        rows
+        |> Stdlib.List.filter(fun((_, now, before)) -> now != before)
+        |> Stdlib.List.length
+
+      let n = Stdlib.List.length(rows)
+      let t = if n == 1 then "test" else "tests"
+      Stdlib.printLine(
+        $"{Stdlib.display(n)} {t}: {Stdlib.display(n - differing)} same, {Stdlib.display(differing)} differ")
+
+      exitWith(state, differing == 0)
+
+
 let execute(state: AppState, args: List<String>): AppState =
   match args with
   | ["add"] -> addFailed(state, "test add needs a location and a body")
@@ -511,6 +680,7 @@ let execute(state: AppState, args: List<String>): AppState =
     Stderr.usage("Usage: test from-trace <trace> <name>   (`-` reads the trace id from stdin)")
     failed(state)
   | ["run", ...runArgs] -> runTests(state, runArgs)
+  | ["compare", ...filters] -> compareTests(state, filters)
   | ["count", ...countArgs] -> countTests(state, countArgs)
   | [] ->
     Stdlib.printLine(help(state))
@@ -1363,6 +1533,14 @@ let help(_state: AppState): String =
     "it lands in your draft like `fn` and `val`. --description <text> documents it:"
     "  test add MyApp.Math.Tests.doubles 'MyApp.Math.double(4) |> Stdlib.Test.equal(8)' --description \"Doubling four gives eight.\""
     ""
+    "Old against new:"
+    "  test compare"
+    "  test compare MyApp.Math"
+    "Runs each test on the draft and on the last commit, and says which answer"
+    "differently: a refactor should change nothing, and a new test should fail"
+    "on the code before the fix. Without names, the tests the draft adds or"
+    "changes. Exits 1 when any differ."
+    ""
     "A test from a recorded run:"
     "  test from-trace 0123abcd doubleOf21"
     "  dark traces list 1 | dark test from-trace - doubleOf21"
@@ -1374,7 +1552,7 @@ let help(_state: AppState): String =
 
 let complete(_state: AppState, args: List<String>): List<Completion.CompletionItem> =
   match args with
-  | [] -> [ "run", "count", "add" ] |> Stdlib.List.map(Completion.simple)
+  | [] -> [ "run", "compare", "count", "add" ] |> Stdlib.List.map(Completion.simple)
   | ["run", ...runArgs] ->
     let partial = Stdlib.Option.withDefault(Stdlib.List.last(runArgs), "")
     [ "--force", "--brief", "--verbose", "--json", "--jobs" ]
@@ -1388,7 +1566,7 @@ let complete(_state: AppState, args: List<String>): List<Completion.CompletionIt
     else
       []
   | [partial] ->
-    [ "run", "count", "add" ]
+    [ "run", "compare", "count", "add" ]
     |> Stdlib.List.filter(fun command -> Stdlib.String.startsWith(command, partial))
     |> Stdlib.List.map(Completion.simple)
   | _ -> []

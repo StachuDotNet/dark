@@ -1,0 +1,72 @@
+/// `dark test compare` runs tests on the draft and on the last commit.
+module Darklang.Cli.Tests.TestCompare
+
+val calc: String =
+  [ "let double(n: Int64): Int64 = n * 2"
+    ""
+    "module Tests ="
+    "  test doubles = Me.Calc.double(3) |> Stdlib.Test.equal(6)" ]
+  |> Stdlib.String.join("\n")
+
+
+let committed(i: Instance.T): Stdlib.Test.Result =
+  let path = Instance.home(i) + "/calc.dark"
+  let _ = Stdlib.Cli.File.writeAtomic(path, calc) |> Builtin.unwrap
+  Stdlib.Test.all(
+    [ Instance.expectExit(i, [ "import", path, "/Me.Calc" ], 0)
+      Instance.expectExit(i, [ "commit", "-m", "calc", "-y" ], 0) ])
+
+
+// A rewrite that keeps behaviour: the followed test answers the same on both sides.
+test sameWhenBehaviourIsKept = Instance.withInstance(fun i ->
+  let setup = committed(i)
+  let _ =
+    Instance.ran(i, [ "fn", "Me.Calc.double", "(n: Int64): Int64 = n + n" ])
+
+  let (code, out) = Instance.ran(i, [ "test", "compare" ])
+  Stdlib.Test.all(
+    [ setup
+      Instance.exitedWith(code, 0, out)
+      Instance.says(
+        out,
+        "same     Me.Calc.Tests.doubles  (passes on both)",
+        out)
+
+      Instance.says(out, "1 test: 1 same, 0 differ", out) ]))
+
+
+// A new test runs against the code before the draft, so it shows whether it catches the change.
+test newTestRunsOnTheOldCode = Instance.withInstance(fun i ->
+  let setup = committed(i)
+  let _ =
+    Instance.ran(i, [ "fn", "Me.Calc.double", "(n: Int64): Int64 = n * 2 + 1" ])
+
+  let _ =
+    Instance.ran(
+      i,
+      [ "test"
+        "add"
+        "Me.Calc.Tests.odd"
+        "Me.Calc.double(4) |> Stdlib.Test.equal(9)" ])
+
+  let (code, out) = Instance.ran(i, [ "test", "compare", "Me.Calc.Tests.odd" ])
+  Stdlib.Test.all(
+    [ setup
+      Instance.exitedWith(code, 1, out)
+      Instance.says(out, "differs  Me.Calc.Tests.odd", out)
+      Instance.says(out, "  now:    passes", out)
+      Instance.says(out, "  before: expected 9, got 8", out)
+      Instance.says(out, "1 test: 0 same, 1 differ", out)
+      Instance.doesNotSay(
+        Instance.said(i, [ "branches", "--plain" ]),
+        "test-compare-",
+        "scratch branch archived") ]))
+
+
+test emptyDraftComparesNothing = Instance.withInstance(fun i ->
+  let setup = committed(i)
+  let (code, out) = Instance.ran(i, [ "test", "compare" ])
+  Stdlib.Test.all(
+    [ setup
+      Instance.exitedWith(code, 0, out)
+      Instance.says(out, "The draft is empty", out) ]))
