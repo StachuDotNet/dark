@@ -6,6 +6,8 @@ open Prelude
 
 module SecretVault = LibExecution.HostSecrets
 module HostSecurity = LibExecution.HostSecurity
+module Permission = LibExecution.Permissions
+module HttpClient = Builtins.Http.Client.Libs.HttpClient
 
 let private bytes (s : string) = System.Text.Encoding.UTF8.GetBytes s
 
@@ -63,4 +65,69 @@ let tests =
           Expect.isError (SecretVault.read paths) "damaged is an error, never empty"
         finally
           System.IO.Directory.Delete(dir, true)
+      }
+
+      test "hosts are exact names or *.domain, which leaves out the domain itself" {
+        let hosts = [ "api.mailgun.net"; "*.eu.mailgun.net" ]
+        let allowed = SecretVault.hostAllowed hosts
+        Expect.isTrue (allowed "api.mailgun.net") "an exact name"
+        Expect.isTrue (allowed "API.Mailgun.net.") "in any case, with a final dot"
+        Expect.isTrue (allowed "a.b.eu.mailgun.net") "anything under a wildcard"
+        Expect.isFalse (allowed "eu.mailgun.net") "but not the wildcard's own domain"
+        Expect.isFalse (allowed "mailgun.net") "not a parent of an exact name"
+        Expect.isFalse (allowed "api.mailgun.net.evil.com") "not a longer name"
+        Expect.isFalse
+          (SecretVault.hostAllowed [ "*" ] "a.com")
+          "a bare * matches nothing"
+      }
+
+      test "a secret grant covers its own name only" {
+        let request =
+          match Permission.Request.secret "Me.Mail.key" with
+          | Ok r -> r
+          | Error e -> failtest e
+        let policy names =
+          Permission.Policy.create [ Permission.Rule.Secret names ] []
+        Expect.isTrue
+          (Permission.Policy.allows
+            request
+            (policy (Permission.Scope.Only "Me.Mail.key")))
+          "the named secret"
+        Expect.isFalse
+          (Permission.Policy.allows
+            request
+            (policy (Permission.Scope.Only "Me.Mail.other")))
+          "not another"
+        Expect.isTrue
+          (Permission.Policy.allows request (policy Permission.Scope.All))
+          "`secret *` covers every secret"
+        Expect.equal
+          (Permission.Request.suggestRule request)
+          (Permission.Suggestion.Paste "secret 'Me.Mail.key'")
+          "a denial offers the exact grant"
+      }
+
+      test "a secret header goes only to hosts it may" {
+        let secret : HttpClient.SecretHeader =
+          { header = "Authorization"
+            value = "Bearer v"
+            allows = SecretVault.hostAllowed [ "api.mailgun.net" ] }
+        let hop uri headers : HttpClient.Hop =
+          { method = "GET"; uri = uri; headers = headers; body = [||] }
+        Expect.equal
+          (HttpClient.secretHeadersFor
+            [ secret ]
+            (hop "https://api.mailgun.net/v3" []))
+          [ "Authorization", "Bearer v" ]
+          "added for a listed host"
+        Expect.equal
+          (HttpClient.secretHeadersFor [ secret ] (hop "https://elsewhere.com/" []))
+          []
+          "left off for any other, as after a redirect"
+        Expect.equal
+          (HttpClient.secretHeadersFor
+            [ secret ]
+            (hop "https://api.mailgun.net/" [ "authorization", "mine" ]))
+          [ "authorization", "mine" ]
+          "a header the request already has is kept"
       } ]

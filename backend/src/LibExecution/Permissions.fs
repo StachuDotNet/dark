@@ -66,6 +66,8 @@ type Request =
   | Clock
   | Random
   | Process of executable : string * args : List<string>
+  /// A use of a secret's value, by the secret's name.
+  | Secret of name : string
   /// The package and trace stores are host-owned wholes: there is no
   /// per-resource scoping, so these are ambient effects like `Stdout`.
   | Package of access : AccessKind
@@ -141,6 +143,7 @@ module Request =
     | Request.Clock -> Effect.Effect.Clock
     | Request.Random -> Effect.Effect.Random
     | Request.Process _ -> Effect.Effect.Process
+    | Request.Secret _ -> Effect.Effect.Secret
     | Request.Package AccessKind.Read -> Effect.Effect.PackageRead
     | Request.Package AccessKind.Write -> Effect.Effect.PackageWrite
     | Request.Trace AccessKind.Read -> Effect.Effect.TraceRead
@@ -167,6 +170,7 @@ module Request =
     | Request.Env(AccessKind.Read, name) -> Some $"env read {quoteRuleToken name}"
     | Request.Env(AccessKind.Write, name) -> Some $"env write {quoteRuleToken name}"
     | Request.EnvList -> Some "env read"
+    | Request.Secret name -> Some $"secret {quoteRuleToken name}"
     | Request.Stdin -> Some "stdin"
     | Request.Stdout -> Some "stdout"
     | Request.Clock -> Some "clock"
@@ -290,6 +294,12 @@ module Request =
       Ok(Request.Env(access, name))
 
   let envList : Request = Request.EnvList
+
+  let secret (name : string) : Result<Request, string> =
+    if System.String.IsNullOrWhiteSpace name then
+      Error "A secret's name cannot be empty"
+    else
+      Ok(Request.Secret name)
 
   let stdin : Request = Request.Stdin
   let stdout : Request = Request.Stdout
@@ -464,6 +474,7 @@ type Rule =
   | File of access : AccessKind * roots : Scope<string>
   | Env of access : AccessKind * names : Scope<string>
   | Process of ProcessRule
+  | Secret of names : Scope<string>
 
 module Rule =
   /// Resource scopes shown in the approval prompt. File paths include children and
@@ -486,6 +497,7 @@ module Rule =
     | Request.EnvList -> Rule.Env(AccessKind.Read, Scope.All)
     | Request.Process(executable, args) ->
       Rule.Process { executable = Scope.Only executable; args = Scope.Only args }
+    | Request.Secret name -> Rule.Secret(Scope.Only name)
     | _ -> Rule.Effect(Request.effect request)
 
   let private same (left : 'a) (right : 'a) : bool = left = right
@@ -613,6 +625,7 @@ module Rule =
     | Rule.Process rule, Request.Process(executable, args) ->
       Scope.covers (samePath comparison) rule.executable executable
       && Scope.covers same rule.args args
+    | Rule.Secret names, Request.Secret name -> Scope.covers same names name
     | _ -> false
 
   let covers (rule : Rule) (request : Request) : bool =
@@ -640,6 +653,7 @@ module Rule =
     | Rule.Env(AccessKind.Read, _) -> Some(Set.singleton Effect.Effect.EnvRead)
     | Rule.Env(AccessKind.Write, _) -> Some(Set.singleton Effect.Effect.EnvWrite)
     | Rule.Process _ -> Some(Set.singleton Effect.Effect.Process)
+    | Rule.Secret _ -> Some(Set.singleton Effect.Effect.Secret)
 
 type Policy = private { allow : List<Rule>; deny : List<Rule> }
 

@@ -172,7 +172,11 @@ type Request =
 
     /// Whether the host undoes a gzip or brotli {{Content-Encoding}} on the body. Set by
     /// <fn Middleware.decompress>.
-    decompress: Bool }
+    decompress: Bool
+
+    /// Headers whose value is a secret's, as {{(name, prefix, secret)}}. The host adds each to
+    /// every send to a host the secret may go to. Set by <fn Middleware.secretHeader>.
+    secretHeaders: List<(String * String * Secret.Secret)> }
 
 
 module Request =
@@ -187,7 +191,8 @@ module Request =
         redirects = None
         retry = None
         originHeaders = []
-        decompress = false }
+        decompress = false
+        secretHeaders = [] }
 
 
   /// <param req>, after the middleware, with what <param caller> set itself put back: a value
@@ -289,6 +294,12 @@ let __retryArgs(req: Request): (Int64 * Int64) =
   | None -> (0, 0)
 
 
+/// What the host needs of each secret header: the secret's name and the hosts it declares.
+let __secretArgs(req: Request): List<(String * String * String * List<String>)> =
+  req.secretHeaders
+  |> List.map(fun((name, prefix, secret)) -> (name, prefix, secret.name, secret.hosts))
+
+
 /// Send <param req> and read the whole response, with nothing on top: the headers go out as
 /// given and come back as the server sent them, and the host follows the redirects and makes
 /// the retries the request asks for, under its one timeout. What makes a request safe to send
@@ -301,17 +312,32 @@ let __retryArgs(req: Request): (Int64 * Int64) =
 /// runs in program order.
 let sendRaw(req: Request): Result<Response<Bytes>, RequestError> =
   let (retries, delayMs) = __retryArgs(req)
-  Builtin.httpClientRequest(
-    req.method,
-    req.url,
-    req.headers,
-    req.body,
-    req.timeoutMs,
-    Option.withDefault(req.redirects, 0),
-    retries,
-    delayMs,
-    req.decompress,
-    req.originHeaders)
+  match req.secretHeaders with
+  | [] ->
+    Builtin.httpClientRequest(
+      req.method,
+      req.url,
+      req.headers,
+      req.body,
+      req.timeoutMs,
+      Option.withDefault(req.redirects, 0),
+      retries,
+      delayMs,
+      req.decompress,
+      req.originHeaders)
+  | _ ->
+    Builtin.httpClientRequestWithSecrets(
+      req.method,
+      req.url,
+      req.headers,
+      req.body,
+      req.timeoutMs,
+      Option.withDefault(req.redirects, 0),
+      retries,
+      delayMs,
+      req.decompress,
+      req.originHeaders,
+      __secretArgs(req))
 
 
 /// <fn sendRaw>, with the body as a lazy stream: in program order, and the timeout covers the
@@ -319,17 +345,32 @@ let sendRaw(req: Request): Result<Response<Bytes>, RequestError> =
 /// until it is drained or closed, and counts against the host's 50 until then.
 let streamRaw(req: Request): Result<Response<Stream<Bytes>>, RequestError> =
   let (retries, delayMs) = __retryArgs(req)
-  Builtin.httpClientStream(
-    req.method,
-    req.url,
-    req.headers,
-    req.body,
-    req.timeoutMs,
-    Option.withDefault(req.redirects, 0),
-    retries,
-    delayMs,
-    req.decompress,
-    req.originHeaders)
+  match req.secretHeaders with
+  | [] ->
+    Builtin.httpClientStream(
+      req.method,
+      req.url,
+      req.headers,
+      req.body,
+      req.timeoutMs,
+      Option.withDefault(req.redirects, 0),
+      retries,
+      delayMs,
+      req.decompress,
+      req.originHeaders)
+  | _ ->
+    Builtin.httpClientStreamWithSecrets(
+      req.method,
+      req.url,
+      req.headers,
+      req.body,
+      req.timeoutMs,
+      Option.withDefault(req.redirects, 0),
+      retries,
+      delayMs,
+      req.decompress,
+      req.originHeaders,
+      __secretArgs(req))
 
 
 module Middleware =
@@ -511,6 +552,20 @@ module Middleware =
   /// other (<fn headerFor>).
   let bearer(origin: String, token: String): Middleware<'body, 'body> =
     headerFor(origin, "Authorization", "Bearer " + token)
+
+
+  /// The header <param name>, as <param prefix> then the value of <param secret> kept on this
+  /// machine, on every request to a host the secret may go to. The value never reaches your code;
+  /// the host adds it to each send, and refuses a request to a host the secret may not go to. Using
+  /// it needs a grant: `dark permissions allow secret <name>`.
+  let secretHeader(name: String, prefix: String, secret: Secret.Secret): Middleware<'body, 'body> =
+    onRequest(fun req ->
+      { req with secretHeaders = List.append(req.secretHeaders, (name, prefix, secret)) })
+
+
+  /// {{Authorization: Bearer}} and the value of <param secret> (<fn secretHeader>).
+  let secretBearer(secret: Secret.Secret): Middleware<'body, 'body> =
+    secretHeader("Authorization", "Bearer ", secret)
 
 
   /// Follows a 301, 302, 303, 307 or 308 with a {{Location}}, up to <param max> times; one more

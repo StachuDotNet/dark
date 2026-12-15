@@ -32,6 +32,7 @@ module Stream = LibExecution.Stream
 module Host = LibExecution.Host
 module PermissionCheck = LibExecution.PermissionCheck
 module Interpreter = LibExecution.Interpreter
+module SecretVault = LibExecution.HostSecrets
 
 let responseOKType () =
   FQTypeName.fqPackage (PackageRefs.Type.Stdlib.HttpClient.response ())
@@ -460,12 +461,92 @@ let private exchange
     settle first policy.redirects policy.retries (answerOf outcome)
     |> Pending.map finish)
 
+/// A header whose value is a secret's (`Stdlib.Secret`), from this machine's vault, and the hosts
+/// it may be sent to: those both the declaration and the version kept here allow.
+type SecretHeader = { header : string; value : string; allows : string -> bool }
+
+let secretHeadersType = TList(TTuple(TString, TString, [ TString; TList TString ]))
+
+/// Each secret header of a request to <param uri>, once its grant allows it and with its value. A
+/// first send to a host a secret may not go to is refused here, before anything is sent; a
+/// redirect elsewhere goes without it.
+let private secretHeaders
+  (state : ExecutionState)
+  (vm : VMState)
+  (uri : string)
+  (items : List<Dval>)
+  : List<SecretHeader> =
+  let refuse message = RTE.UncaughtException(message, []) |> raiseRTE
+  let host =
+    match System.Uri.TryCreate(uri, System.UriKind.Absolute) with
+    | true, u -> u.IdnHost
+    | _ -> uri
+  items
+  |> List.map (fun item ->
+    match item with
+    | DTuple(DString header,
+             DString prefix,
+             [ DString name; DList(_, Items declared) ]) ->
+      let declared =
+        declared
+        |> List.map (function
+          | DString h -> h
+          | _ -> Exception.raiseInternal "a host is not a string" [])
+      PermissionCheck.requireSecret state vm name
+      let version =
+        match SecretVault.read state.host.protectedPaths with
+        | Error e -> refuse e
+        | Ok vault ->
+          match SecretVault.current name vault with
+          | Some v -> v
+          | None ->
+            refuse
+              $"{name} has no value on this machine. Set it: dark secrets set {name}"
+      let allows h =
+        SecretVault.hostAllowed declared h
+        && SecretVault.hostAllowed version.hosts h
+      if not (SecretVault.hostAllowed declared host) then
+        let listed = String.concat ", " declared
+        refuse $"{name} may not be sent to {host}. Its declaration lists: {listed}"
+      elif not (allows host) then
+        refuse
+          $"{name} v{version.number} was set before its declaration listed {host}. To send it there, set it again: dark secrets set {name}"
+      { header = header
+        value = prefix + System.Text.Encoding.UTF8.GetString version.value
+        allows = allows }
+    | _ ->
+      Exception.raiseInternal
+        "a secret header is not (header, prefix, secret, hosts)"
+        [])
+
+/// The secret headers to add to <param hop>: each whose secret may go to its host, unless the hop
+/// has a header of that name.
+let secretHeadersFor
+  (secrets : List<SecretHeader>)
+  (hop : Hop)
+  : List<string * string> =
+  match secrets with
+  | [] -> hop.headers
+  | _ ->
+    match System.Uri.TryCreate(hop.uri, System.UriKind.Absolute) with
+    | true, uri ->
+      let has name =
+        hop.headers
+        |> List.exists (fun (k, _) -> String.equalsCaseInsensitive k name)
+      let added =
+        secrets
+        |> List.filter (fun s -> s.allows uri.IdnHost && not (has s.header))
+        |> List.map (fun s -> s.header, s.value)
+      hop.headers @ added
+    | _ -> hop.headers
+
 /// The builtins' shared body: read the arguments, run the exchange, and answer its last
 /// response with `answer`, or why there is none.
 let private run
   (state : ExecutionState)
   (vm : VMState)
   (args : Dval[])
+  (secrets : List<SecretHeader>)
   (operation : Hop -> int -> bool -> Host.Operation)
   (expect : Host.Response -> Result<'r, HostTypes.HttpRequestError>)
   (head : 'r -> int * List<string * string>)
@@ -504,14 +585,100 @@ let private run
       | Error e -> failed e
     let originHeaders = parseOriginHeaders originHeaders
     let operation hop timeoutMs =
+      let hop = { hop with headers = headersFor originHeaders hop }
       operation
-        { hop with headers = headersFor originHeaders hop }
+        { hop with headers = secretHeadersFor secrets hop }
         timeoutMs
         decompress
     Bytes.withBytes state bodyRef (fun body ->
       { method = method; uri = uri; headers = headers; body = body }
       |> exchange state vm policy operation expect head drop finish)
   | _ -> incorrectArgs ()
+
+
+/// The buffered call's body: <param args> and the secret headers to add to each send.
+let private request
+  (state : ExecutionState)
+  (vm : VMState)
+  (args : Dval[])
+  (secrets : List<SecretHeader>)
+  : Dval =
+  let (resultOk, resultError) = resultOf VT.bytes
+  run
+    state
+    vm
+    args
+    secrets
+    (fun hop timeoutMs decompress ->
+      Host.Operation.HttpRequest(
+        HostTypes.HttpProfile.Guest,
+        hop.method,
+        hop.uri,
+        hop.headers,
+        hop.body,
+        Some timeoutMs,
+        decompress
+      ))
+    Host.expectHttp
+    (fun (r : HostTypes.HttpResponse) -> (r.statusCode, r.headers))
+    ignore<HostTypes.HttpResponse>
+    (fun url r ->
+      responseOf VT.bytes url r.statusCode r.headers (Bytes.newEphemeral r.body)
+      |> resultOk)
+    resultError
+
+/// The streaming call's body: <param args> and the secret headers to add to each send.
+let private stream
+  (state : ExecutionState)
+  (vm : VMState)
+  (args : Dval[])
+  (secrets : List<SecretHeader>)
+  : Dval =
+  let streamOfBytes = ValueType.Known(KTStream VT.bytes)
+  let (resultOk, resultError) = resultOf streamOfBytes
+  run
+    state
+    vm
+    args
+    secrets
+    (fun hop timeoutMs decompress ->
+      Host.Operation.HttpStreamOpen(
+        HostTypes.HttpProfile.Guest,
+        hop.method,
+        hop.uri,
+        hop.headers,
+        hop.body,
+        Some timeoutMs,
+        decompress
+      ))
+    Host.expectHttpStream
+    (fun (head : HostTypes.HttpStreamHead) -> (head.statusCode, head.headers))
+    (fun head -> Host.httpStreamClose head.handle)
+    (fun url head ->
+      let nextChunk (maxBytes : int) : ValueTask<Option<byte[]>> =
+        ValueTask<Option<byte[]>>(Host.httpStreamRead head.handle maxBytes)
+      let disposer () = Host.httpStreamClose head.handle
+      let body = Stream.newBytes nextChunk (Some disposer)
+      responseOf streamOfBytes url head.statusCode head.headers body |> resultOk)
+    resultError
+
+/// <param body> with the request's secret headers, its last argument.
+let private withSecretHeaders
+  (body : ExecutionState -> VMState -> Dval[] -> List<SecretHeader> -> Dval)
+  (state : ExecutionState)
+  (vm : VMState)
+  (args : Dval[])
+  : Dval =
+  match args with
+  | [| _; DString uri; _; _; _; _; _; _; _; _; DList(_, Items items) |] ->
+    body state vm (Array.take 10 args) (secretHeaders state vm uri items)
+  | _ -> incorrectArgs ()
+
+let private secretsParam =
+  Param.make
+    "secretHeaders"
+    secretHeadersType
+    "Headers whose value is a secret's, as {{(header, prefix, secret, declared hosts)}}: the header is {{prefix}} then the value kept on this machine, added to each send to a host the secret may go to"
 
 
 let fns () : List<BuiltInFn> =
@@ -524,37 +691,23 @@ let fns () : List<BuiltInFn> =
         + "read: it runs concurrently with what follows and is waited for where the response "
         + "is first looked at. Any other method runs in program order. Returns the response in "
         + "{{ Ok }}, or why there is none in {{ Error }}."
-      fn =
-        let (resultOk, resultError) = resultOf VT.bytes
-        (fun (struct (state, vm, _, args)) ->
-          run
-            state
-            vm
-            args
-            (fun hop timeoutMs decompress ->
-              Host.Operation.HttpRequest(
-                HostTypes.HttpProfile.Guest,
-                hop.method,
-                hop.uri,
-                hop.headers,
-                hop.body,
-                Some timeoutMs,
-                decompress
-              ))
-            Host.expectHttp
-            (fun (r : HostTypes.HttpResponse) -> (r.statusCode, r.headers))
-            ignore<HostTypes.HttpResponse>
-            (fun url r ->
-              responseOf
-                VT.bytes
-                url
-                r.statusCode
-                r.headers
-                (Bytes.newEphemeral r.body)
-              |> resultOk)
-            resultError)
+      fn = (fun (struct (state, vm, _, args)) -> request state vm args [])
       previewable = Impure
       callEffects = set [ Effect.Http ]
+      deprecated = NotDeprecated }
+
+    { name = fn "httpClientRequestWithSecrets" 0
+      typeParams = []
+      parameters = parameters @ [ secretsParam ]
+      returnType = resultTypeOf TBytes
+      description =
+        "{{httpClientRequest}}, with headers whose values are secrets. Each secret needs a "
+        + "grant, and a request to a host one may not go to is refused. Runs in program order."
+      fn =
+        (fun (struct (state, vm, _, args)) ->
+          withSecretHeaders request state vm args)
+      previewable = Impure
+      callEffects = set [ Effect.Http; Effect.Secret ]
       deprecated = NotDeprecated }
 
 
@@ -583,38 +736,22 @@ let fns () : List<BuiltInFn> =
         + "compose with `streamMap`/`streamFilter`/etc. The underlying HTTP "
         + "response is released when the stream is read to its end or "
         + "`Builtin.streamClose`d."
-      fn =
-        let streamOfBytes = ValueType.Known(KTStream VT.bytes)
-        let (resultOk, resultError) = resultOf streamOfBytes
-        (fun (struct (state, vm, _, args)) ->
-          run
-            state
-            vm
-            args
-            (fun hop timeoutMs decompress ->
-              Host.Operation.HttpStreamOpen(
-                HostTypes.HttpProfile.Guest,
-                hop.method,
-                hop.uri,
-                hop.headers,
-                hop.body,
-                Some timeoutMs,
-                decompress
-              ))
-            Host.expectHttpStream
-            (fun (head : HostTypes.HttpStreamHead) ->
-              (head.statusCode, head.headers))
-            (fun head -> Host.httpStreamClose head.handle)
-            (fun url head ->
-              let nextChunk (maxBytes : int) : ValueTask<Option<byte[]>> =
-                ValueTask<Option<byte[]>>(Host.httpStreamRead head.handle maxBytes)
-              let disposer () = Host.httpStreamClose head.handle
-              let body = Stream.newBytes nextChunk (Some disposer)
-              responseOf streamOfBytes url head.statusCode head.headers body
-              |> resultOk)
-            resultError)
+      fn = (fun (struct (state, vm, _, args)) -> stream state vm args [])
       previewable = Impure
       callEffects = set [ Effect.Http ]
+      deprecated = NotDeprecated }
+
+    { name = fn "httpClientStreamWithSecrets" 0
+      typeParams = []
+      parameters = parameters @ [ secretsParam ]
+      returnType = resultTypeOf (TStream TBytes)
+      description =
+        "{{httpClientStream}}, with headers whose values are secrets. Each secret needs a "
+        + "grant, and a request to a host one may not go to is refused."
+      fn =
+        (fun (struct (state, vm, _, args)) -> withSecretHeaders stream state vm args)
+      previewable = Impure
+      callEffects = set [ Effect.Http; Effect.Secret ]
       deprecated = NotDeprecated } ]
 
 

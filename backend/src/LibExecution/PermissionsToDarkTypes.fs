@@ -155,6 +155,7 @@ module Rule =
     | P.Rule.Env(P.AccessKind.Write, names) ->
       make "EnvWrite" [ Scope.stringToDT names ]
     | P.Rule.Process processRule -> make "Process" [ ProcessRule.toDT processRule ]
+    | P.Rule.Secret names -> make "Secret" [ Scope.stringToDT names ]
 
   // Rule roots written by tooling arrive as user-typed strings. Requests are
   // normalized (`~`/relative → absolute) before checking, so a rule kept
@@ -201,6 +202,7 @@ module Rule =
     | DEnum(_, _, _, "EnvWrite", [ names ]) ->
       P.Rule.Env(P.AccessKind.Write, Scope.stringFromDT names)
     | DEnum(_, _, _, "Process", [ rule ]) -> P.Rule.Process(ProcessRule.fromDT rule)
+    | DEnum(_, _, _, "Secret", [ names ]) -> P.Rule.Secret(Scope.stringFromDT names)
     | _ -> Exception.raiseInternal "Invalid Permissions.Rule" [ "dval", dval ]
 
 module Policy =

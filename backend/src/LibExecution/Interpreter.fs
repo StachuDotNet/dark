@@ -1715,7 +1715,8 @@ module ReplayPolicy =
         "runtimeChildClose"
         "runtimeChildClosePort"
         "runtimeChildBufferGet"
-        "httpClientStream" ]
+        "httpClientStream"
+        "httpClientStreamWithSecrets" ]
 
   /// The step a resume was refused at, for the host that ran it: the run's row and log are
   /// left as they were, rather than ending as failed with the replayed prefix stored over the

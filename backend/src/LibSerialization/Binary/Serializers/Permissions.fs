@@ -152,6 +152,9 @@ let private writeRule (writer : BinaryWriter) rule =
     writer.Write 7uy
     writeStringScope writer processRule.executable
     writeArgs writer processRule.args
+  | P.Rule.Secret names ->
+    writer.Write 8uy
+    writeStringScope writer names
 
 let private readRule (reader : BinaryReader) : P.Rule =
   match reader.ReadByte() with
@@ -163,6 +166,7 @@ let private readRule (reader : BinaryReader) : P.Rule =
   | 5uy -> P.Rule.Env(readAccess reader, readStringScope reader)
   | 7uy ->
     P.Rule.Process { executable = readStringScope reader; args = readArgs reader }
+  | 8uy -> P.Rule.Secret(readStringScope reader)
   | tag -> raiseFormatError $"Invalid permission rule tag: {tag}"
 
 /// One policy. Versioning belongs to the enclosing file format

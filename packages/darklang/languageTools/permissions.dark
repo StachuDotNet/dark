@@ -80,6 +80,9 @@ type Effect =
 
   | TraceWrite
 
+  /// Using a secret's value: sending it in a request, or signing with it.
+  | Secret
+
   /// Starting a process beside this one (`Exec.spawn`); it runs under the spawner's access.
   /// Not a permission: no rule grants or denies it.
   | Concurrency
@@ -103,6 +106,7 @@ type Rule =
   | EnvRead(Scope<String>)
   | EnvWrite(Scope<String>)
   | Process(ProcessRule)
+  | Secret(Scope<String>)
 
 
 type Policy =
@@ -229,6 +233,7 @@ val effectCases =
     (Effect.PackageWrite, "PackageWrite", "package-write")
     (Effect.TraceRead, "TraceRead", "trace-read")
     (Effect.TraceWrite, "TraceWrite", "trace-write")
+    (Effect.Secret, "Secret", "secret")
     (Effect.Concurrency, "Concurrency", "concurrency")
     (Effect.Runtime, "Runtime", "runtime")
     (Effect.Native, "Native", "native")
@@ -506,6 +511,7 @@ let parseRule(args: List<String>): Option<List<Rule>> =
             ProcessRule
               { executable = scope(executable)
                 args = if Stdlib.List.isEmpty(argv) then Scope.All else Scope.Only(argv) }) ])
+  | ["secret", name] -> Some([ Rule.Secret(scope(name)) ])
   // `file|env read|write [target]`; a missing target means every target.
   // These come after the kinds above so `http GET` and
   // `process EXE` are not mistaken for `<kind> <access>`.
@@ -777,6 +783,7 @@ let renderRule(rule: Rule): String =
   | EnvRead(scope) -> "env read " + renderStringScope(scope)
   | EnvWrite(scope) -> "env write " + renderStringScope(scope)
   | Process(rule) -> renderProcessRule(rule)
+  | Secret(scope) -> "secret " + renderStringScope(scope)
 
 
 let render(policy: Policy): List<String> =

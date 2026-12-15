@@ -106,3 +106,15 @@ let set
     |> Option.defaultValue 1L
   let added = { number = number; setAt = now; hosts = hosts; value = value }
   Map.add name (added :: versions |> List.truncate kept) vault, number
+
+/// Whether <param host> is in <param hosts>: one of its exact names, or under one of its
+/// `*.domain` entries, which don't match the domain itself.
+let hostAllowed (hosts : List<string>) (host : string) : bool =
+  let host = host.ToLowerInvariant().TrimEnd('.')
+  hosts
+  |> List.exists (fun entry ->
+    let entry = entry.ToLowerInvariant()
+    if entry.StartsWith "*." then
+      entry.Length > 2 && host.EndsWith(entry.Substring 1, StringComparison.Ordinal)
+    else
+      entry = host)
