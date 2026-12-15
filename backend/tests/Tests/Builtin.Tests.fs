@@ -724,6 +724,7 @@ let private raisesWithoutRaise : Map<string, string> =
       "secretSet"
       "secretList"
       "secretRemove"
+      "secretVersion"
       "httpClientRequestWithSecrets"
       "httpClientStreamWithSecrets"
       "configSet" ] ]

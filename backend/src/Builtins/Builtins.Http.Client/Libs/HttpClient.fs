@@ -465,7 +465,8 @@ let private exchange
 /// it may be sent to: those both the declaration and the version kept here allow.
 type SecretHeader = { header : string; value : string; allows : string -> bool }
 
-let secretHeadersType = TList(TTuple(TString, TString, [ TString; TList TString ]))
+let secretHeadersType =
+  TList(TTuple(TString, TString, [ TString; TList TString; TInt64 ]))
 
 /// Each secret header of a request to <param uri>, once its grant allows it and with its value. A
 /// first send to a host a secret may not go to is refused here, before anything is sent; a
@@ -486,7 +487,7 @@ let private secretHeaders
     match item with
     | DTuple(DString header,
              DString prefix,
-             [ DString name; DList(_, Items declared) ]) ->
+             [ DString name; DList(_, Items declared); DInt64 number ]) ->
       let declared =
         declared
         |> List.map (function
@@ -497,11 +498,15 @@ let private secretHeaders
         match SecretVault.read state.host.protectedPaths with
         | Error e -> refuse e
         | Ok vault ->
-          match SecretVault.current name vault with
-          | Some v -> v
-          | None ->
+          match
+            SecretVault.find name number vault, SecretVault.current name vault
+          with
+          | Some v, _ -> v
+          | None, None ->
             refuse
               $"{name} has no value on this machine. Set it: dark secrets set {name}"
+          | None, Some _ ->
+            refuse $"{name} v{number} is no longer kept on this machine"
       let allows h =
         SecretVault.hostAllowed declared h
         && SecretVault.hostAllowed version.hosts h
@@ -516,7 +521,7 @@ let private secretHeaders
         allows = allows }
     | _ ->
       Exception.raiseInternal
-        "a secret header is not (header, prefix, secret, hosts)"
+        "a secret header is not (header, prefix, secret, hosts, version)"
         [])
 
 /// The secret headers to add to <param hop>: each whose secret may go to its host, unless the hop
@@ -678,7 +683,7 @@ let private secretsParam =
   Param.make
     "secretHeaders"
     secretHeadersType
-    "Headers whose value is a secret's, as {{(header, prefix, secret, declared hosts)}}: the header is {{prefix}} then the value kept on this machine, added to each send to a host the secret may go to"
+    "Headers whose value is a secret's, as {{(header, prefix, secret, declared hosts, version)}}: the header is {{prefix}} then that version's value kept on this machine, added to each send to a host the secret may go to"
 
 
 let fns () : List<BuiltInFn> =

@@ -294,10 +294,12 @@ let __retryArgs(req: Request): (Int64 * Int64) =
   | None -> (0, 0)
 
 
-/// What the host needs of each secret header: the secret's name and the hosts it declares.
-let __secretArgs(req: Request): List<(String * String * String * List<String>)> =
+/// What the host needs of each secret header: the secret's name, the hosts it declares, and the
+/// version to send, which a trace keeps beside the name.
+let __secretArgs(req: Request): List<(String * String * String * List<String> * Int64)> =
   req.secretHeaders
-  |> List.map(fun((name, prefix, secret)) -> (name, prefix, secret.name, secret.hosts))
+  |> List.map(fun((name, prefix, secret)) ->
+    (name, prefix, secret.name, secret.hosts, Builtin.secretVersion(secret.name)))
 
 
 /// Send <param req> and read the whole response, with nothing on top: the headers go out as

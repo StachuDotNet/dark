@@ -11,6 +11,7 @@ module Dval = LibExecution.Dval
 module VT = LibExecution.ValueType
 module SecretVault = LibExecution.HostSecrets
 module LocalFile = LibDB.LocalFile
+module PermissionCheck = LibExecution.PermissionCheck
 
 
 let private requireHost (state : ExecutionState) : unit =
@@ -134,6 +135,32 @@ let fns () : List<BuiltInFn> =
         | _ -> incorrectArgs ())
       previewable = Impure
       callEffects = set [ Effect.Native ]
+      deprecated = NotDeprecated }
+
+    { name = fn "secretVersion" 0
+      typeParams = []
+      parameters = [ Param.make "secret" TString "The secret's declared name" ]
+      returnType = TInt64
+      description =
+        "The version of <param secret> a use takes now: the newest kept on this machine. Never "
+        + "the value. Asked before each use, so a trace has the version beside the name."
+      fn =
+        (function
+        | state, vm, _, [| DString name |] ->
+          PermissionCheck.requireSecret state vm name
+          let refuse message =
+            RuntimeError.UncaughtException(message, []) |> raiseRTE
+          match SecretVault.read state.host.protectedPaths with
+          | Error e -> refuse e
+          | Ok vault ->
+            match SecretVault.current name vault with
+            | Some v -> DInt64 v.number
+            | None ->
+              refuse
+                $"{name} has no value on this machine. Set it: dark secrets set {name}"
+        | _ -> incorrectArgs ())
+      previewable = Impure
+      callEffects = set [ Effect.Secret ]
       deprecated = NotDeprecated }
 
     { name = fn "secretRemove" 0
