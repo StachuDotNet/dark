@@ -16,7 +16,8 @@ module Removals =
         hash = hash
         originTs = ts
         author = ""
-        previous = None }
+        previous = None
+        followed = false }
 
 
   let theirs(

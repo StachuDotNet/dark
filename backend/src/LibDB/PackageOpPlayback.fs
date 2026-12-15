@@ -487,6 +487,18 @@ let private liveInLayer
     pLoc cmd location
     layerParams cmd layer)
 
+/// What wrote the live row at <param location> in <param layer>, and the hash it replaced.
+let private liveSourceInLayer
+  (ctx : Ctx)
+  (layer : Layers.Layer)
+  (location : PT.ItemLocation)
+  : Option<string * Option<string>> =
+  pairOption ctx "SELECT source, previous FROM locations
+     WHERE owner = $owner AND modules = $modules AND name = $name
+       AND branch_id = $branch AND draft = $draft AND live = 1" (fun cmd ->
+    pLoc cmd location
+    layerParams cmd layer)
+
 /// Write a row into <param layer> at <param location>: the layer's live row there, or, when
 /// <param live> is false, one that lost to a newer row and is kept for when that one leaves the
 /// layer (a commit, a discard). <param itemHash> "" for a removal.
@@ -553,7 +565,18 @@ let private applySetName
     | Some("", Some removedTs), Some t ->
       Some(not (Lww.unbindBeatsBinding removedTs t))
     | Some(curHash, Some curTs), Some t when curHash <> itemHashStr ->
-      Some(not (Lww.isStale t itemHashStr curTs curHash))
+      // An edit beats a version that only followed a change, when neither was made on top of
+      // the other: a followed version made on top of the edit is the edit, carried on.
+      let curFollowed, curPrevious =
+        match liveSourceInLayer ctx layer location with
+        | Some(s, p) -> s = "propagation", p
+        | None -> false, None
+      let followed = source = "propagation"
+      let apart = previousHash <> Some curHash && curPrevious <> Some itemHashStr
+      if apart && followed <> curFollowed then
+        Some(not followed)
+      else
+        Some(not (Lww.isStale t itemHashStr curTs curHash))
     | Some(curHash, Some curTs), Some t when curHash = itemHashStr ->
       if t >= curTs then None else Some true
     | _ -> Some true
@@ -574,7 +597,8 @@ let private applySetName
       previousHash
 
 /// Fold an `Unbind`: the name stops existing in <param layer>, which hides it in every layer below.
-/// Content is untouched. Ties go to the binding (`Lww.unbindBeatsBinding`).
+/// Content is untouched. Ties go to the binding (`Lww.unbindBeatsBinding`); an older removal than
+/// the live one is kept, not live.
 let private applyUnbind
   (ctx : Ctx)
   (layer : Layers.Layer)
@@ -588,6 +612,7 @@ let private applyUnbind
     match current, row.ts with
     | Some(h, Some curTs), Some t when h <> "" ->
       not (Lww.unbindBeatsBinding t curTs)
+    | Some("", Some curTs), Some t -> t < curTs
     | _ -> false
 
   let kind = kindInView ctx layer.branch location

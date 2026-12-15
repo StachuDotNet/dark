@@ -37,11 +37,7 @@ let branchLine(state: AppState): Unit =
   | id ->
     // Fall back to the id: a branch first registered by authoring rather than by `switch` has no name, and
     // "On branch " with nothing after it is worse than an id you can act on.
-    let handle =
-      match SCM.Branch.get(id) with
-      | Some(b) -> if b.name == "" then Stdlib.display(id) else b.name
-      | None -> Stdlib.display(id)
-
+    let handle = SCM.PackageOps.branchName(id)
     Stdlib.printLine(Stdlib.Cli.UI.Colors.hint($"On branch {handle}"))
 
 
@@ -121,6 +117,11 @@ let executePretty(state: AppState): AppState =
       // "it asks first": to a git reflex, commit is the one verb you do not run to look, and the
       // review screen is exactly where the names this line withholds live.
       printHint("`dark commit \"<message>\"` to review + commit (it asks first)")
+
+  // Sync, when it is on: one line, never a list.
+  match Sync.Client.line() with
+  | Some(line) -> Stdlib.printErrorLine(Stdlib.Cli.UI.Colors.hint(line))
+  | None -> ()
 
   // Store health, reported here rather than behind a verb: a check you have to remember to run is a check
   // nobody runs. Silent when the store is fine, which is almost always. On stderr, as a warning: the

@@ -140,18 +140,20 @@ let private parentCommitOn (conn : SqliteConnection) (b : PT.BranchId) : string 
       conn
       (Layers.cte "@"
        + " SELECT hash FROM commits WHERE branch_id IN (SELECT bid FROM chain)
-           ORDER BY origin_ts DESC, rowid DESC LIMIT 1")
+           ORDER BY origin_ts DESC, hash DESC LIMIT 1")
       (viewParams b true)
   List.tryHead found |> Option.defaultValue ""
 
-/// The next commit stamp: the log's latest `origin_ts` plus a second, so a commit sorts after what it
-/// holds whatever the wall clock says.
+/// The next commit stamp: past the log's latest `origin_ts` by a second and past the latest commit,
+/// so a commit sorts after what it holds and after the commit before it, whatever the wall clock says.
 let private nextStampOn (conn : SqliteConnection) : string =
   let found =
     ids
       conn
-      "SELECT COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', MAX(origin_ts), '+1 second'),
-              strftime('%Y-%m-%dT%H:%M:%fZ','now')) FROM package_ops"
+      "SELECT COALESCE(MAX(t), strftime('%Y-%m-%dT%H:%M:%fZ','now')) FROM (
+         SELECT strftime('%Y-%m-%dT%H:%M:%fZ', MAX(origin_ts), '+1 second') AS t FROM package_ops
+         UNION ALL
+         SELECT strftime('%Y-%m-%dT%H:%M:%fZ', MAX(origin_ts), '+0.001 seconds') FROM commits)"
       []
   List.tryHead found |> Option.defaultValue ""
 
@@ -872,7 +874,7 @@ let rename (branchId : PT.BranchId) (name : string) : Result<BranchDone, Failure
         let holder =
           ids
             conn
-            "SELECT id FROM branches WHERE name = @name AND archived_at IS NULL
+            "SELECT id FROM branches WHERE name = @name AND owner = '' AND archived_at IS NULL
              ORDER BY created_at DESC, rowid DESC LIMIT 1"
             [ "@name", box name ]
         match holder with
@@ -972,6 +974,60 @@ let private ownIdsOn
     conn
     "SELECT id FROM package_ops WHERE branch_id = @b"
     [ "@b", box (string branchId) ]
+
+/// The merge itself, inside <param conn>'s transaction: <param branchId>'s history and ops fold
+/// into its parent, it is marked merged, and <param conflicts> are filed against the parent. Into
+/// main, what lands is COMMITTED (the branch's uncommitted work would otherwise read as main's
+/// draft, work nobody did here); the commit's hash, and the pending conflicts that moved.
+let foldOn
+  (conn : SqliteConnection)
+  (branchId : PT.BranchId)
+  (parent : PT.BranchId)
+  (name : string)
+  (conflicts : List<Detect.Conflict>)
+  : Option<string> * List<Detect.Conflict> =
+  let b = box (string branchId)
+  let commitHash =
+    if parent.IsMain then
+      let message = $"merged branch \"{name}\""
+      let moved = ownIdsOn conn branchId
+      match commitDraftOpsOn conn branchId message moved with
+      | Some h -> Some h
+      | None -> Some(markerCommitOn conn branchId false message)
+    else
+      None
+  step "merge.committed"
+  // The branch's history becomes the parent's.
+  let _ =
+    exec
+      conn
+      "UPDATE commits SET branch_id = @p WHERE branch_id = @b"
+      [ "@p", box (string parent); "@b", b ]
+  moveOpsOn conn branchId parent
+  step "merge.folded"
+  if not parent.IsMain then
+    // The bases move with the ops: the parent then carries the child's rebinds, and a name
+    // without a base could never conflict again.
+    let _ =
+      exec
+        conn
+        "INSERT OR IGNORE INTO branch_name_bases (branch_id, owner, modules, name, base_hash)
+         SELECT @p, owner, modules, name, base_hash FROM branch_name_bases WHERE branch_id = @b"
+        [ "@p", box (string parent); "@b", b ]
+    let _ =
+      exec conn "DELETE FROM branch_name_bases WHERE branch_id = @b" [ "@b", b ]
+    ()
+  let _ =
+    exec
+      conn
+      "UPDATE branches SET merged_at = datetime('now') WHERE id = @b"
+      [ "@b", b ]
+  step "merge.marked"
+  // Filed against the PARENT: the merge folded into it, and the branch is finished.
+  recordConflictsOn conn parent conflicts
+  let carried = carryPendingOn conn branchId parent
+  commitHash, carried
+
 
 /// What the parent binds now, as <param branchId> sees beneath itself, for each name the branch
 /// recorded a base for. A name bound to nothing there reads "".
@@ -1346,58 +1402,13 @@ let merge
       let moved =
         use conn = LibDB.Sqlite.openConnection (LibDB.Sqlite.connString)
         ownIdsOn conn branchId
-      let b = box (string branchId)
       try
         transact (fun conn ->
           let now = ownIdsOn conn branchId
           if Set.ofList now <> Set.ofList moved then
             Error(Refused Moved)
           else
-            // Into main, what lands is COMMITTED: the branch's uncommitted work would otherwise
-            // read as main's draft, work nobody did here.
-            let commitHash =
-              if parent.IsMain then
-                let message = $"merged branch \"{name}\""
-                match commitDraftOpsOn conn branchId message moved with
-                | Some h -> Some h
-                | None ->
-                  let h = markerCommitOn conn branchId false message
-                  Some h
-              else
-                None
-            step "merge.committed"
-            // The branch's history becomes the parent's.
-            let _ =
-              exec
-                conn
-                "UPDATE commits SET branch_id = @p WHERE branch_id = @b"
-                [ "@p", box (string parent); "@b", b ]
-            moveOpsOn conn branchId parent
-            step "merge.folded"
-            if not parent.IsMain then
-              // The bases move with the ops: the parent then carries the child's rebinds, and
-              // a name without a base could never conflict again.
-              let _ =
-                exec
-                  conn
-                  "INSERT OR IGNORE INTO branch_name_bases (branch_id, owner, modules, name, base_hash)
-                   SELECT @p, owner, modules, name, base_hash FROM branch_name_bases WHERE branch_id = @b"
-                  [ "@p", box (string parent); "@b", b ]
-              let _ =
-                exec
-                  conn
-                  "DELETE FROM branch_name_bases WHERE branch_id = @b"
-                  [ "@b", b ]
-              ()
-            let _ =
-              exec
-                conn
-                "UPDATE branches SET merged_at = datetime('now') WHERE id = @b"
-                [ "@b", b ]
-            step "merge.marked"
-            // Filed against the PARENT: the merge folded into it, and the branch is finished.
-            recordConflictsOn conn parent conflicts
-            let carried = carryPendingOn conn branchId parent
+            let commitHash, carried = foldOn conn branchId parent name conflicts
             Ok
               { moved = frontier.total
                 conflicts = withCarried conflicts carried

@@ -44,6 +44,8 @@ type Info =
     id : string
     /// "" when the id is the only handle.
     name : string
+    /// Whose branch it is; "" for this store's own.
+    owner : string
     parentId : string
     merged : bool
     /// `All` only: how many ops it holds.
@@ -53,7 +55,13 @@ type Info =
   }
 
 let private empty : Info =
-  { id = ""; name = ""; parentId = ""; merged = false; ops = 0L; nameBases = [] }
+  { id = ""
+    name = ""
+    owner = ""
+    parentId = ""
+    merged = false
+    ops = 0L
+    nameBases = [] }
 
 
 let private run
@@ -66,6 +74,7 @@ let private run
     { empty with
         id = read.string "id"
         name = read.string "name"
+        owner = read.string "owner"
         parentId = read.string "parent_id"
         merged = read.int64 "merged" <> 0L })
 
@@ -74,33 +83,36 @@ let query (q : Query) : List<Info> =
   match q with
   | All ->
     Sql.query
-      "SELECT b.id, b.name, b.parent_id, b.merged_at IS NOT NULL AS merged,
+      "SELECT b.id, b.name, b.owner, b.parent_id, b.merged_at IS NOT NULL AS merged,
               (SELECT count(*) FROM package_ops p WHERE p.branch_id = b.id) AS ops
        FROM branches b WHERE b.archived_at IS NULL ORDER BY b.created_at DESC"
     |> Sql.executeRows (fun read ->
       { empty with
           id = read.string "id"
           name = read.string "name"
+          owner = read.string "owner"
           parentId = read.string "parent_id"
           merged = read.int64 "merged" <> 0L
           ops = read.int64 "ops" })
 
   | ById id ->
     run
-      "SELECT id, name, parent_id, merged_at IS NOT NULL AS merged
+      "SELECT id, name, owner, parent_id, merged_at IS NOT NULL AS merged
        FROM branches WHERE id = @id"
       [ "id", Sql.string id ]
 
   | ByName name ->
     run
-      "SELECT id, name, parent_id, merged_at IS NOT NULL AS merged FROM branches
-       WHERE name = @name AND archived_at IS NULL
-       ORDER BY created_at DESC, rowid DESC LIMIT 1"
+      ("SELECT id, name, owner, parent_id, merged_at IS NOT NULL AS merged FROM branches
+       WHERE "
+       + LibDB.Branches.namedSql
+       + " AND archived_at IS NULL
+       ORDER BY created_at DESC, rowid DESC LIMIT 1")
       [ "name", Sql.string name ]
 
   | ChildrenOf id ->
     run
-      "SELECT id, name, parent_id, merged_at IS NOT NULL AS merged FROM branches
+      "SELECT id, name, owner, parent_id, merged_at IS NOT NULL AS merged FROM branches
        WHERE parent_id = @id AND merged_at IS NULL AND archived_at IS NULL
        ORDER BY CASE WHEN name = '' THEN id ELSE name END"
       [ "id", Sql.string id ]

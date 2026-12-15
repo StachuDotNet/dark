@@ -42,6 +42,15 @@ let executeCliCommand(args: List<String>): UInt8 =
     let nonInteractiveState = { initialState with nonInteractive = true }
     let resultState = Registry.executeCommand(commandName, nonInteractiveState, commandArgs)
 
+    // What background sync did that a person should hear once, after whatever they ran.
+    let _ =
+      if commandName != "sync" && Stdlib.Cli.Sys.isTerminal(2) then
+        match Sync.Client.notice() with
+        | Some(text) -> Stderr.line(Stdlib.Cli.UI.Colors.hint(text))
+        | None -> ()
+      else
+        ()
+
     // If the command launched a full-screen SubApp (a TUI like the workspace), hand off to the
     // interactive loop so it actually runs, instead of exiting the instant the command returns.
     match resultState.currentPage with

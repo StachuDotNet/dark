@@ -6,7 +6,7 @@ open Fumble
 
 open Prelude
 
-let private connStringFor (path : string) : string =
+let connStringFor (path : string) : string =
   $"Data Source={path};Mode=ReadWriteCreate;Cache=Private;Pooling=true"
 
 let private defaultConnString = connStringFor LibConfig.Config.dbPath

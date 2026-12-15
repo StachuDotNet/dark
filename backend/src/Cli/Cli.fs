@@ -825,6 +825,11 @@ let private runCli (args : string[]) : int =
         System.Console.Error.WriteLine $"error: no branch with id {id} in this store"
         System.Console.Error.WriteLine "  hint: `dark branches` lists yours"
         exit 1
+      | Error(LibDB.BranchSelection.NotHere name) ->
+        System.Console.Error.WriteLine
+          $"error: no branch '{name}' here yet; `<person>/<name>` is another person's branch"
+        System.Console.Error.WriteLine "  hint: `dark sync now` fetches it"
+        exit 1
       | Ok selection ->
         selection.created
         |> Option.iter (fun name ->

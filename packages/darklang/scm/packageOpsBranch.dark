@@ -165,7 +165,13 @@ let branchName(branchId: Uuid): String =
   else
     let fallback = Stdlib.display(branchId)
     match Branches.query(Branches.BranchFilter.ById(branchId)) with
-    | [b, ...] -> if b.name == "" then fallback else b.name
+    | [b, ...] ->
+      if b.name == "" then
+        fallback
+      else if b.owner == "" then
+        b.name
+      else
+        $"{b.owner}/{b.name}"
     | [] -> fallback
 
 
