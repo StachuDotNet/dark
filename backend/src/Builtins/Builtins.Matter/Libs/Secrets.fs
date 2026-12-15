@@ -1,5 +1,6 @@
 /// `dark secrets`: set, list and remove secret values on this machine (`LibExecution.HostSecrets`).
-/// Only the CLI itself may call these, never code it runs, and no builtin hands a value to Dark.
+/// Only the CLI itself may set, list or remove; code it runs may sign with a secret it is granted.
+/// No builtin hands a value to Dark.
 module Builtins.Matter.Libs.Secrets
 
 open Prelude
@@ -11,6 +12,7 @@ module Dval = LibExecution.Dval
 module VT = LibExecution.ValueType
 module SecretVault = LibExecution.HostSecrets
 module LocalFile = LibDB.LocalFile
+module Bytes = LibExecution.Bytes
 module PermissionCheck = LibExecution.PermissionCheck
 
 
@@ -157,6 +159,47 @@ let fns () : List<BuiltInFn> =
             | None ->
               refuse
                 $"{name} has no value on this machine. Set it: dark secrets set {name}"
+        | _ -> incorrectArgs ())
+      previewable = Impure
+      callEffects = set [ Effect.Secret ]
+      deprecated = NotDeprecated }
+
+    { name = fn "secretHmac" 0
+      typeParams = []
+      parameters =
+        [ Param.make "secret" TString "The secret's declared name"
+          Param.make "algorithm" TString "md5, sha1, sha256 or sha384"
+          Param.make "data" TBytes "What to sign" ]
+      returnType = TBytes
+      description =
+        "The HMAC of <param data>, keyed with the value of <param secret> kept on this machine. "
+        + "Only the signature leaves: the secret needs a grant, and no host."
+      fn =
+        (function
+        | state, vm, _, [| DString name; DString algorithm; DBytes data |] ->
+          PermissionCheck.requireSecret state vm name
+          let refuse message =
+            RuntimeError.UncaughtException(message, []) |> raiseRTE
+          let key =
+            match SecretVault.read state.host.protectedPaths with
+            | Error e -> refuse e
+            | Ok vault ->
+              match SecretVault.current name vault with
+              | Some v -> v.value
+              | None ->
+                refuse
+                  $"{name} has no value on this machine. Set it: dark secrets set {name}"
+          let sign : byte[] -> byte[] =
+            match algorithm with
+            | "md5" -> fun d -> System.Security.Cryptography.HMACMD5.HashData(key, d)
+            | "sha1" ->
+              fun d -> System.Security.Cryptography.HMACSHA1.HashData(key, d)
+            | "sha256" ->
+              fun d -> System.Security.Cryptography.HMACSHA256.HashData(key, d)
+            | "sha384" ->
+              fun d -> System.Security.Cryptography.HMACSHA384.HashData(key, d)
+            | _ -> incorrectArgs ()
+          Bytes.withBytes state data (sign >> Bytes.newEphemeral)
         | _ -> incorrectArgs ())
       previewable = Impure
       callEffects = set [ Effect.Secret ]

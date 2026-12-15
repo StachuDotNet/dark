@@ -729,6 +729,7 @@ let private raisesWithoutRaise : Map<string, string> =
       "secretVersion"
       "httpClientRequestWithSecrets"
       "httpClientStreamWithSecrets"
+      "secretHmac"
       "configSet" ] ]
   |> List.collect (fun (why, names) -> names |> List.map (fun name -> name, why))
   |> Map.ofList
