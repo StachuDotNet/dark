@@ -67,7 +67,7 @@ let private referenceSourcesFromDT (sources : List<Dval>) =
   sources
   |> List.map (function
     | DTuple(location, target, []) ->
-      PT2DT.PackageLocation.fromDT location, PT2DT.Reference.fromDT target
+      PT2DT.ItemLocation.fromDT location, PT2DT.Reference.fromDT target
     | value -> Exception.raiseInternal "Invalid reference source" [ "value", value ])
 
 let private cutoffFromDT (value : Dval) =
@@ -99,7 +99,7 @@ let private kindParam () : Param =
 let findOn
   (branch : PT.BranchId)
   (kind : PT.ItemKind)
-  (location : PT.PackageLocation)
+  (location : PT.ItemLocation)
   : Option<PT.Hash> =
   match kind with
   | PT.ItemKind.Type -> PMPT.Type.find branch location
@@ -115,7 +115,7 @@ let findOn
 /// since a dangling binding fails at CALL time, far from the cause.
 let rebind
   (branch : PT.BranchId)
-  (loc : PT.PackageLocation)
+  (loc : PT.ItemLocation)
   (kind : PT.ItemKind)
   (hash : PT.Hash)
   : Result<unit, string> =
@@ -172,7 +172,7 @@ let rebind
 let repoint
   (retype : List<PT.PackageOp> -> List<PT.PackageOp>)
   (branch : PT.BranchId)
-  (location : PT.PackageLocation)
+  (location : PT.ItemLocation)
   (kind : PT.ItemKind)
   (fromHashes : List<PT.Hash>)
   (toHash : PT.Hash)
@@ -224,7 +224,7 @@ let private locationsFn (pm : PT.PackageManager) : BuiltInFn =
       [ branchParam
         kindParam ()
         Param.make "hash" (TCustomType(NR.ok (PT2DT.Hash.typeName ()), [])) "" ]
-    returnType = TList(TCustomType(NR.ok (PT2DT.PackageLocation.typeName ()), []))
+    returnType = TList(TCustomType(NR.ok (PT2DT.ItemLocation.typeName ()), []))
     description =
       "Returns all locations of a package item of the given kind, by its hash"
     fn =
@@ -270,8 +270,8 @@ let private locationsFn (pm : PT.PackageManager) : BuiltInFn =
         let result = if List.isEmpty named then everNamed hash else named
 
         result
-        |> List.map PT2DT.PackageLocation.toDT
-        |> Dval.list (KTCustomType((PT2DT.PackageLocation.typeName ()), []))
+        |> List.map PT2DT.ItemLocation.toDT
+        |> Dval.list (KTCustomType((PT2DT.ItemLocation.typeName ()), []))
       | _ -> incorrectArgs ())
     previewable = Impure
     callEffects = set [ Effect.PackageRead ]
@@ -290,7 +290,7 @@ let private findFn () : BuiltInFn =
         kindParam ()
         Param.make
           "location"
-          (TCustomType(NR.ok (PT2DT.PackageLocation.typeName ()), []))
+          (TCustomType(NR.ok (PT2DT.ItemLocation.typeName ()), []))
           "" ]
     returnType =
       TypeReference.option (TCustomType(NR.ok (PT2DT.Hash.typeName ()), []))
@@ -300,7 +300,7 @@ let private findFn () : BuiltInFn =
       (function
       | _, _, _, [| DUuid branchId; kindDval; location |] ->
         let kind = PT2DT.ItemKind.fromDT kindDval
-        let location = PT2DT.PackageLocation.fromDT location
+        let location = PT2DT.ItemLocation.fromDT location
         let branch = branchOfParam branchId
         let result = findOn branch kind location
         result |> Option.map PT2DT.Hash.toDT |> Dval.option (PT2DT.Hash.knownType ())
@@ -319,7 +319,7 @@ let private bindingsNamedFn () : BuiltInFn =
     returnType =
       TList(
         TTuple(
-          TCustomType(NR.ok (PT2DT.PackageLocation.typeName ()), []),
+          TCustomType(NR.ok (PT2DT.ItemLocation.typeName ()), []),
           TCustomType(NR.ok (PT2DT.ItemKind.typeName ()), []),
           []
         )
@@ -337,14 +337,39 @@ let private bindingsNamedFn () : BuiltInFn =
         let found = PMPT.bindingsNamed (branchOfParam branchId) names
         found
         |> List.map (fun (location, kind) ->
-          DTuple(PT2DT.PackageLocation.toDT location, PT2DT.ItemKind.toDT kind, []))
+          DTuple(PT2DT.ItemLocation.toDT location, PT2DT.ItemKind.toDT kind, []))
         |> Dval.list (
           KTTuple(
-            ValueType.Known(PT2DT.PackageLocation.knownType ()),
+            ValueType.Known(PT2DT.ItemLocation.knownType ()),
             ValueType.Known(PT2DT.ItemKind.knownType ()),
             []
           )
         )
+      | _ -> incorrectArgs ())
+    previewable = Impure
+    callEffects = set [ Effect.PackageRead ]
+    deprecated = NotDeprecated }
+
+
+/// `pmResolve`: everything a dotted path names on <param branchId>, as `LibDB.ProgramTypes.resolve`.
+let private resolveFn () : BuiltInFn =
+  { name = fn "pmResolve" 0
+    typeParams = []
+    parameters = [ branchParam; Param.make "path" (TList TString) "" ]
+    returnType = TList(TCustomType(NR.ok (PT2DT.PackageLocation.typeName ()), []))
+    description =
+      "Everything <param path> names: the module it is, and the item bound there. A path can be both."
+    fn =
+      (function
+      | _, _, _, [| DUuid branchId; DList(_, Items path) |] ->
+        let path =
+          path
+          |> List.map (function
+            | DString s -> s
+            | _ -> incorrectArgs ())
+        PMPT.resolve (branchOfParam branchId) path
+        |> List.map PT2DT.PackageLocation.toDT
+        |> Dval.list (PT2DT.PackageLocation.knownType ())
       | _ -> incorrectArgs ())
     previewable = Impure
     callEffects = set [ Effect.PackageRead ]
@@ -408,6 +433,7 @@ let fns (pm : PT.PackageManager) : List<BuiltInFn> =
   [ // location -> hash, hash -> every location, and hash -> item, for any item kind
     findFn ()
     bindingsNamedFn ()
+    resolveFn ()
     locationsFn pm
     getFn pm
 
@@ -552,6 +578,32 @@ let fns (pm : PT.PackageManager) : List<BuiltInFn> =
         | _ -> incorrectArgs ())
       previewable = Impure
       // a value is evaluated with no effects, so this only reads packages
+      callEffects = set [ Effect.PackageRead ]
+      deprecated = NotDeprecated }
+
+
+    { name = fn "pmValueCost" 0
+      typeParams = []
+      parameters =
+        [ Param.make
+            "valueHash"
+            (TCustomType(NR.ok (PT2DT.Hash.typeName ()), []))
+            "Hash of the package value" ]
+      returnType = TypeReference.option (TTuple(TInt64, TInt64, []))
+      description =
+        "What the kept result of a package value cost: the interpreter steps its evaluation "
+        + "took, and the bytes it takes written out as a literal. None when it has no result yet."
+      fn =
+        (function
+        | _, _, _, [| hashDval |] ->
+          let (PT.Hash hash) = PT2DT.Hash.fromDT hashDval
+          let kt = KTTuple(VT.int64, VT.int64, [])
+          match RTPM.Value.cost (Hash hash) with
+          | Some(steps, size) ->
+            DTuple(DInt64 steps, DInt64 size, []) |> Dval.optionSome kt
+          | None -> Dval.optionNone kt
+        | _ -> incorrectArgs ())
+      previewable = Impure
       callEffects = set [ Effect.PackageRead ]
       deprecated = NotDeprecated }
 
@@ -801,7 +853,7 @@ let fns (pm : PT.PackageManager) : List<BuiltInFn> =
             "targets"
             (TList(
               TTuple(
-                TCustomType(NR.ok (PT2DT.PackageLocation.typeName ()), []),
+                TCustomType(NR.ok (PT2DT.ItemLocation.typeName ()), []),
                 TCustomType(NR.ok (PT2DT.ItemKind.typeName ()), []),
                 []
               )
@@ -812,7 +864,7 @@ let fns (pm : PT.PackageManager) : List<BuiltInFn> =
           (TList(
             TTuple(
               TCustomType(NR.ok (PT2DT.Hash.typeName ()), []),
-              TCustomType(NR.ok (PT2DT.PackageLocation.typeName ()), []),
+              TCustomType(NR.ok (PT2DT.ItemLocation.typeName ()), []),
               [ TCustomType(NR.ok (PT2DT.ItemKind.typeName ()), []) ]
             )
           ))
@@ -826,7 +878,7 @@ let fns (pm : PT.PackageManager) : List<BuiltInFn> =
             targets
             |> List.map (function
               | DTuple(location, kind, []) ->
-                { location = PT2DT.PackageLocation.fromDT location
+                { location = PT2DT.ItemLocation.fromDT location
                   itemKind = PT2DT.ItemKind.fromDT kind
                   hashes = [] }
               | v ->
@@ -835,7 +887,7 @@ let fns (pm : PT.PackageManager) : List<BuiltInFn> =
           let tupleKT =
             KTTuple(
               VT.known (PT2DT.Hash.knownType ()),
-              VT.known (PT2DT.PackageLocation.knownType ()),
+              VT.known (PT2DT.ItemLocation.knownType ()),
               [ VT.known (PT2DT.ItemKind.knownType ()) ]
             )
           let listKT = KTList(VT.known tupleKT)
@@ -847,7 +899,7 @@ let fns (pm : PT.PackageManager) : List<BuiltInFn> =
             |> List.map (fun d ->
               DTuple(
                 PT2DT.Hash.toDT d.itemHash,
-                PT2DT.PackageLocation.toDT d.itemLocation,
+                PT2DT.ItemLocation.toDT d.itemLocation,
                 [ PT2DT.ItemKind.toDT d.itemKind ]
               ))
             |> Dval.list tupleKT
@@ -863,7 +915,7 @@ let fns (pm : PT.PackageManager) : List<BuiltInFn> =
       returnType =
         TList(
           TTuple(
-            TCustomType(NR.ok (PT2DT.PackageLocation.typeName ()), []),
+            TCustomType(NR.ok (PT2DT.ItemLocation.typeName ()), []),
             TCustomType(NR.ok (PT2DT.Reference.typeName ()), []),
             []
           )
@@ -878,13 +930,13 @@ let fns (pm : PT.PackageManager) : List<BuiltInFn> =
           |> Map.toList
           |> List.map (fun (location, target) ->
             DTuple(
-              PT2DT.PackageLocation.toDT location,
+              PT2DT.ItemLocation.toDT location,
               PT2DT.Reference.toDT target,
               []
             ))
           |> Dval.list (
             KTTuple(
-              VT.known (PT2DT.PackageLocation.knownType ()),
+              VT.known (PT2DT.ItemLocation.knownType ()),
               VT.known (PT2DT.Reference.knownType ()),
               []
             )
@@ -903,7 +955,7 @@ let fns (pm : PT.PackageManager) : List<BuiltInFn> =
             "sources"
             (TList(
               TTuple(
-                TCustomType(NR.ok (PT2DT.PackageLocation.typeName ()), []),
+                TCustomType(NR.ok (PT2DT.ItemLocation.typeName ()), []),
                 TCustomType(NR.ok (PT2DT.Reference.typeName ()), []),
                 []
               )
@@ -913,10 +965,10 @@ let fns (pm : PT.PackageManager) : List<BuiltInFn> =
         TypeReference.result
           (TList(
             TTuple(
-              TCustomType(NR.ok (PT2DT.PackageLocation.typeName ()), []),
+              TCustomType(NR.ok (PT2DT.ItemLocation.typeName ()), []),
               TCustomType(NR.ok (PT2DT.Reference.typeName ()), []),
               [ TCustomType(NR.ok (PT2DT.Reference.typeName ()), [])
-                TCustomType(NR.ok (PT2DT.PackageLocation.typeName ()), []) ]
+                TCustomType(NR.ok (PT2DT.ItemLocation.typeName ()), []) ]
             )
           ))
           (readErrorType ())
@@ -931,10 +983,10 @@ let fns (pm : PT.PackageManager) : List<BuiltInFn> =
               sources
           let edgeKT =
             KTTuple(
-              VT.known (PT2DT.PackageLocation.knownType ()),
+              VT.known (PT2DT.ItemLocation.knownType ()),
               VT.known (PT2DT.Reference.knownType ()),
               [ VT.known (PT2DT.Reference.knownType ())
-                VT.known (PT2DT.PackageLocation.knownType ()) ]
+                VT.known (PT2DT.ItemLocation.knownType ()) ]
             )
           let listKT = KTList(VT.known edgeKT)
           match edges with
@@ -945,9 +997,9 @@ let fns (pm : PT.PackageManager) : List<BuiltInFn> =
               edges
               |> List.map (fun (location, caller, target, name) ->
                 DTuple(
-                  PT2DT.PackageLocation.toDT location,
+                  PT2DT.ItemLocation.toDT location,
                   PT2DT.Reference.toDT caller,
-                  [ PT2DT.Reference.toDT target; PT2DT.PackageLocation.toDT name ]
+                  [ PT2DT.Reference.toDT target; PT2DT.ItemLocation.toDT name ]
                 ))
             Dval.resultOk listKT (readErrorKT ()) (Dval.list edgeKT values)
         | _ -> incorrectArgs ())
@@ -963,14 +1015,14 @@ let fns (pm : PT.PackageManager) : List<BuiltInFn> =
             "changed"
             (TList(
               TTuple(
-                TCustomType(NR.ok (PT2DT.PackageLocation.typeName ()), []),
+                TCustomType(NR.ok (PT2DT.ItemLocation.typeName ()), []),
                 TCustomType(NR.ok (PT2DT.Reference.typeName ()), []),
                 []
               )
             ))
             "Changed names and their current versions, in review order" ]
       returnType =
-        let location = TCustomType(NR.ok (PT2DT.PackageLocation.typeName ()), [])
+        let location = TCustomType(NR.ok (PT2DT.ItemLocation.typeName ()), [])
         let reference = TCustomType(NR.ok (PT2DT.Reference.typeName ()), [])
         TypeReference.result
           (TTuple(
@@ -989,7 +1041,7 @@ let fns (pm : PT.PackageManager) : List<BuiltInFn> =
             LibDB.ReferenceDependencies.dependencyReview
               (branchOfParam branch)
               changed
-          let location = VT.known (PT2DT.PackageLocation.knownType ())
+          let location = VT.known (PT2DT.ItemLocation.knownType ())
           let reference = VT.known (PT2DT.Reference.knownType ())
           let staleKT =
             KTTuple(location, reference, [ reference; location; reference ])
@@ -1008,10 +1060,10 @@ let fns (pm : PT.PackageManager) : List<BuiltInFn> =
               stale
               |> List.map (fun ((usage, caller, target, dependency), current) ->
                 DTuple(
-                  PT2DT.PackageLocation.toDT usage,
+                  PT2DT.ItemLocation.toDT usage,
                   PT2DT.Reference.toDT caller,
                   [ PT2DT.Reference.toDT target
-                    PT2DT.PackageLocation.toDT dependency
+                    PT2DT.ItemLocation.toDT dependency
                     PT2DT.Reference.toDT current ]
                 ))
               |> Dval.list staleKT
@@ -1019,8 +1071,8 @@ let fns (pm : PT.PackageManager) : List<BuiltInFn> =
               repoints
               |> List.map (fun (usage, dependency) ->
                 DTuple(
-                  PT2DT.PackageLocation.toDT usage,
-                  PT2DT.PackageLocation.toDT dependency,
+                  PT2DT.ItemLocation.toDT usage,
+                  PT2DT.ItemLocation.toDT dependency,
                   []
                 ))
               |> Dval.list repointKT
@@ -1119,7 +1171,7 @@ let fns (pm : PT.PackageManager) : List<BuiltInFn> =
             "sources"
             (TList(
               TTuple(
-                TCustomType(NR.ok (PT2DT.PackageLocation.typeName ()), []),
+                TCustomType(NR.ok (PT2DT.ItemLocation.typeName ()), []),
                 TCustomType(NR.ok (PT2DT.Reference.typeName ()), []),
                 []
               )
@@ -1148,7 +1200,7 @@ let fns (pm : PT.PackageManager) : List<BuiltInFn> =
         [ branchParam
           Param.make
             "sourceLocation"
-            (TCustomType(NR.ok (PT2DT.PackageLocation.typeName ()), []))
+            (TCustomType(NR.ok (PT2DT.ItemLocation.typeName ()), []))
             "Location of the updated item"
           Param.make
             "sourceItemKind"
@@ -1178,7 +1230,7 @@ let fns (pm : PT.PackageManager) : List<BuiltInFn> =
              sourceItemKindDval
              DList(_, Items(fromSourceHashDvals))
              toSourceHashDval |] ->
-          let sourceLocation = PT2DT.PackageLocation.fromDT sourceLocation
+          let sourceLocation = PT2DT.ItemLocation.fromDT sourceLocation
           let sourceItemKind = PT2DT.ItemKind.fromDT sourceItemKindDval
           let fromSourceHashes = fromSourceHashDvals |> List.map PT2DT.Hash.fromDT
 
@@ -1320,12 +1372,11 @@ let fns (pm : PT.PackageManager) : List<BuiltInFn> =
           Param.make
             "location"
             (TCustomType(NR.ok (PT2DT.PackageLocation.typeName ()), []))
-            "the name the item is deprecated at"
-          Param.make "itemHash" (TCustomType(NR.ok (PT2DT.Hash.typeName ()), [])) ""
+            "the name deprecated"
           Param.make
-            "itemKind"
-            (TCustomType(NR.ok (PT2DT.ItemKind.typeName ()), []))
-            "fn, type, value, trait, impl or test" ]
+            "held"
+            (TypeReference.option (TCustomType(NR.ok (PT2DT.Hash.typeName ()), [])))
+            "the content the name holds; None for a module" ]
       returnType =
         TypeReference.option (
           TTuple(
@@ -1335,21 +1386,20 @@ let fns (pm : PT.PackageManager) : List<BuiltInFn> =
           )
         )
       description =
-        "Current deprecation state for an item at a name, as <param branchId> sees it: main's "
+        "Current deprecation state at a name, as <param branchId> sees it: main's "
         + "state with the branch chain's own Deprecate/Undeprecate ops layered over it. "
         + "Deprecation is said at a name, so another name holding the same content has its "
         + "own answer. None = not deprecated; Some (kind, message) otherwise."
       fn =
         (function
-        | _, _, _, [| DUuid branchId; locationDval; hashDval; itemKindDval |] ->
-          let hash = PT2DT.Hash.fromDT hashDval
-          let itemKind = PT2DT.ItemKind.fromDT itemKindDval
+        | _, _, _, [| DUuid branchId; locationDval; heldDval |] ->
+          let held =
+            LibExecution.CommonToDarkTypes.Option.fromDT PT2DT.Hash.fromDT heldDval
           let result =
             LibDB.Queries.getCurrentDeprecationFor
               (PT.BranchId.Id branchId)
               (PT2DT.PackageLocation.fromDT locationDval)
-              hash
-              itemKind
+              held
           let tupleKT =
             KTTuple(
               VT.known (PT2DT.DeprecationKind.knownType ()),

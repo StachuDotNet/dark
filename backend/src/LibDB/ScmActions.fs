@@ -340,7 +340,7 @@ let private moveOpsOn
 // bindings: what a run of ops says about names
 // ---------------------------------------------------------------------------------------------
 
-let private modulesOf (loc : PT.PackageLocation) : string =
+let private modulesOf (loc : PT.ItemLocation) : string =
   String.concat "." loc.modules
 
 let private hashText (h : PT.Hash) : string = let (PT.Hash s) = h in s
@@ -368,7 +368,8 @@ let private bindingOfRow (row : ScmBindings.Binding) : Detect.Binding =
     hash = row.hash
     originTs = row.originTs
     author = ""
-    previous = row.previous }
+    previous = row.previous
+    followed = row.followed }
 
 let private removalOfRow (row : ScmBindings.Binding) : Detect.Removal =
   { owner = row.owner
@@ -652,13 +653,13 @@ type DiscardWhat =
   | All
   /// One name's uncommitted bindings: `SetName`s and the overrides an `undo` writes. The content
   /// stays, since dropping content needs a reachability check.
-  | Name of PT.PackageLocation
+  | Name of PT.ItemLocation
   /// Superseded namings: per name, keep the binding that wrote the row the name has now.
   | Collapse
   /// Exactly these ops.
   | Ops of List<string>
 
-let private sameLocation (a : PT.PackageLocation) (b : PT.PackageLocation) : bool =
+let private sameLocation (a : PT.ItemLocation) (b : PT.ItemLocation) : bool =
   a.owner = b.owner && modulesOf a = modulesOf b && a.name = b.name
 
 /// Does discarding <param loc> from <param branch>'s draft drop this op: a binding of the name, a
@@ -666,7 +667,7 @@ let private sameLocation (a : PT.PackageLocation) (b : PT.PackageLocation) : boo
 /// half-applied. On a branch an `Unbind` of the name goes too.
 let private touchesLocation
   (branch : PT.BranchId)
-  (loc : PT.PackageLocation)
+  (loc : PT.ItemLocation)
   (op : PT.PackageOp)
   : bool =
   match op with
@@ -680,7 +681,8 @@ let private touchesLocation
       | PT.PackageOp.SetName(l, _, _)
       | PT.PackageOp.Decision(_, l, _, PT.DecisionKind.Override _) ->
         sameLocation l loc
-      | PT.PackageOp.Unbind(l, _) -> not branch.IsMain && sameLocation l loc
+      | PT.PackageOp.Unbind(PT.ItemAt l, _) ->
+        not branch.IsMain && sameLocation l loc
       | _ -> false)
 
 /// What survives <param what> of <param branch>'s draft, in draft order.
@@ -701,7 +703,7 @@ let private kept
     // The naming to KEEP for each name is the one that WROTE the row the name has now. A rebind to
     // the hash a name already holds folds to nothing, so the keeper moves on only when the hash
     // changes: A -> A keeps the first, A -> B -> A the third.
-    let key (loc : PT.PackageLocation) =
+    let key (loc : PT.ItemLocation) =
       loc.owner + "|" + modulesOf loc + "|" + loc.name
     let keeper =
       draft
@@ -940,7 +942,7 @@ type Reconciled =
 /// outdated is a language question, answered in Dark (`SCM.Constraints`) and handed in.
 type Repoint =
   { usage : string
-    dependency : PT.PackageLocation
+    dependency : PT.ItemLocation
     kind : PT.ItemKind
     fromHash : PT.Hash
     toHash : PT.Hash }
@@ -1027,78 +1029,6 @@ let foldOn
   commitHash, carried
 
 
-/// MERGE <param branchId> into its parent.
-///
-/// One transaction: into MAIN, commit what is uncommitted under one merge commit (a commit of its own
-/// when nothing is); move the branch's ops and commits to the parent and fold the ops into the
-/// parent's layers; into a BRANCH, move the bases too; mark it merged; record the conflicts. Values
-/// that landed in main are evaluated after the transaction commits.
-///
-/// First, as a rebase does, the branch's callers of names the parent moved (<param repoints>, which
-/// Dark finds) are repointed at the parent's version, each a propagation of its own, so what lands
-/// calls what the parent runs. Into main they land in the merge's commit; into a branch they are
-/// committed on the branch first, so they do not arrive as the parent's uncommitted work. Stopped
-/// before the merge, the branch holds the repoints and merging again carries on from there.
-///
-/// Conflicts still pending on the branch, which a rebase recorded there, move to the parent with it.
-///
-/// The gate and the conflicts are read next, and the frontier is read again inside the transaction:
-/// if the branch moved in between, nothing is written and the answer says so.
-let merge
-  (branchId : PT.BranchId)
-  (repoints : List<Repoint>)
-  (repoint : Repoint -> unit)
-  : Result<Reconciled, Failure> =
-  match gate branchId with
-  | Error r -> Error(Refused r)
-  | Ok() ->
-    let parent = parentOf branchId
-    let parentName = branchName parent
-    let followed =
-      if List.isEmpty repoints then
-        Ok()
-      else
-        let before = draftIds branchId
-        for r in repoints do
-          repoint r
-        if parent.IsMain then
-          Ok()
-        else
-          let after = draftIds branchId
-          let before = Set.ofList before
-          match after |> List.filter (fun id -> not (Set.contains id before)) with
-          | [] -> Ok()
-          | added ->
-            let c = commit branchId $"followed \"{parentName}\"" (Only added) false
-            c |> Result.map (fun (_ : Committed) -> ())
-    match followed with
-    | Error e -> Error e
-    | Ok() ->
-      let repointed = repoints |> List.map _.usage |> List.distinct
-      let conflicts = preview branchId
-      let name = branchName branchId
-      let frontier = ScmOps.query (ScmOps.Own branchId) 0L
-      let moved =
-        use conn = LibDB.Sqlite.openConnection (LibDB.Sqlite.connString)
-        ownIdsOn conn branchId
-      try
-        transact (fun conn ->
-          let now = ownIdsOn conn branchId
-          if Set.ofList now <> Set.ofList moved then
-            Error(Refused Moved)
-          else
-            let commitHash, carried = foldOn conn branchId parent name conflicts
-            Ok
-              { moved = frontier.total
-                conflicts = withCarried conflicts carried
-                diverged = []
-                repointed = repointed
-                commit = commitHash |> Option.defaultValue "" })
-      with e ->
-        Error(Failed e.Message)
-
-
-
 /// What the parent binds now, as <param branchId> sees beneath itself, for each name the branch
 /// recorded a base for. A name bound to nothing there reads "".
 let private parentHashesForBases (branchId : PT.BranchId) : Map<string, string> =
@@ -1126,7 +1056,7 @@ let private ownOpsOn
     | _ -> None)
 
 /// The location a conflict is about.
-let locationOfConflict (c : Detect.Conflict) : PT.PackageLocation =
+let locationOfConflict (c : Detect.Conflict) : PT.ItemLocation =
   { owner = c.owner
     modules = if c.modules = "" then [] else c.modules.Split('.') |> List.ofArray
     name = c.name }
@@ -1139,7 +1069,7 @@ let private movesKey
   (name : string)
   (op : PT.PackageOp)
   : bool =
-  let isKey (loc : PT.PackageLocation) =
+  let isKey (loc : PT.ItemLocation) =
     loc.owner = owner && modulesOf loc = modules && loc.name = name
   match op with
   | PT.PackageOp.SetReferenceNames(loc, _, _, _) -> isKey loc
@@ -1148,11 +1078,20 @@ let private movesKey
     |> List.exists (fun effect ->
       match effect with
       | PT.PackageOp.SetName(loc, _, _)
-      | PT.PackageOp.Unbind(loc, _)
+      | PT.PackageOp.Unbind(PT.ItemAt loc, _)
       | PT.PackageOp.Decision(_, loc, _, PT.DecisionKind.Override _) -> isKey loc
       | _ -> false)
 
 /// The parent's side won <param c>: the version a reconciliation keeps is the local candidate's.
+/// Would the fold, which goes by stamp alone, keep the parent's version of <param c>'s name?
+let private foldPicksParent (c : Detect.Conflict) : bool =
+  let side (name : string) =
+    c.candidates |> List.tryFind (fun cand -> cand.side = name)
+  match side "incoming", side "local" with
+  | Some inc, Some loc when inc.hash <> "" && loc.hash <> "" ->
+    not (LibExecution.Lww.incomingWins inc.originTs inc.hash loc.originTs loc.hash)
+  | _ -> false
+
 let private parentWon (c : Detect.Conflict) : bool =
   c.candidates
   |> List.exists (fun cand -> cand.side = "local" && cand.hash = c.autoResolvedTo)
@@ -1165,6 +1104,14 @@ let private itemKindOf (itemType : string) : PT.ItemKind =
   | "impl" -> PT.ItemKind.TraitImpl
   | "test" -> PT.ItemKind.Test
   | _ -> PT.ItemKind.Fn
+
+/// What <param c> is about: a module, or the item of its kind at its name.
+let pointerOfConflict (c : Detect.Conflict) : PT.PackageLocation =
+  let location = locationOfConflict c
+  if c.itemType = "module" then
+    PT.PackageLocation.Module { owner = location.owner; modules = location.modules }
+  else
+    PT.PackageLocation.ofItem (itemKindOf c.itemType) location
 
 /// REBASE <param branchId> onto its parent: accept the parent's current state as its new base.
 ///
@@ -1236,6 +1183,32 @@ let rebase
               commit = "" })
       match result with
       | Ok _ ->
+        // An edit of the branch's beat the parent's followed version: what the parent's version
+        // reaches, the branch's callers of it included, follows the branch's edit as it stands now.
+        for c in
+          conflicts
+          |> List.filter (fun c ->
+            c.reason = "edit-over-followed" && not (parentWon c)) do
+          let parents =
+            c.candidates
+            |> List.tryFind (fun cand -> cand.side = "local" && cand.hash <> "")
+          let now =
+            ScmBindings.query (
+              ScmBindings.At(
+                branchId,
+                [ { owner = c.owner; modules = c.modules; name = c.name } ]
+              )
+            )
+            |> List.tryFind (fun b -> b.itemType = c.itemType)
+          match parents, now with
+          | Some p, Some n when n.hash <> p.hash ->
+            repoint
+              { usage = ""
+                dependency = locationOfConflict c
+                kind = itemKindOf c.itemType
+                fromHash = PT.Hash p.hash
+                toHash = PT.Hash n.hash }
+          | _ -> ()
         // The callers of a version that lost now follow the one that won, the way an override's
         // callers do. A removal that won leaves nothing to follow.
         for c in conflicts |> List.filter parentWon do
@@ -1353,6 +1326,94 @@ let keepMine
         Ok())
   with e ->
     Error(Failed e.Message)
+
+/// The fold picks by stamp, and an edit beats a followed version however late that was stamped. Where
+/// the parent's followed version is the later one, the branch's edit is kept past it (`keepMine`), so
+/// the fold lands it. The conflicts settled so.
+let private keepEdits
+  (branchId : PT.BranchId)
+  : Result<List<Detect.Conflict>, Failure> =
+  let settled =
+    preview branchId
+    |> List.filter (fun c -> c.reason = "edit-over-followed" && foldPicksParent c)
+  settled
+  |> List.fold
+    (fun acc c ->
+      acc |> Result.bind (fun () -> keepMine branchId c.owner c.modules c.name))
+    (Ok())
+  |> Result.map (fun () -> settled)
+
+/// MERGE <param branchId> into its parent.
+///
+/// One transaction: into MAIN, commit what is uncommitted under one merge commit (a commit of its own
+/// when nothing is); move the branch's ops and commits to the parent and fold the ops into the
+/// parent's layers; into a BRANCH, move the bases too; mark it merged; record the conflicts. Values
+/// that landed in main are evaluated after the transaction commits.
+///
+/// First, as a rebase does, the branch's callers of names the parent moved (<param repoints>, which
+/// Dark finds) are repointed at the parent's version, each a propagation of its own, so what lands
+/// calls what the parent runs. Into main they land in the merge's commit; into a branch they are
+/// committed on the branch first, so they do not arrive as the parent's uncommitted work. Stopped
+/// before the merge, the branch holds the repoints and merging again carries on from there.
+///
+/// Conflicts still pending on the branch, which a rebase recorded there, move to the parent with it.
+///
+/// The gate and the conflicts are read next, and the frontier is read again inside the transaction:
+/// if the branch moved in between, nothing is written and the answer says so.
+let merge
+  (branchId : PT.BranchId)
+  (repoints : List<Repoint>)
+  (repoint : Repoint -> unit)
+  : Result<Reconciled, Failure> =
+  match gate branchId with
+  | Error r -> Error(Refused r)
+  | Ok() ->
+    let parent = parentOf branchId
+    let parentName = branchName parent
+    let followed =
+      if List.isEmpty repoints then
+        Ok()
+      else
+        let before = draftIds branchId
+        for r in repoints do
+          repoint r
+        if parent.IsMain then
+          Ok()
+        else
+          let after = draftIds branchId
+          let before = Set.ofList before
+          match after |> List.filter (fun id -> not (Set.contains id before)) with
+          | [] -> Ok()
+          | added ->
+            let c = commit branchId $"followed \"{parentName}\"" (Only added) false
+            c |> Result.map (fun (_ : Committed) -> ())
+    match followed |> Result.bind (fun () -> keepEdits branchId) with
+    | Error e -> Error e
+    | Ok kept ->
+      let repointed = repoints |> List.map _.usage |> List.distinct
+      let conflicts =
+        let now = preview branchId
+        now @ (kept |> List.filter (fun k -> not (List.exists (fun (c : Detect.Conflict) -> c.id = k.id) now)))
+      let name = branchName branchId
+      let frontier = ScmOps.query (ScmOps.Own branchId) 0L
+      let moved =
+        use conn = LibDB.Sqlite.openConnection (LibDB.Sqlite.connString)
+        ownIdsOn conn branchId
+      try
+        transact (fun conn ->
+          let now = ownIdsOn conn branchId
+          if Set.ofList now <> Set.ofList moved then
+            Error(Refused Moved)
+          else
+            let commitHash, carried = foldOn conn branchId parent name conflicts
+            Ok
+              { moved = frontier.total
+                conflicts = withCarried conflicts carried
+                diverged = []
+                repointed = repointed
+                commit = commitHash |> Option.defaultValue "" })
+      with e ->
+        Error(Failed e.Message)
 
 /// TAKE THEIRS: drop every op of the branch's that binds the name, so the branch's view falls back to the
 /// parent's version, and move the name's base to the parent's. One transaction.
