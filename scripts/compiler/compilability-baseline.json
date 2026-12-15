@@ -202,6 +202,7 @@
   "Darklang.Stdlib.Json.ParseError.Display.display",
   "Darklang.Stdlib.Json.ParseError.toString",
   "Darklang.Stdlib.Json.SerializeError.Display.display",
+  "Darklang.Stdlib.Secret.hmac",
   "Darklang.Stdlib.Secret.version",
   "Darklang.Stdlib.Test.Process.run",
   "Darklang.Stdlib.Test.counter",

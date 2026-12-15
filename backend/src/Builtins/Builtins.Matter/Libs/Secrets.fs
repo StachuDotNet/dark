@@ -150,7 +150,8 @@ let fns () : List<BuiltInFn> =
         (function
         | state, vm, _, [| DString name |] ->
           PermissionCheck.requireSecret state vm name
-          let refuse message = RuntimeError.UncaughtException(message, []) |> raiseRTE
+          let refuse message =
+            RuntimeError.UncaughtException(message, []) |> raiseRTE
           match SecretVault.read state.host.protectedPaths with
           | Error e -> refuse e
           | Ok vault ->
@@ -168,15 +169,19 @@ let fns () : List<BuiltInFn> =
       typeParams = []
       parameters =
         [ Param.make "secret" TString "The secret's declared name"
+          Param.make "version" TInt64 "Which kept version of its value to sign with"
           Param.make "algorithm" TString "md5, sha1, sha256 or sha384"
           Param.make "data" TBytes "What to sign" ]
       returnType = TBytes
       description =
-        "The HMAC of <param data>, keyed with the value of <param secret> kept on this machine. "
+        "The HMAC of <param data>, keyed with version <param version> of <param secret>'s value. "
         + "Only the signature leaves: the secret needs a grant, and no host."
       fn =
         (function
-        | state, vm, _, [| DString name; DString algorithm; DBytes data |] ->
+        | state,
+          vm,
+          _,
+          [| DString name; DInt64 number; DString algorithm; DBytes data |] ->
           PermissionCheck.requireSecret state vm name
           let refuse message =
             RuntimeError.UncaughtException(message, []) |> raiseRTE
@@ -184,11 +189,15 @@ let fns () : List<BuiltInFn> =
             match SecretVault.read state.host.protectedPaths with
             | Error e -> refuse e
             | Ok vault ->
-              match SecretVault.current name vault with
-              | Some v -> v.value
-              | None ->
+              match
+                SecretVault.find name number vault, SecretVault.current name vault
+              with
+              | Some v, _ -> v.value
+              | None, None ->
                 refuse
                   $"{name} has no value on this machine. Set it: dark secrets set {name}"
+              | None, Some _ ->
+                refuse $"{name} v{number} is no longer kept on this machine"
           let sign : byte[] -> byte[] =
             match algorithm with
             | "md5" -> fun d -> System.Security.Cryptography.HMACMD5.HashData(key, d)
