@@ -108,6 +108,164 @@ test roundTowardsZeroRejectsNegativeInfinity =
   => raises "Float64 has no integer value: -Infinity"
 
 
+// the Checked versions return an Error where floor, ceiling, round and truncate raise
+test floorChecked =
+  Test.all(
+    [ Float64.floorChecked(1.8) |> Test.equal(Ok(1))
+
+      Float64.floorChecked(-1.5) |> Test.equal(Ok(-2))
+
+      Float64.floorChecked(-0.5) |> Test.equal(Ok(-1))
+
+      Float64.floorChecked(9.2e18) |> Test.equal(Ok(9200000000000000000))
+
+      Float64.floorChecked(-9.2e18) |> Test.equal(Ok(-9200000000000000000))
+
+      Float64.floorChecked(-9223372036854775808.0)
+      |> Test.equal(Ok(-9223372036854775808))
+
+      Float64.floorChecked(9223372036854775808.0)
+      |> Test.equal(Error(Math.NonFinite.Overflow))
+
+      Float64.floorChecked(9.3e18) |> Test.equal(Error(Math.NonFinite.Overflow))
+
+      Float64.floorChecked(-9.3e18)
+      |> Test.equal(Error(Math.NonFinite.Overflow))
+
+      Float64.floorChecked(infinity())
+      |> Test.equal(Error(Math.NonFinite.Overflow))
+
+      Float64.floorChecked(negativeInfinity())
+      |> Test.equal(Error(Math.NonFinite.Overflow))
+
+      Float64.floorChecked(nan())
+      |> Test.equal(Error(Math.NonFinite.NotANumber)) ])
+
+
+test ceilingChecked =
+  Test.all(
+    [ Float64.ceilingChecked(1.2) |> Test.equal(Ok(2))
+
+      Float64.ceilingChecked(-1.5) |> Test.equal(Ok(-1))
+
+      Float64.ceilingChecked(-0.5) |> Test.equal(Ok(0))
+
+      Float64.ceilingChecked(9.2e18) |> Test.equal(Ok(9200000000000000000))
+
+      Float64.ceilingChecked(-9.2e18) |> Test.equal(Ok(-9200000000000000000))
+
+      Float64.ceilingChecked(9.3e18)
+      |> Test.equal(Error(Math.NonFinite.Overflow))
+
+      Float64.ceilingChecked(-9.3e18)
+      |> Test.equal(Error(Math.NonFinite.Overflow))
+
+      Float64.ceilingChecked(infinity())
+      |> Test.equal(Error(Math.NonFinite.Overflow))
+
+      Float64.ceilingChecked(negativeInfinity())
+      |> Test.equal(Error(Math.NonFinite.Overflow))
+
+      Float64.ceilingChecked(nan())
+      |> Test.equal(Error(Math.NonFinite.NotANumber)) ])
+
+
+test roundChecked =
+  Test.all(
+    [ Float64.roundChecked(2.5) |> Test.equal(Ok(2))
+
+      Float64.roundChecked(3.5) |> Test.equal(Ok(4))
+
+      Float64.roundChecked(-1.6) |> Test.equal(Ok(-2))
+
+      Float64.roundChecked(-0.5) |> Test.equal(Ok(0))
+
+      Float64.roundChecked(-1.5) |> Test.equal(Ok(-2))
+
+      Float64.roundChecked(9.2e18) |> Test.equal(Ok(9200000000000000000))
+
+      Float64.roundChecked(-9.2e18) |> Test.equal(Ok(-9200000000000000000))
+
+      Float64.roundChecked(9.3e18) |> Test.equal(Error(Math.NonFinite.Overflow))
+
+      Float64.roundChecked(-9.3e18)
+      |> Test.equal(Error(Math.NonFinite.Overflow))
+
+      Float64.roundChecked(infinity())
+      |> Test.equal(Error(Math.NonFinite.Overflow))
+
+      Float64.roundChecked(negativeInfinity())
+      |> Test.equal(Error(Math.NonFinite.Overflow))
+
+      Float64.roundChecked(nan())
+      |> Test.equal(Error(Math.NonFinite.NotANumber)) ])
+
+
+test truncateChecked =
+  Test.all(
+    [ Float64.truncateChecked(-1.9) |> Test.equal(Ok(-1))
+
+      Float64.truncateChecked(1.9) |> Test.equal(Ok(1))
+
+      Float64.truncateChecked(-0.5) |> Test.equal(Ok(0))
+
+      Float64.truncateChecked(9.2e18) |> Test.equal(Ok(9200000000000000000))
+
+      Float64.truncateChecked(-9.2e18) |> Test.equal(Ok(-9200000000000000000))
+
+      Float64.truncateChecked(9.3e18)
+      |> Test.equal(Error(Math.NonFinite.Overflow))
+
+      Float64.truncateChecked(-9.3e18)
+      |> Test.equal(Error(Math.NonFinite.Overflow))
+
+      Float64.truncateChecked(infinity())
+      |> Test.equal(Error(Math.NonFinite.Overflow))
+
+      Float64.truncateChecked(negativeInfinity())
+      |> Test.equal(Error(Math.NonFinite.Overflow))
+
+      Float64.truncateChecked(nan())
+      |> Test.equal(Error(Math.NonFinite.NotANumber)) ])
+
+
+// wherever the raising version succeeds, the Checked one gives the same value in an Ok
+test checkedMatchesRaising =
+  let xs =
+    [ 0.0
+      -0.0
+      0.4
+      -0.5
+      0.5
+      1.5
+      -1.5
+      2.5
+      -2.5
+      1.8
+      -1.9
+      4503599627370495.5
+      9.2e18
+      -9.2e18
+      -9223372036854775808.0 ]
+
+  Test.all(
+    [ xs
+      |> List.map(fun x -> Float64.floorChecked(x))
+      |> Test.equal(List.map(xs, fun x -> Ok(Float64.floor(x))))
+
+      xs
+      |> List.map(fun x -> Float64.ceilingChecked(x))
+      |> Test.equal(List.map(xs, fun x -> Ok(Float64.ceiling(x))))
+
+      xs
+      |> List.map(fun x -> Float64.roundChecked(x))
+      |> Test.equal(List.map(xs, fun x -> Ok(Float64.round(x))))
+
+      xs
+      |> List.map(fun x -> Float64.truncateChecked(x))
+      |> Test.equal(List.map(xs, fun x -> Ok(Float64.truncate(x)))) ])
+
+
 test isFinite =
   Stdlib.Test.all(
     [ Stdlib.Float64.isFinite(0.0) |> Stdlib.Test.equal(true)
