@@ -219,6 +219,27 @@ test promptCommitAsksForItsMessage =
       Cli.Workspace.commitLine("1 + 2") |> Stdlib.Test.equal(None) ])
 
 
+// `let x = 5` at the prompt binds for the session instead of running `val`.
+test promptLetBindsForTheSession =
+  let there =
+    Cli.Workspace.switchUx(workspaceState(), Cli.Workspace.Ux.Workspace)
+
+  let ran(st: Cli.Workspace.State, line: String): Cli.Workspace.State =
+    match Cli.Workspace.submitLine(st, line) with
+    | Continue(s) -> s
+    | Exit(_) -> st
+    | Launch(_, _) -> st
+
+  let bound = ran(there, "let x = 5")
+  let used = ran(bound, "x + 1")
+  Stdlib.Test.all(
+    [ bound.repl.bindings
+      |> Stdlib.List.map(fun b -> b.name)
+      |> Stdlib.Test.equal([ "x" ])
+
+      used.repl.last |> Stdlib.Test.equal("6") ])
+
+
 // Review and confirm a commit inside the tab. Cancellation preserves the draft.
 test promptCommitStaysAtThePrompt =
   let there =

@@ -612,6 +612,10 @@ let runOnboardingCommand(state: State, typed: String, text: String): Step =
     | [first, ...rest] -> (first, rest)
     | [] -> ("", [])
 
+  // `let` is also `val`'s alias, but `let x = 5` with a plain name binds for the session
+  let isCommand =
+    Stdlib.List.contains(allNames, cmd) && Stdlib.Option.isNone(Repl.parseLetBinding(text))
+
   if
     (cmd == "serve" || cmd == "http-server")
     && Stdlib.Bool.not(Stdlib.List.contains(args, "--help"))
@@ -624,7 +628,7 @@ let runOnboardingCommand(state: State, typed: String, text: String): Step =
         servingStarted(state, args)
 
     Step.Continue(stepDone(onboardingLogged(started, [])))
-  else if Stdlib.List.contains(allNames, cmd) then
+  else if isCommand then
     if
       Registry.takesScreen(appState.allCommandsCache, cmd, args)
       || Registry.needsTerminal(appState.allCommandsCache, cmd, args)
