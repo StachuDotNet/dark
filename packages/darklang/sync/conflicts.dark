@@ -50,7 +50,8 @@ let binding(
   kind: String,
   hash: String,
   originTs: String,
-  previous: Option<String>)
+  previous: Option<String>,
+  followed: Bool)
   : SCM.Conflicts.Binding =
   SCM.Conflicts.Binding
     { owner = n.owner
@@ -60,7 +61,8 @@ let binding(
       hash = hash
       originTs = originTs
       author = ""
-      previous = previous }
+      previous = previous
+      followed = followed }
 
 
 let removal(n: Store.Naming, originTs: String, previous: Option<String>): SCM.Conflicts.Removal =
@@ -138,7 +140,7 @@ let divergence(
             SCM.Conflicts.detectRemovals(
               incomingLabel,
               localLabel,
-              [ binding(n, kind, n.hash, last.originTs, first.naming.previous) ],
+              [ binding(n, kind, n.hash, last.originTs, first.naming.previous, last.followed) ],
               [ removal(n, local.originTs, Some(removed)) ])
             |> Stdlib.List.map(swapped)
           else
@@ -149,7 +151,7 @@ let divergence(
         SCM.Conflicts.detectRemovals(
           localLabel,
           incomingLabel,
-          [ binding(n, kind, local.hash, local.originTs, local.previous) ],
+          [ binding(n, kind, local.hash, local.originTs, local.previous, local.followed) ],
           [ removal(n, last.originTs, n.previous) ])
         |> Stdlib.List.map(fun c -> withRename(c, n.renamedTo))
       else
@@ -168,8 +170,8 @@ let divergence(
         SCM.Conflicts.detect(
           localLabel,
           incomingLabel,
-          [ binding(n, kind, local.hash, local.originTs, local.previous) ],
-          [ binding(n, kind, n.hash, last.originTs, first.naming.previous) ],
+          [ binding(n, kind, local.hash, local.originTs, local.previous, local.followed) ],
+          [ binding(n, kind, n.hash, last.originTs, first.naming.previous, last.followed) ],
           bases)
   | _ -> []
 

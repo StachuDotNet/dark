@@ -57,8 +57,11 @@ let private idOf (store : string) : string =
   |> List.tryHead
   |> Option.defaultValue ""
 
-let private loc (name : string) : PT.PackageLocation =
+let private loc (name : string) : PT.ItemLocation =
   { owner = "Tests"; modules = [ "Synced" ]; name = name }
+
+let private fnLoc (name : string) : PT.PackageLocation =
+  PT.PackageLocation.Fn(loc name)
 
 /// A fn under <param name> returning <param n>, as the two ops that add and name it.
 let private fnOps (name : string) (n : int64) : List<PT.PackageOp> =
@@ -536,11 +539,11 @@ let anOlderRemovalArrivingLateKeepsTheNewer =
       let _ = applyAt b (since a aStart)
       let aMid = S.cursor a
       let h1 = fnAt a "gone" |> Option.defaultValue ""
-      let _ = author a [ PT.PackageOp.Unbind(loc "gone", Some(PT.Hash h1)) ]
+      let _ = author a [ PT.PackageOp.Unbind(fnLoc "gone", Some(PT.Hash h1)) ]
       let _ = author a (fnOps "gone" 2L)
       commit a "older removal, then a binding"
       // not the same op as a's: ops are content-addressed
-      let _ = author b [ PT.PackageOp.Unbind(loc "gone", None) ]
+      let _ = author b [ PT.PackageOp.Unbind(fnLoc "gone", None) ]
       commit b "newest removal"
       let _ = applyAt b (since a aMid)
       Expect.equal (fnAt b "gone") None "the newest removal stands")
@@ -632,7 +635,7 @@ let namesOfOneFnTravelOnTheirOwn =
       let _ = applyAt b second
       for name in [ "twinA"; "twinB"; "twinC" ] do
         Expect.equal (fnAt b name) (Some h) $"{name} names the fn"
-      let _ = author a [ PT.PackageOp.Unbind(loc "twinA", Some hash) ]
+      let _ = author a [ PT.PackageOp.Unbind(fnLoc "twinA", Some hash) ]
       let _ = applyAt b (since a second.upTo)
       Expect.isNone (fnAt b "twinA") "the unbound name went"
       Expect.equal (fnAt b "twinB") (Some h) "twinB stays"
@@ -709,6 +712,42 @@ let aSkewedPeersWinIsSeen =
       Expect.isTrue
         (seen |> List.exists (fun i -> Option.isSome i.held))
         "b sees it arrive over the version it held")
+
+/// One store edits a name; another store's version of it only followed a change, and is stamped
+/// later. The edit wins on both, whichever order they meet in.
+let anEditBeatsAnotherStoresLaterFollowedCopy =
+  testCase
+    "an edit beats another store's later followed copy of the name, on both stores"
+  <| fun () ->
+    withStores 2 (fun stores ->
+      let a, b = stores[0], stores[1]
+      let startA, startB = S.cursor a, S.cursor b
+      let later =
+        System.DateTime.UtcNow
+          .AddMinutes(4.0)
+          .ToString(
+            "yyyy-MM-ddTHH:mm:ss.fffZ",
+            System.Globalization.CultureInfo.InvariantCulture
+          )
+      let edit = fnOps "edited" 71L
+      let _ = author a edit
+      let _ =
+        inTx b (fun ctx ->
+          LibDB.Inserts.storeAndFoldOn
+            ctx
+            PT.BranchId.Main
+            "propagation"
+            (fun _ -> later)
+            (fun _ -> None)
+            (fnOps "edited" 72L))
+      let _ = applyAt b (since a startA)
+      let _ = applyAt a (since b startB)
+      let (PT.Hash h) = hashOf edit
+      Expect.equal (fnAt a "edited") (Some h) "a keeps its edit"
+      Expect.equal
+        (fnAt b "edited")
+        (Some h)
+        "and b takes it over its own later followed copy")
 
 // ------------------
 // the protocol, with faults
@@ -936,28 +975,28 @@ let private nameOps
     match rng.Next 4 with
     | 0 ->
       [ PT.PackageOp.Deprecate(
-          loc name,
-          target,
+          fnLoc name,
+          Some(PT.Hash h),
           PT.DeprecationKind.Deprecated,
           $"old {i}",
           None
         ) ]
     | 1 ->
       [ PT.PackageOp.UpdateDoc(
-          loc name,
+          fnLoc name,
           PT.DocPart.WholeItem,
           $"doc {i}",
           None,
           None
         ) ]
-    | 2 -> [ PT.PackageOp.Unbind(loc name, Some(PT.Hash h)) ]
+    | 2 -> [ PT.PackageOp.Unbind(fnLoc name, Some(PT.Hash h)) ]
     | _ ->
       let other = names[rng.Next names.Length]
       if other = name then
         []
       else
         [ PT.PackageOp.SetName(loc other, target, None)
-          PT.PackageOp.Unbind(loc name, Some(PT.Hash h)) ]
+          PT.PackageOp.Unbind(fnLoc name, Some(PT.Hash h)) ]
 
 /// Random work on two clients of one hub, every message at risk of being lost, applied twice or
 /// sent again much later. Once the faults stop and everyone syncs, all three stores hold the same
@@ -1158,6 +1197,7 @@ let tests =
       namesOfOneFnTravelOnTheirOwn
       anEditAfterAFastPeersStillWins
       aSkewedPeersWinIsSeen
+      anEditBeatsAnotherStoresLaterFollowedCopy
       convergesWhateverTheNetworkDoes
       twoPeopleConvergeWhateverTheNetworkDoes
       branchesConvergeWhateverTheNetworkDoes ]

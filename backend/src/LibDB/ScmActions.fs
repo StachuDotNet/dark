@@ -1393,7 +1393,10 @@ let merge
       let repointed = repoints |> List.map _.usage |> List.distinct
       let conflicts =
         let now = preview branchId
-        now @ (kept |> List.filter (fun k -> not (List.exists (fun (c : Detect.Conflict) -> c.id = k.id) now)))
+        now
+        @ (kept
+           |> List.filter (fun k ->
+             not (List.exists (fun (c : Detect.Conflict) -> c.id = k.id) now)))
       let name = branchName branchId
       let frontier = ScmOps.query (ScmOps.Own branchId) 0L
       let moved =

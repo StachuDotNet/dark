@@ -118,11 +118,25 @@ type Holdings =
 /// What this store holds at a name an incoming op changes, nearest layer of that branch first.
 /// `hash` is "" where the name was removed here.
 type Held =
-  { hash : string; originTs : string; previous : Option<string>; kind : string }
+  {
+    hash : string
+    originTs : string
+    previous : Option<string>
+    kind : string
+    /// Propagation wrote it: it followed a change, nobody edited it.
+    followed : bool
+  }
 
 /// One incoming change to a name that is new here, on the branch it lands on here.
 type Incoming =
-  { branch : string; naming : Naming; originTs : string; held : Option<Held> }
+  {
+    branch : string
+    naming : Naming
+    originTs : string
+    /// Propagation wrote the incoming op.
+    followed : bool
+    held : Option<Held>
+  }
 
 /// A conflict the caller found, and the branch to record it on.
 type Found = { branch : string; conflict : Detect.Conflict }
@@ -225,32 +239,28 @@ let private identity (conn : SqliteConnection) : string =
   |> Option.defaultValue ""
 
 
-/// What <param op> says about names: one naming for a `SetName` or an `Unbind`, two for a `Rename`
-/// (the old name ends, the new one is bound), none for anything else.
+/// What <param op> says about names: one naming for a `SetName` or an item's `Unbind`, none for
+/// anything else.
 let private namingsOf (op : PT.PackageOp) : List<Naming> =
-  let at (loc : PT.PackageLocation) kind hash previous renamedTo =
+  let at (loc : PT.ItemLocation) kind hash previous =
     { Naming.owner = loc.owner
       modules = String.concat "." loc.modules
       name = loc.name
       kind = kind
       hash = hash
       previous = previous |> Option.map (fun (PT.Hash h) -> h)
-      renamedTo = renamedTo }
-  let dotted (loc : PT.PackageLocation) =
-    Detect.fqn loc.owner (String.concat "." loc.modules) loc.name
+      renamedTo = "" }
   match op with
   | PT.PackageOp.SetName(loc, target, previous) ->
     let (PT.Hash h) = target.hash
-    [ at loc (target.kind.toString ()) h previous "" ]
-  | PT.PackageOp.Unbind(loc, previous) -> [ at loc "" "" previous "" ]
-  | PT.PackageOp.Rename(oldLoc, newLoc, target, _, _) ->
-    let (PT.Hash h) = target.hash
-    let kind = target.kind.toString ()
-    [ at oldLoc kind "" (Some target.hash) (dotted newLoc)
-      at newLoc kind h None "" ]
+    [ at loc (target.kind.toString ()) h previous ]
+  | PT.PackageOp.Unbind(loc, previous) ->
+    match PT.PackageLocation.item loc with
+    | Some(kind, item) -> [ at item (kind.toString ()) "" previous ]
+    | None -> []
   | _ -> []
 
-let private namingKinds = [ "set-name"; "unbind"; "rename" ]
+let private namingKinds = [ "set-name"; "unbind" ]
 
 let private opColumns =
   "p.id, p.branch_id, p.authored_on, p.op_blob, p.op_kind, p.commit_hash, p.source, p.origin_ts"
@@ -666,7 +676,8 @@ let incoming (store : string) (changes : Changes) : List<Incoming> =
   use held =
     command
       conn
-      "SELECT item_hash, COALESCE(origin_ts, ''), previous, item_type FROM locations
+      "SELECT item_hash, COALESCE(origin_ts, ''), previous, item_type, source = 'propagation'
+       FROM locations
        WHERE owner = $owner AND modules = $modules AND name = $name
          AND ($kind = '' OR item_type = $kind) AND branch_id = $branch AND live = 1
        ORDER BY draft DESC LIMIT 1"
@@ -689,7 +700,8 @@ let incoming (store : string) (changes : Changes) : List<Incoming> =
         { Held.hash = reader.GetString 0
           originTs = reader.GetString 1
           previous = textOpt reader 2
-          kind = reader.GetString 3 }
+          kind = reader.GetString 3
+          followed = reader.GetInt64 4 = 1L }
     else
       None
   let found =
@@ -700,6 +712,7 @@ let incoming (store : string) (changes : Changes) : List<Incoming> =
         { Incoming.branch = o.branch
           naming = n
           originTs = o.originTs
+          followed = o.source = "propagation"
           held = heldAt o.branch n }))
   tx.Commit()
   found
@@ -734,7 +747,6 @@ let private needs (op : PT.PackageOp) : List<PT.Reference> =
     | PT.PackageOp.AddTraitImpl i -> refs (DependencyExtractor.extractFromImpl i)
     | PT.PackageOp.AddTest t -> refs (DependencyExtractor.extractFromTest t)
     | PT.PackageOp.SetName(_, target, _)
-    | PT.PackageOp.Rename(_, _, target, _, _)
     | PT.PackageOp.Decision(_, _, _, PT.DecisionKind.Override target)
     | PT.PackageOp.Decision(_, _, _, PT.DecisionKind.Restore(_, target, _)) ->
       [ target ]

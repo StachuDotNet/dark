@@ -209,7 +209,8 @@ let private heldToDT (h : S.Held) : Dval =
     [ "hash", DString h.hash
       "originTs", DString h.originTs
       "previous", optStr h.previous
-      "kind", DString h.kind ]
+      "kind", DString h.kind
+      "followed", DBool h.followed ]
 
 let private incomingToDT (i : S.Incoming) : Dval =
   record
@@ -217,6 +218,7 @@ let private incomingToDT (i : S.Incoming) : Dval =
     [ "branch", DString i.branch
       "naming", namingToDT i.naming
       "originTs", DString i.originTs
+      "followed", DBool i.followed
       "held", Dval.option (kt Refs.held) (Option.map heldToDT i.held) ]
 
 let private candidateToDT (c : Detect.Candidate) : Dval =
@@ -441,7 +443,10 @@ let private formats () : Dval =
       typ = Some PT.TInt64
       body = PT.EInt64(0UL, 7L) }
   let op =
-    PT.PackageOp.Unbind({ owner = "Sync"; modules = []; name = "probe" }, None)
+    PT.PackageOp.Unbind(
+      PT.PackageLocation.Fn { owner = "Sync"; modules = []; name = "probe" },
+      None
+    )
   let (PT.Hash v) = Hashing.computeValueHash Hashing.Normal value
   let (PT.Hash o) = Hashing.computeOpHash op
   let (PT.Hash both) = Hashing.hashText (v + o)

@@ -145,17 +145,29 @@ type Holdings =
 /// was removed here.
 type Held =
   { hash: String
+
     originTs: String
+
     previous: Option<String>
-    kind: String }
+
+    kind: String
+
+    /// propagation wrote it: it followed a change, nobody edited it
+    followed: Bool }
 
 
 /// One change to a name that arrived and is new here, on the branch it lands on here, with what
 /// this store holds there.
 type Incoming =
   { branch: String
+
     naming: Naming
+
     originTs: String
+
+    /// propagation wrote the incoming op
+    followed: Bool
+
     held: Option<Held> }
 
 

@@ -46,7 +46,11 @@ type Binding =
     ///
     /// Two bindings of one name that BOTH say None were each created from nothing. One that names the
     /// other's hash descends from it, which is an ordinary edit and not a conflict.
-    previous: Option<String> }
+    previous: Option<String>
+
+    /// Propagation wrote it: it followed a change to something it uses, nobody edited it. An edit
+    /// beats such a version, whatever the stamps.
+    followed: Bool }
 
 
 /// A name ENDING, as the other side told it. `dark rename` authors one of these for the old name.
@@ -242,7 +246,8 @@ let bindingOf(row: Bindings.BindingRow): Binding =
       // `locations` records no authorship, so the caller labels the local side.
       author = ""
       // Projected onto `locations` by the fold, off the `SetName` that wrote it.
-      previous = row.previous }
+      previous = row.previous
+      followed = false }
 
 
 /// What main currently binds, restricted to <param names> (bare names), so a reconciliation never scans
