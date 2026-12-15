@@ -299,7 +299,7 @@ let __retryArgs(req: Request): (Int64 * Int64) =
 let __secretArgs(req: Request): List<(String * String * String * List<String> * Int64)> =
   req.secretHeaders
   |> List.map(fun((name, prefix, secret)) ->
-    (name, prefix, secret.name, secret.hosts, Builtin.secretVersion(secret.name)))
+    (name, prefix, secret.name, secret.hosts, Secret.version(secret)))
 
 
 /// Send <param req> and read the whole response, with nothing on top: the headers go out as
