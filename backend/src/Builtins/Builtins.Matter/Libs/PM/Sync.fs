@@ -143,7 +143,8 @@ let private branchToDT (b : S.Branch) : Dval =
     [ "id", DString b.id
       "name", DString b.name
       "parent", DString b.parent
-      "createdAt", DString b.createdAt ]
+      "createdAt", DString b.createdAt
+      "owner", DString b.owner ]
 
 let private nameBaseToDT (b : S.NameBase) : Dval =
   record
@@ -347,7 +348,8 @@ let private branchFromDT (d : Dval) : S.Branch =
   { id = str f "id"
     name = str f "name"
     parent = str f "parent"
-    createdAt = str f "createdAt" }
+    createdAt = str f "createdAt"
+    owner = str f "owner" }
 
 let private nameBaseFromDT (d : Dval) : S.NameBase =
   let f = fieldsOf "NameBase" d
@@ -427,12 +429,6 @@ let private conflictFromDT (d : Dval) : Detect.Conflict =
 let private foundFromDT (d : Dval) : S.Found =
   let f = fieldsOf "Found" d
   { branch = str f "branch"; conflict = conflictFromDT (field f "conflict") }
-
-let private contactFromDT (d : Dval) : S.Contact =
-  match d with
-  | DEnum(_, _, _, "First", []) -> S.First
-  | DEnum(_, _, _, "Again", []) -> S.Again
-  | other -> Exception.raiseInternal "expected a Contact" [ "got", other ]
 
 
 /// What this build writes ops in and how it hashes content. Two stores exchange ops only when both
@@ -552,17 +548,15 @@ let fns () : List<BuiltInFn> =
 
     { name = fn "syncIncoming" 0
       typeParams = []
-      parameters =
-        [ Param.make "changes" (tref Refs.changes) ""
-          Param.make "contact" (tref Refs.contact) "" ]
+      parameters = [ Param.make "changes" (tref Refs.changes) "" ]
       returnType = answers (TList(tref Refs.incoming))
       description =
         "Each change to a name in `changes` that is new here, with what this store holds there."
       fn =
         (function
-        | state, _, _, [| changes; contact |] ->
+        | state, _, _, [| changes |] ->
           onStore state (KTList(ValueType.Known(kt Refs.incoming))) (fun store ->
-            S.incoming store (changesFromDT changes) (contactFromDT contact)
+            S.incoming store (changesFromDT changes)
             |> List.map incomingToDT
             |> dlist Refs.incoming
             |> Ok)
@@ -575,21 +569,16 @@ let fns () : List<BuiltInFn> =
       typeParams = []
       parameters =
         [ Param.make "changes" (tref Refs.changes) ""
-          Param.make "found" (TList(tref Refs.found)) "the conflicts to record"
-          Param.make "contact" (tref Refs.contact) "" ]
+          Param.make "found" (TList(tref Refs.found)) "the conflicts to record" ]
       returnType = answers (tref Refs.applied)
       description =
         "Apply changes another store sent, in one transaction with the fold, recording the "
         + "conflicts found in them first."
       fn =
         (function
-        | state, _, _, [| changes; DList(_, Items found); contact |] ->
+        | state, _, _, [| changes; DList(_, Items found) |] ->
           onStore state (kt Refs.applied) (fun store ->
-            S.apply
-              store
-              (changesFromDT changes)
-              (List.map foundFromDT found)
-              (contactFromDT contact)
+            S.apply store (changesFromDT changes) (List.map foundFromDT found)
             |> Result.map appliedToDT)
         | _ -> incorrectArgs ())
       previewable = Impure

@@ -71,7 +71,9 @@ type Commit =
     parent : string
     housekeeping : bool }
 
-type Branch = { id : string; name : string; parent : string; createdAt : string }
+/// `owner` is the person whose branch it is, as the hub names them; "" for this store's own.
+type Branch =
+  { id : string; name : string; parent : string; createdAt : string; owner : string }
 
 type NameBase =
   { branch : string
@@ -124,12 +126,6 @@ type Incoming =
 
 /// A conflict the caller found, and the branch to record it on.
 type Found = { branch : string; conflict : Detect.Conflict }
-
-/// The first exchange between two stores, or a later one. The first joins each branch the other
-/// store made to this store's live branch of the same name.
-type Contact =
-  | First
-  | Again
 
 type Applied =
   {
@@ -314,13 +310,14 @@ let private readCommit (r : SqliteDataReader) : Commit =
 let private readBranches (conn : SqliteConnection) : List<Branch> =
   rows
     conn
-    "SELECT id, name, parent_id, created_at FROM branches ORDER BY created_at, id"
+    "SELECT id, name, parent_id, created_at, owner FROM branches ORDER BY created_at, id"
     []
     (fun r ->
       { Branch.id = r.GetString 0
         name = r.GetString 1
         parent = r.GetString 2
-        createdAt = text r 3 })
+        createdAt = text r 3
+        owner = r.GetString 4 })
 
 let private readBlob (r : SqliteDataReader) : Blob =
   { Blob.hash = r.GetString 0
@@ -595,51 +592,11 @@ let changesFor
     blobs = blobs }
 
 
-// ------------------
-// branches another store made
-// ------------------
-
-/// This store's id for each branch id <param changes> names. On first contact a branch this store
-/// doesn't know joins this store's one live branch of the same name, if it has exactly one.
-let private aliasesFor
-  (conn : SqliteConnection)
-  (changes : Changes)
-  (contact : Contact)
-  : Map<string, string> =
-  let known =
-    rows conn "SELECT foreign_id, local_id FROM sync_branch_aliases" [] (fun r ->
-      (r.GetString 0, r.GetString 1))
-    |> Map.ofList
-  match contact with
-  | Again -> known
-  | First ->
-    let live =
-      rows
-        conn
-        "SELECT id, name FROM branches WHERE merged_at IS NULL AND archived_at IS NULL"
-        []
-        (fun r -> (r.GetString 0, r.GetString 1))
-    let ids = live |> List.map fst |> Set.ofList
-    changes.branches
-    |> List.fold
-      (fun (m : Map<string, string>) b ->
-        if Set.contains b.id ids || Map.containsKey b.id m then
-          m
-        else
-          let named = changes.branches |> List.filter (fun o -> o.name = b.name)
-          match live |> List.filter (fun (_, n) -> n = b.name), named with
-          | [ (localId, _) ], [ _ ] -> Map.add b.id localId m
-          | _ -> m)
-      known
-
-let private mapped (aliases : Map<string, string>) (branch : string) : string =
-  Map.tryFind branch aliases |> Option.defaultValue branch
-
 let private opKey (branch : string) (op : string) = $"op {branch} {op}"
 
-/// <param e>, on this store's branch ids.
-let private entryHere (aliases : Map<string, string>) (e : Entry) : Entry =
-  let branch = mapped aliases e.branch
+/// <param e>, keyed as this store keys it.
+let private entryHere (e : Entry) : Entry =
+  let branch = e.branch
   let key =
     match e.kind with
     | "op"
@@ -655,14 +612,10 @@ let private later (a : int64 * string) (b : int64 * string) : bool =
 /// The ops of <param changes> this store lacks and takes: not already held on that branch, and not
 /// gone from it here by a later entry than any that arrived for it. Which commit one already held
 /// is in is the journal's to say.
-let private newOps
-  (conn : SqliteConnection)
-  (aliases : Map<string, string>)
-  (changes : Changes)
-  : List<Op> =
+let private newOps (conn : SqliteConnection) (changes : Changes) : List<Op> =
   let arrived =
     changes.entries
-    |> List.map (entryHere aliases)
+    |> List.map entryHere
     |> List.fold
       (fun (m : Map<string, int64 * string>) e ->
         match Map.tryFind e.key m with
@@ -681,7 +634,6 @@ let private newOps
        ORDER BY at DESC, id DESC LIMIT 1"
       [ "$key", box "" ]
   changes.ops
-  |> List.map (fun o -> { o with branch = mapped aliases o.branch })
   |> List.filter (fun o ->
     held.Parameters["$id"].Value <- o.id
     held.Parameters["$branch"].Value <- o.branch
@@ -708,14 +660,9 @@ let private newOps
 /// Each change to a name the ops of <param changes> make that this store lacks, with what this
 /// store holds at that name on that branch, for the caller to find the conflicts in before
 /// `apply`. Reads the store only.
-let incoming
-  (store : string)
-  (changes : Changes)
-  (contact : Contact)
-  : List<Incoming> =
+let incoming (store : string) (changes : Changes) : List<Incoming> =
   use conn = openStore store
   use tx = conn.BeginTransaction(deferred = true)
-  let aliases = aliasesFor conn changes contact
   use held =
     command
       conn
@@ -746,7 +693,7 @@ let incoming
     else
       None
   let found =
-    newOps conn aliases changes
+    newOps conn changes
     |> List.collect (fun o ->
       o.namings
       |> List.map (fun n ->
@@ -968,21 +915,11 @@ let private applyOn
   (conn : SqliteConnection)
   (changes : Changes)
   (found : List<Found>)
-  (contact : Contact)
   : Applied =
-  let aliases = aliasesFor conn changes contact
-  for KeyValue(foreignId, localId) in aliases do
-    if foreignId <> localId then
-      exec
-        conn
-        "INSERT OR IGNORE INTO sync_branch_aliases (foreign_id, local_id) VALUES ($f, $l)"
-        [ "$f", box foreignId; "$l", box localId ]
-      |> ignore<int64>
-  let here = mapped aliases
-  let ops = newOps conn aliases changes
+  let ops = newOps conn changes
   exec conn "INSERT INTO sync_replaying (held) VALUES (1)" [] |> ignore<int64>
 
-  let entries = changes.entries |> List.map (entryHere aliases)
+  let entries = changes.entries |> List.map entryHere
   let addedEntries =
     entries
     |> List.sumBy (fun e ->
@@ -1024,16 +961,16 @@ let private applyOn
 
   let branches =
     changes.branches
-    |> List.filter (fun b -> not (Map.containsKey b.id aliases) || here b.id = b.id)
     |> List.sumBy (fun b ->
       exec
         conn
-        "INSERT OR IGNORE INTO branches (id, name, parent_id, created_at)
-         VALUES ($id, $name, $parent, $created)"
+        "INSERT OR IGNORE INTO branches (id, name, parent_id, created_at, owner)
+         VALUES ($id, $name, $parent, $created, $owner)"
         [ "$id", box b.id
           "$name", box b.name
-          "$parent", box (here b.parent)
-          "$created", box b.createdAt ])
+          "$parent", box b.parent
+          "$created", box b.createdAt
+          "$owner", box b.owner ])
   for e in latestOf "branch" do
     exec
       conn
@@ -1054,7 +991,7 @@ let private applyOn
            (hash, branch_id, message, origin_ts, created_at, parent, housekeeping)
          VALUES ($hash, $branch, $message, $ts, $created, $parent, $housekeeping)"
         [ "$hash", box c.hash
-          "$branch", box (here c.branch)
+          "$branch", box c.branch
           "$message", box c.message
           "$ts", box c.originTs
           "$created", box c.createdAt
@@ -1072,7 +1009,7 @@ let private applyOn
       conn
       "INSERT OR IGNORE INTO branch_name_bases (branch_id, owner, modules, name, base_hash)
        VALUES ($branch, $owner, $modules, $name, $base)"
-      [ "$branch", box (here b.branch)
+      [ "$branch", box b.branch
         "$owner", box b.owner
         "$modules", box b.modules
         "$name", box b.name
@@ -1150,7 +1087,7 @@ let private applyOn
     |> List.choose (fun o ->
       match o.commitHash with
       | Some hash ->
-        let branch = here o.branch
+        let branch = o.branch
         let n =
           exec
             conn
@@ -1213,7 +1150,7 @@ let private applyOn
          VALUES ($id, $branch, $authored, $blob, $kind, $commit, $source, $ts)"
         [ "$id", box o.id
           "$branch", box o.branch
-          "$authored", box (here o.authoredOn)
+          "$authored", box o.authoredOn
           "$blob", box (System.Convert.FromBase64String o.blob)
           "$kind", box o.kind
           "$commit", orNull o.commitHash
@@ -1273,7 +1210,6 @@ let apply
   (store : string)
   (changes : Changes)
   (found : List<Found>)
-  (contact : Contact)
   : Result<Applied, Failure> =
   guard (fun () ->
     let nothing =
@@ -1308,7 +1244,7 @@ let apply
           // and a hub keeps that cursor in a file
           exec conn "PRAGMA synchronous=FULL" [] |> ignore<int64>
           use tx = conn.BeginTransaction()
-          let applied = applyOn conn changes found contact
+          let applied = applyOn conn changes found
           tx.Commit()
           applied)
       Caching.invalidateAll ()

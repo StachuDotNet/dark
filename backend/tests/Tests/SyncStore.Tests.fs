@@ -57,30 +57,6 @@ let private idOf (store : string) : string =
   |> List.tryHead
   |> Option.defaultValue ""
 
-/// <param count> copies of the test store, each with an instance id of its own.
-let private withStores (count : int) (run : List<string> -> 'a) : 'a =
-  let directory = System.IO.Directory.CreateTempSubdirectory("sync-store-")
-  let stores =
-    [ 1..count ]
-    |> List.map (fun i ->
-      let path = System.IO.Path.Combine(directory.FullName, $"{i}.db")
-      match Sqlite.Backup.toTestBaseline Sqlite.currentDbPath path with
-      | Error error -> failtest $"{error}"
-      | Ok() -> ()
-      execAt
-        path
-        "INSERT OR REPLACE INTO config_v0 (key, value) VALUES ('instance.id', $id)"
-        [ "$id", box (string (System.Guid.NewGuid())) ]
-      path)
-  try
-    run stores
-  finally
-    SqliteConnection.ClearAllPools()
-    try
-      directory.Delete true
-    with _ ->
-      ()
-
 let private loc (name : string) : PT.PackageLocation =
   { owner = "Tests"; modules = [ "Synced" ]; name = name }
 
@@ -179,8 +155,8 @@ let private discard (store : string) (ids : List<string>) : unit =
     cmd.Parameters.AddWithValue("$ids", json) |> ignore<SqliteParameter>
     cmd.ExecuteNonQuery() |> ignore<int>)
 
-/// Commit <param store>'s whole main draft, as `commit` does. Nothing when the draft is empty.
-let private commit (store : string) (message : string) : unit =
+/// Commit <param store>'s whole main draft under <param hash>. Nothing when the draft is empty.
+let private commitAs (store : string) (hash : string) (message : string) : unit =
   inTx store (fun ctx ->
     let exec (sql : string) (ps : List<string * obj>) =
       use cmd = ctx.conn.CreateCommand()
@@ -188,7 +164,6 @@ let private commit (store : string) (message : string) : unit =
       for (k, v) in ps do
         cmd.Parameters.AddWithValue(k, v) |> ignore<SqliteParameter>
       cmd.ExecuteNonQuery()
-    let hash = System.Guid.NewGuid().ToString("N")
     let moved =
       exec
         "UPDATE package_ops SET commit_hash = $h WHERE branch_id = $b AND commit_hash IS NULL"
@@ -206,6 +181,40 @@ let private commit (store : string) (message : string) : unit =
         PT.BranchId.Main
         "op_id IN (SELECT id FROM package_ops WHERE branch_id = $branch AND commit_hash = $hash)"
         (fun cmd -> Batch.p cmd "$hash" hash))
+
+let private commit (store : string) (message : string) : unit =
+  commitAs store (System.Guid.NewGuid().ToString("N")) message
+
+/// <param count> copies of the test store, each with an instance id of its own. Drafts that tests
+/// run before left in the test store are committed first, alike in every copy: a test starts from
+/// stores that agree and hold no draft.
+let private withStores (count : int) (run : List<string> -> 'a) : 'a =
+  let directory = System.IO.Directory.CreateTempSubdirectory("sync-store-")
+  let pathOf (i : int) = System.IO.Path.Combine(directory.FullName, $"{i}.db")
+  let copy (source : string) (target : string) =
+    match Sqlite.Backup.toTestBaseline source target with
+    | Error error -> failtest $"{error}"
+    | Ok() -> ()
+  copy Sqlite.currentDbPath (pathOf 1)
+  commitAs (pathOf 1) "before" "what the test store held"
+  let stores =
+    [ 1..count ]
+    |> List.map (fun i ->
+      let path = pathOf i
+      if i > 1 then copy (pathOf 1) path
+      execAt
+        path
+        "INSERT OR REPLACE INTO config_v0 (key, value) VALUES ('instance.id', $id)"
+        [ "$id", box (string (System.Guid.NewGuid())) ]
+      path)
+  try
+    run stores
+  finally
+    SqliteConnection.ClearAllPools()
+    try
+      directory.Delete true
+    with _ ->
+      ()
 
 let private fnAt (store : string) (name : string) : Option<string> =
   rowsAt store "SELECT item_hash FROM locations
@@ -241,7 +250,7 @@ let private danglingAt (store : string) : List<string> =
     (fun r -> r.GetString 0)
 
 let private applyAt (store : string) (changes : S.Changes) : S.Applied =
-  match S.apply store changes [] S.Again with
+  match S.apply store changes [] with
   | Ok a -> a
   | Error e -> failtest $"apply failed: {e}"
 
@@ -355,7 +364,7 @@ let firstContactSendsWhatIsMissing =
       let changes = S.changesFor a have []
       Expect.equal (List.length changes.ops) 2 "just the new fn and its name"
       Expect.equal
-        (match S.apply b changes [] S.First with
+        (match S.apply b changes [] with
          | Ok a -> a.ops
          | Error _ -> -1L)
         2L
@@ -458,7 +467,7 @@ let aBlobFromFirstContactTravelsOn =
       // as if made before the journal: no entry for it
       execAt a "DELETE FROM sync_journal WHERE kind = 'blob'" []
       let hubStart = S.cursor hub
-      match S.apply hub (S.changesFor a (S.holdings hub) []) [] S.First with
+      match S.apply hub (S.changesFor a (S.holdings hub) []) [] with
       | Error e -> failtest $"{e}"
       | Ok _ -> ()
       let _ = applyAt b (S.changesSince hub hubStart "b" [] 10000L)
@@ -660,6 +669,47 @@ let anEditAfterAFastPeersStillWins =
       let (PT.Hash h) = hashOf mine
       Expect.equal (fnAt b "contested") (Some h) "the edit made after it wins")
 
+/// A peer whose clock runs four minutes ahead, inside what `hello` allows, and a name both stores
+/// changed before hearing from the other: the fast clock's version wins on both, whichever was
+/// really later, and the version it beats is seen arriving over it, so a conflict is recorded
+/// rather than the other version lost without a word.
+let aSkewedPeersWinIsSeen =
+  testCase
+    "a skewed peer's version of a name both changed wins on both, and is seen beating the other"
+  <| fun () ->
+    withStores 2 (fun stores ->
+      let a, b = stores[0], stores[1]
+      let startA, startB = S.cursor a, S.cursor b
+      let ahead =
+        System.DateTime.UtcNow
+          .AddMinutes(4.0)
+          .ToString(
+            "yyyy-MM-ddTHH:mm:ss.fffZ",
+            System.Globalization.CultureInfo.InvariantCulture
+          )
+      let fast = fnOps "skewed" 61L
+      let _ =
+        inTx a (fun ctx ->
+          LibDB.Inserts.storeAndFoldOn
+            ctx
+            PT.BranchId.Main
+            "op"
+            (fun _ -> ahead)
+            (fun _ -> None)
+            fast)
+      let _ = author b (fnOps "skewed" 62L)
+      let fromA = since a startA
+      let seen =
+        S.incoming b fromA |> List.filter (fun i -> i.naming.name = "skewed")
+      let _ = applyAt b fromA
+      let _ = applyAt a (since b startB)
+      let (PT.Hash h) = hashOf fast
+      Expect.equal (fnAt a "skewed") (Some h) "the fast clock's version stays on a"
+      Expect.equal (fnAt b "skewed") (Some h) "and wins on b"
+      Expect.isTrue
+        (seen |> List.exists (fun i -> Option.isSome i.held))
+        "b sees it arrive over the version it held")
+
 // ------------------
 // the protocol, with faults
 // ------------------
@@ -765,7 +815,7 @@ let private ahead (rng : System.Random) (w : World) (client : string) : World =
 /// <param client> lost its place in the hub (a lost link file): it meets the hub as the first time.
 let private rejoin (w : World) (client : string) : World =
   let changes = S.changesFor w.hub (S.holdings client) w.skip[client]
-  match S.apply client changes [] S.First with
+  match S.apply client changes [] with
   | Ok _ -> { w with acked = Map.add client changes.upTo w.acked }
   | Error e -> failtest $"{e}"
 
@@ -1107,6 +1157,7 @@ let tests =
       aChangeMadeAfterAReadGoesNext
       namesOfOneFnTravelOnTheirOwn
       anEditAfterAFastPeersStillWins
+      aSkewedPeersWinIsSeen
       convergesWhateverTheNetworkDoes
       twoPeopleConvergeWhateverTheNetworkDoes
       branchesConvergeWhateverTheNetworkDoes ]

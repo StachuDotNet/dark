@@ -45,13 +45,9 @@ CREATE TABLE IF NOT EXISTS sync_replaying (
   held INTEGER PRIMARY KEY
 );
 
--- Branches another store made under ids of its own, that this store took as its own branch of the
--- same name when the two first synced. What arrives on `foreign_id` lands on `local_id`, so the two
--- stay one branch from then on, each store keeping its own id.
-CREATE TABLE IF NOT EXISTS sync_branch_aliases (
-  foreign_id TEXT PRIMARY KEY,
-  local_id TEXT NOT NULL
-);
+-- Whose branch it is, as the hub names the person; '' for this store's own. Two people's
+-- branches of one name stay two branches: `alice/feature` names the other one.
+ALTER TABLE branches ADD COLUMN owner TEXT NOT NULL DEFAULT '';
 
 -- Ops that arrived before the content they need: a name bound to a definition that hasn't come
 -- yet, or a definition calling one. Held in the log, unfolded, until it comes; the fold of the

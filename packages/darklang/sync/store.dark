@@ -74,9 +74,15 @@ type Commit =
 
 type Branch =
   { id: String
+
     name: String
+
     parent: String
-    createdAt: String }
+
+    createdAt: String
+
+    /// Whose branch it is, as the hub names them; "" for this store's own.
+    owner: String }
 
 
 type NameBase =
@@ -157,13 +163,6 @@ type Incoming =
 type Found =
   { branch: String
     conflict: SCM.Conflicts.Conflict }
-
-
-/// The first exchange between two stores, or a later one. The first joins each branch the other
-/// store made to this store's live branch of the same name.
-type Contact =
-  | First
-  | Again
 
 
 /// What applying changed here.
@@ -248,14 +247,14 @@ let changesFor(have: Holdings, skipDraftsFrom: List<String>): Result<Changes, Fa
 
 
 /// Each change to a name in <param changes> that is new here, with what this store holds there.
-let incoming(changes: Changes, contact: Contact): Result<List<Incoming>, Failure> =
-  Builtin.syncIncoming(changes, contact)
+let incoming(changes: Changes): Result<List<Incoming>, Failure> =
+  Builtin.syncIncoming(changes)
 
 
 /// Apply <param changes> in one transaction, recording <param found> first. Applying the same
 /// changes again changes nothing. An op that needs a definition that hasn't arrived waits for it.
-let apply(changes: Changes, found: List<Found>, contact: Contact): Result<Applied, Failure> =
-  Builtin.syncApply(changes, found, contact)
+let apply(changes: Changes, found: List<Found>): Result<Applied, Failure> =
+  Builtin.syncApply(changes, found)
 
 
 /// Drop the journal entries up to <param heldByAll> that a later entry replaced. How many went.

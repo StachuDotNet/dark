@@ -693,7 +693,6 @@ module Type =
     let held = p [] "Held"
     let incoming = p [] "Incoming"
     let found = p [] "Found"
-    let contact = p [] "Contact"
     let applied = p [] "Applied"
     let failure = p [] "Failure"
     let formats = p [] "Formats"

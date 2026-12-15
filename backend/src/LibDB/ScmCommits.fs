@@ -20,9 +20,11 @@ module PT = LibExecution.ProgramTypes
 
 /// Which commits are wanted. One case per question the Dark side asks.
 type Filter =
-  /// Every commit in the store, newest first by when it was written here.
+  /// Every commit in the store, newest first by when it was written. Ties go by stamp, then hash,
+  /// so two stores that hold the same commits list them in the same order.
   | Recent
-  /// The commits whose ops <param branchId> owns, newest first by insertion order.
+  /// The commits whose ops <param branchId> owns, newest first by stamp, then hash: the same order
+  /// on every store, whatever order they arrived in.
   | OnBranch of branchId : PT.BranchId
   /// The commits whose hash starts with this, newest first. LIKE wildcards in the prefix are matched
   /// literally.
@@ -66,19 +68,19 @@ let private shape (f : Filter) : Shape =
   match f with
   | Recent ->
     { from = "FROM commits c"
-      order = "ORDER BY c.created_at DESC, c.rowid DESC"
+      order = "ORDER BY c.created_at DESC, c.origin_ts DESC, c.hash DESC"
       parameters = [] }
 
   | OnBranch branchId ->
     // What the branch OWNS, which is a different question from what it can see: the number behind
     // "2 ahead" and behind a branch's own commit list.
     { from = "FROM commits c WHERE c.branch_id = @p0"
-      order = "ORDER BY c.rowid DESC"
+      order = "ORDER BY c.origin_ts DESC, c.hash DESC"
       parameters = [ "p0", Sql.string (string branchId) ] }
 
   | HashPrefix prefix ->
     { from = "FROM commits c WHERE c.hash LIKE @prefix || '%' ESCAPE '\\'"
-      order = "ORDER BY c.created_at DESC, c.rowid DESC"
+      order = "ORDER BY c.created_at DESC, c.origin_ts DESC, c.hash DESC"
       parameters = [ "prefix", Sql.string (escapeLike prefix) ] }
 
   | ChildrenOf hash ->

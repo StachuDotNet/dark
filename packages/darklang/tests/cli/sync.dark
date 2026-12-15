@@ -1144,3 +1144,165 @@ test aDeprecationTravels = withHub(("me", "me"), fun(_, a, b) ->
     Instance.said(b, [ "undeprecate", "Me.Synced.old" ]),
     "Undeprecated",
     "b had it deprecated"))
+
+
+// Several people at once
+
+/// Two people's branches of one name stay two branches: each store's bare name is its own, and
+/// the other person's goes by `<person>/<name>`.
+test twoPeoplesBranchesOfOneNameStayApart = withHub(
+  ("alice", "bob"),
+  fun(_, a, b) ->
+    let _ = Instance.run(a, [ "branch", "create", "feature" ])
+    let _ = defineOn(a, "feature", "let fromAlice(): Int64 = 1\n")
+    let _ = on(a, "feature", [ "commit", "alice's feature", "--yes" ])
+    let _ = Instance.run(b, [ "branch", "create", "feature" ])
+    let _ = defineOn(b, "feature", "let fromBob(): Int64 = 2\n")
+    let _ = on(b, "feature", [ "commit", "bob's feature", "--yes" ])
+    let _ = now(a)
+    let _ = now(b)
+    let _ = now(a)
+    Stdlib.Test.all(
+      [ Stdlib.Test.equal(valueOn(a, "feature", "Me.Synced.fromAlice()"), "1")
+        Instance.says(
+          valueOn(a, "feature", "Me.Synced.fromBob()"),
+          "not found",
+          "bob's work isn't on alice's feature")
+
+        Stdlib.Test.equal(valueOn(a, "bob/feature", "Me.Synced.fromBob()"), "2")
+        Stdlib.Test.equal(valueOn(b, "feature", "Me.Synced.fromBob()"), "2")
+        Instance.says(
+          on(b, "main", [ "branches" ]),
+          "alice/feature",
+          "bob sees whose it is") ]))
+
+
+/// Another person's branch that arrived first doesn't take the name: alice can still make her own.
+test aBranchNameStaysFreeWhenAnotherPersonHasIt = withHub(
+  ("alice", "bob"),
+  fun(_, a, b) ->
+    let _ = Instance.run(b, [ "branch", "create", "feature" ])
+    let _ = defineOn(b, "feature", "let fromBob(): Int64 = 2\n")
+    let _ = on(b, "feature", [ "commit", "bob's feature", "--yes" ])
+    let _ = now(b)
+    let _ = now(a)
+    let made = Instance.output(a, [ "branch", "create", "feature" ])
+    let _ = defineOn(a, "feature", "let fromAlice(): Int64 = 1\n")
+    Stdlib.Test.all(
+      [ Instance.says(made, "started branch", "alice makes her feature")
+        Stdlib.Test.equal(valueOn(a, "feature", "Me.Synced.fromAlice()"), "1")
+        Stdlib.Test.equal(valueOn(a, "bob/feature", "Me.Synced.fromBob()"), "2")
+        Instance.says(
+          Instance.output(a, [ "branches", "--json" ]),
+          "bob/feature",
+          "the JSON names bob's the way --branch takes it")
+
+        Instance.says(
+          Instance.output(a, [ "--branch", "carol/feature", "status" ]),
+          "here yet",
+          "another person's branch that hasn't arrived is not started here")
+
+        Instance.says(
+          Instance.output(a, [ "branch", "create", "dave/x" ]),
+          "can't be a branch name",
+          "nor is a name with a slash") ]))
+
+
+/// Two commits made at once on main, by two people, read in one order on every store.
+test twoCommitsMadeAtOnceReadInOneOrder = withHub(
+  ("alice", "bob"),
+  fun(_, a, b) ->
+    let _ = define(a, "let byAlice(): Int64 = 1\n")
+    let _ = Instance.run(a, [ "commit", "alice at once", "--yes" ])
+    let _ = define(b, "let byBob(): Int64 = 2\n")
+    let _ = Instance.run(b, [ "commit", "bob at once", "--yes" ])
+    let _ = now(a)
+    let _ = now(b)
+    let _ = now(a)
+    let recent = fun i ->
+      Instance.output(i, [ "--branch", "main", "commits" ])
+      |> Stdlib.String.split("\n")
+      |> Stdlib.List.filter(fun line ->
+        Stdlib.String.contains(line, " at once"))
+
+    Stdlib.Test.all(
+      [ Stdlib.Test.equal(Stdlib.List.length(recent(a)), 2)
+        Stdlib.Test.equal(recent(a), recent(b)) ]))
+
+
+/// What a store holds, as sorted lines: committed ops, commits and branches.
+let held(i: Instance.T): List<String> =
+  let path = $"{i.dir}/held.json"
+  let _ = Instance.run(i, [ "sync", "have", path ])
+  let parsed =
+    Stdlib.Cli.File.readText(path)
+    |> Stdlib.Result.toOption
+    |> Stdlib.Option.andThen(fun text ->
+      Stdlib.Json.parse<Sync.Store.Holdings>(text) |> Stdlib.Result.toOption)
+
+  match parsed with
+  | None -> [ "unreadable" ]
+  | Some(h) ->
+    let ops =
+      h.ops
+      |> Stdlib.List.map(fun o ->
+        $"op {o.id} {o.branch} {Stdlib.display(o.commitHash)}")
+
+    let commits =
+      h.commits |> Stdlib.List.map(fun c -> $"commit {c.hash} {c.branch}")
+
+    let branches =
+      h.branches
+      |> Stdlib.List.map(fun b ->
+        $"branch {b.id} {b.name} {Stdlib.display(Stdlib.Option.isSome(b.mergedAt))}")
+
+    Stdlib.List.sort(Stdlib.List.flatten([ ops, commits, branches ]))
+
+
+/// Two stores that both say they are up to date hold the same: branch work merged on one while the
+/// other committed to main, and a draft made and discarded on the other.
+test storesThatSayUpToDateHoldTheSame = withHub(("me", "me"), fun(_, a, b) ->
+  let _ = Instance.run(a, [ "branch", "create", "feat" ])
+  let _ = defineOn(a, "feat", "let onFeat(): Int64 = 77\n")
+  let _ = on(a, "feat", [ "commit", "feat work", "--yes" ])
+  let _ = define(b, "let onMain(): Int64 = 1\n")
+  let _ = Instance.run(b, [ "commit", "main work", "--yes" ])
+  let _ = now(a)
+  let _ = now(b)
+  let _ = on(a, "main", [ "merge", "feat", "--yes" ])
+  let _ = define(b, "let passing(): Int64 = 3\n")
+  let _ = now(b)
+  let _ = Instance.run(b, [ "discard", "--yes" ])
+  let _ = now(b)
+  let _ = now(a)
+  let _ = now(b)
+  let heldA = held(a)
+  let heldB = held(b)
+  Stdlib.Test.all(
+    [ Instance.says(Instance.said(a, [ "sync" ]), "up to date", "a says it is")
+      Instance.says(Instance.said(b, [ "sync" ]), "up to date", "and so does b")
+      Stdlib.Test.expect(
+        Stdlib.List.length(heldA) > 1000,
+        "a holds the seed and the work")
+
+      Stdlib.Test.expect(
+        heldA == heldB,
+        $"a holds {Stdlib.display(Stdlib.List.length(heldA))} rows, b {Stdlib.display(Stdlib.List.length(heldB))}, and they differ") ]))
+
+
+/// A name changed elsewhere under work here is said on pull, with what calls it.
+test aChangeUnderYourWorkIsSaid = withHub(("alice", "bob"), fun(_, a, b) ->
+  let _ = define(a, "let rate(): Int64 = 1\n")
+  let _ = Instance.run(a, [ "commit", "a rate", "--yes" ])
+  let _ = now(a)
+  let _ = now(b)
+  let _ = Instance.run(b, [ "branch", "create", "pricing" ])
+  let _ = defineOn(b, "pricing", "let price(): Int64 = Me.Synced.rate() * 10\n")
+  let _ = edit(a, "rate", "let rate(): Int64 = 2\n")
+  let _ = Instance.run(a, [ "commit", "a new rate", "--yes" ])
+  let _ = now(a)
+  let took = now(b)
+  Instance.says(
+    took,
+    "Me.Synced.rate changed under your Me.Synced.price",
+    "b hears what moved under its work"))

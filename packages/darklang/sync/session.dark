@@ -122,7 +122,6 @@ let lasting(r: Refusal): Bool =
 
 type PushRequest =
   { id: String
-    contact: Store.Contact
     changes: Store.Changes }
 
 
@@ -209,17 +208,78 @@ let hello(): Hello =
 
 
 /// Apply <param changes> here, recording the conflicts in them: names this store moved while the
-/// other store, <param incomingLabel>, moved them too.
+/// other store, <param incomingLabel>, moved them too. Also what arrived, as this store held it.
 let receive(
   changes: Store.Changes,
-  contact: Store.Contact,
   localLabel: String,
   incomingLabel: String)
-  : Result<Store.Applied, Store.Failure> =
-  Store.incoming(changes, contact)
+  : Result<(Store.Applied * List<Store.Incoming>), Store.Failure> =
+  Store.incoming(changes)
   |> Stdlib.Result.andThen(fun arrived ->
     let found = Conflicts.find(arrived, localLabel, incomingLabel)
-    Store.apply(changes, found, contact))
+    Store.apply(changes, found) |> Stdlib.Result.map(fun a -> (a, arrived)))
+
+
+let dotted(owner: String, modules: String, name: String): String =
+  if modules == "" then $"{owner}.{name}" else $"{owner}.{modules}.{name}"
+
+
+/// What this store is working on, per branch it could be standing on: main's draft, and the own
+/// work of each of its own live branches.
+let __yourWork(): List<(Uuid * List<String>)> =
+  let names = fun bindings ->
+    bindings |> Stdlib.List.map(fun b -> dotted(b.owner, b.modules, b.name))
+
+  let branches =
+    SCM.Branches.list()
+    |> Stdlib.List.filter(fun b -> b.owner == "" && Stdlib.Bool.not(b.merged))
+    |> Stdlib.List.map(fun b -> (b.id, names(SCM.PackageOps.branchBindings(b.id))))
+
+  Stdlib.List.append(
+    branches,
+    (SCM.Branch.mainBranchId, names(SCM.PackageOps.draftBindingsFor(SCM.Branch.mainBranchId))))
+
+
+/// Each name that arrived changed while work here calls it: "Me.g changed under your Me.f". A
+/// change on main reaches every branch; one on a branch reaches that branch.
+let changedUnder(arrived: List<Store.Incoming>): List<String> =
+  let moved =
+    arrived
+    |> Stdlib.List.filter(fun i ->
+      match i.held with
+      | Some(h) -> h.hash != "" && i.naming.hash != "" && h.hash != i.naming.hash
+      | None -> false)
+
+  match moved with
+  | [] -> []
+  | _ ->
+    let work = __yourWork()
+    moved
+    |> Stdlib.List.filterMap(fun i ->
+      let n = i.naming
+      let target = (SCM.Deps.locationOf(n.owner, n.modules, n.name), SCM.Deps.kindOf(n.kind))
+      let reached =
+        work
+        |> Stdlib.List.filter(fun((branch, _)) ->
+          i.branch == Stdlib.display(SCM.Branch.mainBranchId) || i.branch == Stdlib.display(branch))
+
+      let yours =
+        reached
+        |> Stdlib.List.map(fun((branch, mine)) ->
+          SCM.Deps.dependents(branch, [ target ])
+          |> Stdlib.Result.withDefault([])
+          |> Stdlib.List.map(fun((_, l, _)) ->
+            dotted(l.owner, Stdlib.String.join(l.modules, "."), l.name))
+          |> Stdlib.List.filter(fun d -> Stdlib.List.contains(mine, d)))
+        |> Stdlib.List.flatten
+        |> Stdlib.List.unique
+
+      match yours with
+      | [] -> None
+      | _ ->
+        Some(
+          $"{dotted(n.owner, n.modules, n.name)} changed under your {Stdlib.String.join(yours, ", ")}"))
+    |> Stdlib.List.unique
 
 
 /// Changes that carry nothing at all.
@@ -291,15 +351,31 @@ let pushed(
       Error(Refusal.Owner(peer.person))
     else
       // What came from this store is what the hub knows it as, whatever the request says.
-      let changes = { req.changes with from = peer.id }
-      match receive(changes, req.contact, name(), peer.name) with
+      let changes = ownedBy({ req.changes with from = peer.id }, peer.person)
+      match receive(changes, name(), peer.name) with
       | Error(e) -> Error(Refusal.Apply(e))
-      | Ok(applied) ->
+      | Ok((applied, _)) ->
         let received = req.changes.upTo
         Ok(
           (
             Pushed { received = received, applied = applied },
             { peer with received = Some(received) }))
+
+
+/// <param changes> as the hub keeps them: the branches a store made itself are <param person>'s.
+let ownedBy(changes: Store.Changes, person: String): Store.Changes =
+  { changes with
+      branches =
+        changes.branches
+        |> Stdlib.List.map(fun b -> if b.owner == "" then { b with owner = person } else b) }
+
+
+/// <param changes> as <param person>'s store keeps them: their own branches are owned by no one else.
+let ownedHere(changes: Store.Changes, person: String): Store.Changes =
+  { changes with
+      branches =
+        changes.branches
+        |> Stdlib.List.map(fun b -> if b.owner == person then { b with owner = "" } else b) }
 
 
 /// What a store lacks of the hub: one page past where it says it stands, or, the first time,
@@ -328,7 +404,10 @@ let pulled(
         | Error(e) -> Error(Refusal.Read(e))
         | Ok(changes) ->
           let acked = Stdlib.max(peer.acked, since.journal)
-          Ok((changes, { peer with acked = acked, sent = changes.upTo.journal }))
+          Ok(
+            (
+              ownedHere(changes, peer.person),
+              { peer with acked = acked, sent = changes.upTo.journal }))
       | None ->
         let have =
           req.have
@@ -337,7 +416,8 @@ let pulled(
 
         match Store.changesFor(have, skip) with
         | Error(e) -> Error(Refusal.Read(e))
-        | Ok(changes) -> Ok((changes, { peer with sent = changes.upTo.journal }))
+        | Ok(changes) ->
+          Ok((ownedHere(changes, peer.person), { peer with sent = changes.upTo.journal }))
 
 
 /// How far into this store's journal every store that still syncs holds everything: a store not
@@ -428,11 +508,15 @@ type Moved =
     settled: Int64
 
     /// Ops here waiting for definitions that haven't arrived, after the last page.
-    waiting: Int64 }
+    waiting: Int64
+
+    /// Names that arrived changed under work here (`changedUnder`).
+    changedUnder: List<String> }
 
 
 let nothingMoved(): Moved =
-  Moved { ops = 0, names = [], dropped = 0, commits = 0, settled = 0, waiting = 0 }
+  Moved
+    { ops = 0, names = [], dropped = 0, commits = 0, settled = 0, waiting = 0, changedUnder = [] }
 
 
 /// The names <param c>'s ops bind or unbind, each once.
@@ -463,7 +547,8 @@ let more(m: Moved, c: Store.Changes, applied: Option<Store.Applied>): Moved =
         dropped = m.dropped + a.dropped
         commits = m.commits + a.commits
         settled = m.settled + a.settled
-        waiting = a.waiting }
+        waiting = a.waiting
+        changedUnder = m.changedUnder }
   | None ->
     Moved
       { ops = m.ops + Stdlib.List.length(c.ops)
@@ -471,7 +556,8 @@ let more(m: Moved, c: Store.Changes, applied: Option<Store.Applied>): Moved =
         dropped = m.dropped
         commits = m.commits + Stdlib.List.length(c.commits)
         settled = m.settled
-        waiting = m.waiting }
+        waiting = m.waiting
+        changedUnder = m.changedUnder }
 
 
 /// What one exchange did.
@@ -537,9 +623,7 @@ let __push(
         match Store.changesFor(have, []) with
         | Error(e) -> Error(Problem.NotRead(e))
         | Ok(changes) ->
-          match send(
-                  Call.Push(
-                    PushRequest { id = me, contact = Store.Contact.First, changes = changes })) with
+          match send(Call.Push(PushRequest { id = me, changes = changes })) with
           | Error(e) -> Error(e)
           | Ok(answer) ->
             took(answer, changes)
@@ -558,7 +642,7 @@ let __pushSince(
   | Error(e) -> Error(Problem.NotRead(e))
   | Ok(changes) when changes.upTo == since -> Ok((since, sent))
   | Ok(changes) ->
-    let req = PushRequest { id = id(), contact = Store.Contact.Again, changes = changes }
+    let req = PushRequest { id = id(), changes = changes }
     match send(Call.Push(req)) |> Stdlib.Result.andThen(fun a -> took(a, changes)) with
     | Error(e) -> Error(e)
     | Ok(p) ->
@@ -588,12 +672,12 @@ let __pull(
   : Result<(Link * Moved * List<SCM.Conflicts.Conflict>), Problem> =
   let start =
     match link.received with
-    | Some(_) -> Ok((Store.Contact.Again, None))
-    | None -> Store.holdings() |> Stdlib.Result.map(fun h -> (Store.Contact.First, Some(h)))
+    | Some(_) -> Ok(None)
+    | None -> Store.holdings() |> Stdlib.Result.map(fun h -> Some(h))
 
   match start with
   | Error(e) -> Error(Problem.NotRead(e))
-  | Ok((contact, have)) ->
+  | Ok(have) ->
     let req = PullRequest { id = id(), since = link.received, have = have }
     match send(Call.Pull(req)) with
     | Error(e) -> Error(e)
@@ -602,12 +686,17 @@ let __pull(
     | Ok(Sent(changes)) ->
       // What came from the hub is what this store knows it as, whatever the changes say.
       let changes = { changes with from = link.hubId }
-      match receive(changes, contact, name(), link.hubName) with
+      match receive(changes, name(), link.hubName) with
       | Error(e) -> Error(Problem.NotApplied(e))
-      | Ok(applied) ->
+      | Ok((applied, arrived)) ->
         let link = { link with received = Some(changes.upTo) }
         let _ = save(link)
         let took = more(took, changes, Some(applied))
+        let took =
+          { took with
+              changedUnder =
+                Stdlib.List.unique(Stdlib.List.concat(took.changedUnder, changedUnder(arrived))) }
+
         let conflicts = Stdlib.List.concat(conflicts, applied.conflicts)
         if changes.more then
           __pull(link, send, save, took, conflicts)

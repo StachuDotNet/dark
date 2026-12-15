@@ -93,11 +93,11 @@ let executeImport(state: AppState, path: String): AppState =
       failed(state)
     | Ok(changes) ->
       let from = Stdlib.String.first(changes.from, 8)
-      match Sync.Session.receive(changes, Sync.Store.Contact.First, Sync.Session.name(), from) with
+      match Sync.Session.receive(changes, Sync.Session.name(), from) with
       | Error(e) ->
         printErr(applyErrorText(e))
         failed(state)
-      | Ok(applied) ->
+      | Ok((applied, _)) ->
         match appliedLine(applied, from) with
         | Some(line) -> printOk(line)
         | None -> Stderr.ok("nothing new: this store already holds all of it.")

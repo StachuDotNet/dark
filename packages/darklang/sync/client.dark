@@ -376,10 +376,17 @@ let outcomeText(o: Session.Outcome): Option<String> =
     else
       Some($"{count(o.took.waiting, "change")} waiting for definitions not here yet")
 
-  match [ movedText("sent", o.sent), movedText("took", o.took), waiting ]
-        |> Stdlib.List.filterMap(fun p -> p) with
+  let summary =
+    [ movedText("sent", o.sent), movedText("took", o.took), waiting ]
+    |> Stdlib.List.filterMap(fun p -> p)
+
+  match summary with
   | [] -> None
-  | parts -> Some(Stdlib.String.join(parts, "; "))
+  | parts ->
+    Some(
+      Stdlib.String.join(
+        Stdlib.List.concat([ Stdlib.String.join(parts, "; ") ], o.took.changedUnder),
+        "\n"))
 
 
 /// The newest <param n> lines of the log, oldest first: when, then what.

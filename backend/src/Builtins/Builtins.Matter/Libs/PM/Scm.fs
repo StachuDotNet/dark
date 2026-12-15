@@ -157,6 +157,7 @@ let private branchInfoToDT (i : Branches.Info) : Dval =
     RecordFields.ofList
       [ "id", DString i.id
         "name", DString i.name
+        "owner", DString i.owner
         "parentId", DString i.parentId
         "merged", DBool i.merged
         "ops", DInt64 i.ops

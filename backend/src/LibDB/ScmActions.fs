@@ -140,18 +140,20 @@ let private parentCommitOn (conn : SqliteConnection) (b : PT.BranchId) : string 
       conn
       (Layers.cte "@"
        + " SELECT hash FROM commits WHERE branch_id IN (SELECT bid FROM chain)
-           ORDER BY origin_ts DESC, rowid DESC LIMIT 1")
+           ORDER BY origin_ts DESC, hash DESC LIMIT 1")
       (viewParams b true)
   List.tryHead found |> Option.defaultValue ""
 
-/// The next commit stamp: the log's latest `origin_ts` plus a second, so a commit sorts after what it
-/// holds whatever the wall clock says.
+/// The next commit stamp: past the log's latest `origin_ts` by a second and past the latest commit,
+/// so a commit sorts after what it holds and after the commit before it, whatever the wall clock says.
 let private nextStampOn (conn : SqliteConnection) : string =
   let found =
     ids
       conn
-      "SELECT COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', MAX(origin_ts), '+1 second'),
-              strftime('%Y-%m-%dT%H:%M:%fZ','now')) FROM package_ops"
+      "SELECT COALESCE(MAX(t), strftime('%Y-%m-%dT%H:%M:%fZ','now')) FROM (
+         SELECT strftime('%Y-%m-%dT%H:%M:%fZ', MAX(origin_ts), '+1 second') AS t FROM package_ops
+         UNION ALL
+         SELECT strftime('%Y-%m-%dT%H:%M:%fZ', MAX(origin_ts), '+0.001 seconds') FROM commits)"
       []
   List.tryHead found |> Option.defaultValue ""
 
@@ -870,7 +872,7 @@ let rename (branchId : PT.BranchId) (name : string) : Result<BranchDone, Failure
         let holder =
           ids
             conn
-            "SELECT id FROM branches WHERE name = @name AND archived_at IS NULL
+            "SELECT id FROM branches WHERE name = @name AND owner = '' AND archived_at IS NULL
              ORDER BY created_at DESC, rowid DESC LIMIT 1"
             [ "@name", box name ]
         match holder with

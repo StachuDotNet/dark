@@ -127,9 +127,7 @@ let exportFrom (sourcePath : string) (outputPath : string) (cutAt : string) : un
       UPDATE commits SET parent = ''
         WHERE parent <> '' AND parent NOT IN (SELECT hash FROM commits);
 
-      -- Sync's record of the builder's changes and branch joins. Last, because the deletes above
-      -- are journalled too.
-      DELETE FROM sync_branch_aliases;
+      -- Sync's record of the builder's changes. Last, because the deletes above are journalled too.
       DELETE FROM sync_journal;
       DELETE FROM sync_waiting;
       """
