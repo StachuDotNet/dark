@@ -77,11 +77,19 @@ let exists (branchId : PT.BranchId) : bool =
     |> Sql.executeRowOption (fun read -> read.int64 "n")
   Option.isSome found
 
+/// A name is one of this store's own branches, or `<owner>/<name>` for another person's: two
+/// people's `feature` branches never answer to one name.
+let namedSql =
+  "((owner = '' AND name = @name) OR (owner <> '' AND owner || '/' || name = @name))"
+
 let liveIdForName (name : string) : Option<PT.BranchId> =
-  Sql.query
+  Sql.query (
     "SELECT id FROM branches
-     WHERE name = @name AND archived_at IS NULL AND merged_at IS NULL
+     WHERE "
+    + namedSql
+    + " AND archived_at IS NULL AND merged_at IS NULL
      ORDER BY created_at DESC, rowid DESC LIMIT 1"
+  )
   |> Sql.parameters [ "name", Sql.string name ]
   |> Sql.executeRowOption (fun read -> PT.BranchId.ParseUnsafe(read.string "id"))
 
@@ -173,7 +181,7 @@ let private mintBranch
        SELECT @id, @name, @parent
        WHERE NOT EXISTS (
          SELECT 1 FROM branches
-         WHERE name = @name AND archived_at IS NULL AND merged_at IS NULL
+         WHERE name = @name AND owner = '' AND archived_at IS NULL AND merged_at IS NULL
        )"
     |> Sql.parameters
       [ "id", Sql.string (string id)

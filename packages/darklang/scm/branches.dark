@@ -49,6 +49,9 @@ type BranchInfo =
     /// "" when the id is the only handle.
     name: String
 
+    /// Whose branch it is; "" for this store's own.
+    owner: String
+
     parentId: String
 
     merged: Bool
@@ -120,7 +123,13 @@ let canMerge(branchId: Uuid): Result<Unit, MergeRefusal> =
 /// branch with no name goes by its id.
 let activeChildNames(branchId: Uuid): List<String> =
   query(BranchFilter.ChildrenOf(branchId))
-  |> List.map(fun b -> if b.name == "" then b.id else b.name)
+  |> List.map(fun b ->
+    if b.name == "" then
+      b.id
+    else if b.owner == "" then
+      b.name
+    else
+      $"{b.owner}/{b.name}")
 
 
 //  listings
@@ -132,6 +141,9 @@ type BranchRow =
 
     /// a mutable display alias; "" when the id is the only handle
     name: String
+
+    /// whose branch it is; "" for this store's own
+    owner: String
 
     parent: Uuid
 
@@ -153,10 +165,22 @@ let list(): List<BranchRow> =
         BranchRow
           { id = id
             name = b.name
+            owner = b.owner
             parent = Branch.fromTextField(Some(b.parentId))
             ops = b.ops
             merged = b.merged })
     | Error(_) -> None)
+
+
+/// What names <param b> on the command line: its name, `<owner>/<name>` for another person's, or
+/// its id when it has no name.
+let handle(b: BranchRow): String =
+  if b.name == "" then
+    display(b.id)
+  else if b.owner == "" then
+    b.name
+  else
+    $"{b.owner}/{b.name}"
 
 
 /// How many branches are already merged. The `dark branches` footer needs the count of what it
@@ -180,17 +204,16 @@ let listLines(includeMerged: Bool): List<String> =
       // A parent this store has never registered is a colleague's branch that was not pulled
       // with its child. The id alone reads as corruption; say what it is instead.
       match List.findFirst(branches, fun p -> p.id == parentId) with
-      | Some(p) when p.name != "" -> p.name
+      | Some(p) when p.name != "" -> handle(p)
       | Some(_) -> String.first(display(parentId), 8)
       | None ->
         let short = String.first(display(parentId), 8)
         $"{short} (a branch not in this store)"
 
   let shown = branches |> List.filter(fun b -> includeMerged || Bool.not(b.merged))
-  let labelOf(b: BranchRow): String = if b.name == "" then display(b.id) else b.name
   let width =
     shown
-    |> List.map(fun b -> String.length(labelOf(b)))
+    |> List.map(fun b -> String.length(handle(b)))
     |> List.fold(0, fun(acc, n) -> max(acc, n))
 
   shown
@@ -203,7 +226,7 @@ let listLines(includeMerged: Bool): List<String> =
       else
         $"{display(b.ops)} ops"
 
-    let label = String.padEnd(labelOf(b), ' ', width)
+    let label = String.padEnd(handle(b), ' ', width)
     $"  {label}  off {parentLabel(b.parent)} · {status}")
 
 

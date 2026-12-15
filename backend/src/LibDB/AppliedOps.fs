@@ -6,7 +6,8 @@ module LibDB.AppliedOps
 /// Whether a `package_ops` row is applied, as a condition on it.
 let isApplied =
   "(package_ops.rowid <= (SELECT seq FROM package_ops_applied_through)
-    AND package_ops.rowid NOT IN (SELECT seq FROM package_ops_unapplied))"
+    AND package_ops.rowid NOT IN (SELECT seq FROM package_ops_unapplied)
+    AND package_ops.rowid NOT IN (SELECT seq FROM sync_waiting))"
 
 /// The ops still to apply, as <param columns> of each (`p` is the `package_ops` row). Two lookups
 /// rather than `NOT isApplied`, which would read the whole log. The CROSS JOIN fixes the join order:

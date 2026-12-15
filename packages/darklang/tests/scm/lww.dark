@@ -29,7 +29,8 @@ module Wins =
         hash = h
         originTs = ts
         author = ""
-        previous = None }
+        previous = None
+        followed = false }
 
 
   // A later stamp wins, whatever the hashes are.

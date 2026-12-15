@@ -21,6 +21,8 @@ type Tier =
 type Refusal =
   | AmbiguousPrefix of string
   | UnknownId of PT.BranchId
+  /// `<person>/<name>`: another person's branch, which hasn't arrived here. Never started here.
+  | NotHere of string
 
 type Selection =
   {
@@ -76,6 +78,7 @@ let private resolveName
     | Branches.Found id -> Ok(Some id, None)
     | Branches.Ambiguous prefix -> Error(AmbiguousPrefix prefix)
     | Branches.UnknownId id -> Error(UnknownId id)
+    | Branches.NoSuchName name when name.Contains '/' -> Error(NotHere name)
     | Branches.NoSuchName name ->
       let (id, created) = Branches.resolveOrCreate name PT.BranchId.Main
       Ok(Some id, (if created then Some name else None))

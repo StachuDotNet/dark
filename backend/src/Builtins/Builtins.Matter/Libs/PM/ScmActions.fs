@@ -139,7 +139,10 @@ let private bindingFromDT (d : Dval) : Detect.Binding =
       originTs = str f "originTs"
       author = str f "author"
       previous = optionString (field f "previous")
-      followed = false }
+      followed =
+        match field f "followed" with
+        | DBool b -> b
+        | _ -> false }
   | other -> Exception.raiseInternal "expected a Binding" [ "got", other ]
 
 let private removalFromDT (d : Dval) : Detect.Removal =

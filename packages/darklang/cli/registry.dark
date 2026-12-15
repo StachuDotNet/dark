@@ -251,6 +251,23 @@ module Registry =
     Accepts.between(1, 2, [ "-y", "--yes" ])
 
 
+  let acceptsSync(): Accepts.Accepts =
+    Accepts.subcommands(
+      [ ("status", Accepts.nothing())
+        ("add", Accepts.between(1, 1, []))
+        ("now", Accepts.nothing())
+        ("off", Accepts.nothing())
+        ("watch", Accepts.nothing())
+        ("log", Accepts.nothing())
+        ("stores", Accepts.nothing())
+        ("have", Accepts.between(1, 1, []))
+        ("export", Accepts.between(2, 2, []))
+        ("import", Accepts.between(1, 1, []))
+        ("serve", Accepts.withValues([ "--bind", "--port" ], Accepts.nothing()))
+        ("token", Accepts.between(1, 2, [ "--read-only" ])) ],
+      Accepts.nothing())
+
+
   let acceptsBackups(): Accepts.Accepts =
     Accepts.subcommands(
       [ ("list", Accepts.nothing())
@@ -902,6 +919,15 @@ module Registry =
         Backups.complete)
 
       (
+        "sync",
+        "Keep this store in step with your other machines through one hub",
+        [],
+        acceptsSync,
+        Sync.execute,
+        Sync.help,
+        Sync.complete)
+
+      (
         "builtins",
         "List all builtin functions and values",
         [],
@@ -1274,7 +1300,8 @@ module Registry =
           "conflicts"
           "constraints"
           "ack"
-          "ops" ])
+          "ops"
+          "sync" ])
 
       (
         "Branches",

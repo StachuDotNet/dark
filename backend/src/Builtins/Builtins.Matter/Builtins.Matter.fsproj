@@ -17,6 +17,7 @@
     <Compile Include="Libs/PM/PackageTests.fs" />
     <Compile Include="Libs/PM/Permissions.fs" />
     <Compile Include="Libs/PM/Store.fs" />
+    <Compile Include="Libs/PM/Sync.fs" />
     <Compile Include="Libs/PM/Scm.fs" />
 
     <!-- Tracing (reader) -->
