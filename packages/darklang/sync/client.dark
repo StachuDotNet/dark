@@ -187,7 +187,7 @@ let join(hub: String, secret: String): Result<Session.Outcome, Session.Problem> 
     | Error(e) -> Error(Session.Problem.Unreachable($"couldn't keep the token: {e}"))
     | Ok(_) ->
       let _ = saveLink(o.link)
-      let _ = record(Ok(o), true)
+      let _ = record(Ok(o), Seen.Shown)
       Ok(o)
 
 
@@ -275,9 +275,15 @@ let failureText(e: Store.Failure): String =
   | Failed(m) -> m
 
 
-/// Record how <param result> left things, and log what changed. <param shown> says the conflicts it
-/// recorded were already shown to a person.
-let record(result: Result<Session.Outcome, Session.Problem>, shown: Bool): State =
+/// Whether a person saw what an exchange did, or it ran in the background.
+type Seen =
+  | Shown
+  | Unseen
+
+
+/// Record how <param result> left things, and log what changed. Conflicts it recorded count as
+/// unseen unless <param seen> says a person was shown them.
+let record(result: Result<Session.Outcome, Session.Problem>, seen: Seen): State =
   let now = Session.now()
   let before = state()
   let hub =
@@ -300,8 +306,8 @@ let record(result: Result<Session.Outcome, Session.Problem>, shown: Bool): State
     | _ -> now
 
   let arrived =
-    match result with
-    | Ok(o) when Stdlib.Bool.not(shown) -> Stdlib.List.length(o.conflicts)
+    match result, seen with
+    | Ok(o), Unseen -> Stdlib.List.length(o.conflicts)
     | _ -> 0
 
   let _ = logChange(before, name, detail, hub, result)
@@ -507,7 +513,7 @@ let watchLoop(): Unit =
   match link() with
   | None -> ()
   | Some(_) ->
-    let s = record(syncOnce(), false)
+    let s = record(syncOnce(), Seen.Unseen)
     if s.state == "refused" then
       ()
     else

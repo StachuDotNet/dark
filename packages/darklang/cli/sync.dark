@@ -227,7 +227,7 @@ let printOutcome(o: Sync.Session.Outcome): Unit =
 /// One exchange now, recorded for `dark status`. Ok when it went through.
 let syncNow(state: AppState): AppState =
   let result = Sync.Client.syncOnce()
-  let _ = Sync.Client.record(result, true)
+  let _ = Sync.Client.record(result, Sync.Client.Seen.Shown)
   match result with
   | Ok(o) ->
     printOutcome(o)
