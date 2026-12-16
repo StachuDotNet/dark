@@ -1,0 +1,64 @@
+/// `dark points`: a namespace's points, pinned first, and how each went.
+module Darklang.Cli.Tests.Points
+
+val shop: String =
+  """let menu(): String = "Rye 6"
+
+val pins = Ux.Pins { points = [ "menuListsRye", "gone" ] }
+
+/// The menu lists rye.
+test menuListsRye = Ux.shows(menu(), "Rye 6")
+
+/// A total adds tax.
+test totalAddsTax = Test.equal(1, 2)
+
+test plain = Test.equal(1, 1)"""
+
+
+let withShop(f: Instance.T -> Test.Result): Test.Result =
+  Instance.withInstance(fun i ->
+    let (code, out) =
+      Instance.runWithStdin(i, [ "import", "-", "/Me.Shop" ], shop)
+
+    Test.all([ Instance.exitedWith(code, 0, out), f(i) ]))
+
+
+test pointsListsPinnedFirst = withShop(fun i ->
+  let out = Instance.said(i, [ "points", "Me.Shop", "--plain" ])
+  Test.all(
+    [ Instance.says(
+        out,
+        "  pinned\n    ✓ The menu lists rye.  menuListsRye\n    ? gone: pinned, but no described test has this name\n",
+        "pinned points first, a missing one named")
+
+      Instance.says(
+        out,
+        "  others\n    ✗ A total adds tax.  totalAddsTax\n",
+        "the other points, a failing one marked")
+
+      Test.expect(
+        Bool.not(String.contains(out, "plain")),
+        "a test with no description isn't a point")
+
+      Instance.says(
+        out,
+        "pinned: 1 holds, 1 missing; others: 1 fails",
+        "the verdict") ]))
+
+
+test pointsListsEachPinningNamespace = withShop(fun i ->
+  let (code, out) = Instance.ran(i, [ "points", "--plain" ])
+  Test.all(
+    [ Instance.says(
+        out,
+        "Me.Shop  pinned: 1 holds, 1 missing; others: 1 fails",
+        "one line each")
+
+      Instance.exitedWith(code, 1, "a pinned point is gone") ]))
+
+
+test pointsRefusesANamespaceWithNone = Instance.withInstance(fun i ->
+  let (code, out) = Instance.ran(i, [ "points", "Me.Nothing" ])
+  Test.all(
+    [ Instance.exitedWith(code, 1, "no points there")
+      Instance.says(out, "No points under Me.Nothing", "says why") ]))

@@ -295,7 +295,10 @@ let tierOf(
   complete: Bool,
   point: String)
   : Tier =
-  if change == "followed" then
+  // a point stays a point when only what it uses changed: that is when it matters
+  if kind == "test" && point != "" && change != "removed" then
+    Tier.Point
+  else if change == "followed" then
     Tier.Follows
   else if change == "removed" then
     Tier.Removed
@@ -889,6 +892,7 @@ let verdict(r: Record): String =
 /// Whether <param item> only followed a change and has nothing of its own to say.
 let quiet(item: Item): Bool =
   item.change == "followed"
+  && item.tier != Tier.Point
   && item.risk == "low"
   && List.isEmpty(note(item))
   && Bool.not(List.isEmpty(item.follows))

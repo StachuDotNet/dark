@@ -233,6 +233,8 @@ module Registry =
 
   let acceptsReview(): Accepts.Accepts = Accepts.upTo(1, [ "--json" ])
 
+  let acceptsPoints(): Accepts.Accepts = Accepts.upTo(1, [])
+
   let acceptsResolve(): Accepts.Accepts = Accepts.between(3, 3, [])
 
 
@@ -853,6 +855,15 @@ module Registry =
         Review.execute,
         Review.help,
         Review.complete)
+
+      (
+        "points",
+        "What a namespace does, in words: its points and how each went",
+        [],
+        acceptsPoints,
+        Points.execute,
+        Points.help,
+        Points.complete)
 
       (
         "resolve",

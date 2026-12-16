@@ -324,5 +324,8 @@ test tiersFollowWhatItMayDo =
       Cli.Review.tierOf("test", "new", [], true, "")
       |> Test.equal(Cli.Review.Tier.Test)
 
+      Cli.Review.tierOf("test", "followed", [], true, "A total includes tax.")
+      |> Test.equal(Cli.Review.Tier.Point)
+
       Cli.Review.tierOf("fn", "followed", [ "http" ], true, "")
       |> Test.equal(Cli.Review.Tier.Follows) ])

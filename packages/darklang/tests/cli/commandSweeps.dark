@@ -434,6 +434,7 @@ let knownGood(
     ("switch", [ "main" ])
     ("diff", [ branch, "--json" ])
     ("review", [ branch, "--json" ])
+    ("points", [])
     ("rebase", [ branch, "--dry-run" ])
     ("merge", [ branch, "--dry-run" ])
     ("constraints", [ "--json" ])

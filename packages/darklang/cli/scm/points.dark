@@ -1,0 +1,204 @@
+/// `dark points [<namespace>]`: what a namespace does, in words. Its points are the tests with a
+/// `///` description; the ones its `Ux.Pins` value names come first.
+module Darklang.Cli.Points
+
+/// One point, or a pinned name with no described test behind it.
+type Point =
+  { /// Relative to the namespace.
+    name: String
+
+    says: String
+
+    pinned: Bool
+
+    /// "passed", "failed", or "missing" for a pinned name nothing answers.
+    status: String
+
+    messages: List<String> }
+
+
+/// Every namespace that pins points under <param namespace_> ("" for all), with what it pins.
+let pins(branchId: Uuid, namespace_: String): List<(String * List<String>)> =
+  let location =
+    LanguageTools.ProgramTypes.ItemLocation
+      { owner = "Darklang", modules = [ "Stdlib", "Ux" ], name = "Pins" }
+
+  match LanguageTools.PackageManager.Type.find(branchId, location) with
+  | None -> []
+  | Some(typeHash) ->
+    LanguageTools.PackageManager.Value.findByType<Ux.Pins>(branchId, namespace_, typeHash)
+    |> List.map(fun found -> (Review.moduleOf(found.path), found.value.points))
+
+
+/// The points of <param namespace_>, pinned first, each run the way `test run` does (cached passes
+/// reused).
+let pointsOf(branchId: Uuid, namespace_: String): List<Point> =
+  let pinned =
+    pins(branchId, namespace_)
+    |> List.filter(fun((at, _)) -> at == namespace_)
+    |> List.map(Tuple2.second)
+    |> List.flatten
+
+  let described =
+    Packages.Test.liveTests(branchId, String.split(namespace_, "."), "")
+    |> List.filter(fun item -> String.trim(item.entity.description) != "")
+
+  let results = Review.runTests(branchId, described)
+  let relative(full: String): String =
+    String.stripPrefix(full, namespace_ + ".") |> Option.withDefault(full)
+
+  let found =
+    described
+    |> List.map(fun item ->
+      let name = relative(Packages.Test.fullPath(item))
+      let ran = results |> List.filter(fun r -> r.name == Packages.Test.shownName(item))
+      let failed = ran |> List.filter(fun r -> r.status != "passed")
+      Point
+        { name = name
+          says = String.trim(item.entity.description)
+          pinned = List.contains(pinned, name)
+          status = if List.isEmpty(failed) then "passed" else "failed"
+          messages =
+            failed
+            |> List.map(fun r -> r.messages)
+            |> List.flatten })
+
+  let names = found |> List.map(fun p -> p.name)
+
+  let missing =
+    pinned
+    |> List.filter(fun n -> Bool.not(List.contains(names, n)))
+    |> List.map(fun n ->
+      Point { name = n, says = "", pinned = true, status = "missing", messages = [] })
+
+  List.concat(
+    List.concat(found |> List.filter(fun p -> p.pinned), missing),
+    found |> List.filter(fun p -> Bool.not(p.pinned)))
+
+
+/// `pinned: 2 hold, 1 missing; others: 1 fails`.
+let verdict(points: List<Point>): String =
+  let counts(ps: List<Point>): String =
+    let n(status: String): Int64 =
+      ps
+      |> List.filter(fun p -> p.status == status)
+      |> List.length
+
+    [ (n("passed"), "holds", "hold")
+      (n("failed"), "fails", "fail")
+      (n("missing"), "missing", "missing") ]
+    |> List.filterMap(fun((k, one, many)) ->
+      if k == 0 then
+        None
+      else if k == 1 then
+        Some($"1 {one}")
+      else
+        Some($"{display(k)} {many}"))
+    |> String.join(", ")
+
+  let pinned = points |> List.filter(fun p -> p.pinned)
+  let others = points |> List.filter(fun p -> Bool.not(p.pinned))
+  [ if List.isEmpty(pinned) then [] else [ "pinned: " + counts(pinned) ]
+
+    if List.isEmpty(others) then
+      []
+    else
+      [ (if List.isEmpty(pinned) then "points: " else "others: ") + counts(others) ] ]
+  |> List.flatten
+  |> String.join("; ")
+
+
+/// Whether a pinned point fails or is missing.
+let broken(points: List<Point>): Bool =
+  points |> List.any(fun p -> p.pinned && p.status != "passed")
+
+
+let printPoints(namespace_: String, points: List<Point>, pretty: Bool): Unit =
+  let paint(f: String -> String, text: String): String = if pretty then f(text) else text
+  printLine(paint(Cli.UI.Colors.boldText, namespace_))
+  let line(p: Point): Unit =
+    let mark =
+      match p.status with
+      | "passed" -> paint((fun s -> Cli.UI.Colors.colorize(Cli.UI.Colors.purple, s)), "✓")
+      | "failed" -> paint((fun s -> Cli.UI.Colors.colorize(Cli.UI.Colors.pink, s)), "✗")
+      | _ -> paint(Cli.UI.Colors.yellowText, "?")
+
+    if p.status == "missing" then
+      printLine($"    {mark} {p.name}: pinned, but no described test has this name")
+    else
+      printLine($"    {mark} {p.says}  " + paint(Cli.UI.Colors.dimText, p.name))
+      p.messages
+      |> List.take(6)
+      |> List.iter(fun m -> printLine("        " + m))
+
+  let pinned = points |> List.filter(fun p -> p.pinned)
+  let others = points |> List.filter(fun p -> Bool.not(p.pinned))
+  if List.isEmpty(pinned) then
+    ()
+  else
+    printLine("  pinned")
+    pinned |> List.iter(line)
+
+  if List.isEmpty(others) then
+    ()
+  else
+    if List.isEmpty(pinned) then () else printLine("  others")
+    others |> List.iter(line)
+
+  printLine("")
+  printLine(paint(Cli.UI.Colors.boldText, verdict(points)))
+
+
+let bold(pretty: Bool, text: String): String =
+  if pretty then Cli.UI.Colors.boldText(text) else text
+
+
+/// `dark points [<namespace>]`
+let execute(state: AppState, args: List<String>): AppState =
+  let pretty = state.output == Output.Mode.Pretty
+  match args |> List.filter(fun a -> Bool.not(String.startsWith(a, "-"))) with
+  | [] ->
+    match pins(state.currentBranchId, "") with
+    | [] ->
+      printLine("No namespace pins points yet. A point is a test with a /// description;")
+      printLine("a namespace pins its own with `val pins = Ux.Pins { points = [ \"aTest\" ] }`.")
+      state
+    | found ->
+      let namespaces =
+        found
+        |> List.map(Tuple2.first)
+        |> List.unique
+        |> List.sort
+
+      let all = namespaces |> List.map(fun ns -> (ns, pointsOf(state.currentBranchId, ns)))
+      all |> List.iter(fun((ns, points)) -> printLine(bold(pretty, ns) + "  " + verdict(points)))
+      if all |> List.any(fun((_, points)) -> broken(points)) then
+        { state with exitCode = 1 }
+      else
+        state
+  | [namespace_] ->
+    match pointsOf(state.currentBranchId, namespace_) with
+    | [] ->
+      printError($"No points under {namespace_}: a point is a test with a /// description.")
+      failed(state)
+    | points ->
+      printPoints(namespace_, points, pretty)
+      if broken(points) then { state with exitCode = 1 } else state
+  | _ ->
+    printError("`dark points` takes one namespace.")
+    Stderr.usage("points [<namespace>]")
+    failed(state)
+
+
+let help(_state: AppState): String =
+  [ "Usage: points [<namespace>]"
+    "What a namespace does, in words: its points, the tests with a /// description, and how"
+    "each went (run, reusing cached passes). The names its `Ux.Pins` value lists come first; a"
+    "pinned point that fails or is gone makes it exit 1. With no namespace, one line for each"
+    "namespace that pins points."
+    "Example: points Me.Bakery" ]
+  |> String.join("\n")
+
+
+let complete(_state: AppState, _args: List<String>): List<Completion.CompletionItem> =
+  []
