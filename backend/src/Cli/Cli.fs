@@ -597,6 +597,13 @@ let private runCli (args : string[]) : int =
       [ if requested "http.loopback" then LibExecution.HostHttp.loopbackWidening
         if requested "http.private" then LibExecution.HostHttp.privateNetworkWidening ]
 
+    // read at each request: `dark sync add` names the hub and syncs in the same run
+    let syncHub () =
+      try
+        LibDB.Config.get "sync.hub" |> Option.filter (fun h -> h.Trim() <> "")
+      with _ ->
+        None
+
     let guestHttp =
       if List.isEmpty widenings then
         LibExecution.HostHttp.defaultGuest
@@ -893,6 +900,7 @@ let private runCli (args : string[]) : int =
           execute
             cliPackageManager
             { LibExecution.Host.Config.defaults protectedPaths with
+                ownHub = syncHub
                 guestHttp = guestHttp
                 cliUnderTest =
                   cliUnderTest |> Option.map System.IO.Path.GetFullPath

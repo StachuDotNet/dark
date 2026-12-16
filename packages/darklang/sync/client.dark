@@ -59,6 +59,26 @@ let plainHttpAllowed(host: String): Bool =
   || host == "::1"
 
 
+/// The host in <param url>, without port or brackets.
+let hostOf(url: String): String =
+  let rest =
+    match Stdlib.String.splitFirst(url, "://") with
+    | Some((_, rest)) -> rest
+    | None -> url
+
+  let authority =
+    Stdlib.String.split(rest, "/")
+    |> Stdlib.List.head
+    |> Stdlib.Option.withDefault("")
+
+  match Stdlib.String.splitFirst(authority, "]") with
+  | Some((v6, _)) when Stdlib.String.startsWith(v6, "[") -> Stdlib.String.dropFirst(v6, 1)
+  | _ ->
+    Stdlib.String.split(authority, ":")
+    |> Stdlib.List.head
+    |> Stdlib.Option.withDefault("")
+
+
 /// Why sync won't use <param url>, or the url without a trailing slash.
 let checkUrl(url: String): Result<String, String> =
   let trimmed = Stdlib.String.trim(url)
@@ -71,20 +91,7 @@ let checkUrl(url: String): Result<String, String> =
   match Stdlib.String.splitFirst(base, "://") with
   | Some(("https", rest)) when rest != "" -> Ok(base)
   | Some(("http", rest)) when rest != "" ->
-    let authority =
-      Stdlib.String.split(rest, "/")
-      |> Stdlib.List.head
-      |> Stdlib.Option.withDefault("")
-
-    let host =
-      match Stdlib.String.splitFirst(authority, "]") with
-      | Some((v6, _)) when Stdlib.String.startsWith(v6, "[") -> Stdlib.String.dropFirst(v6, 1)
-      | _ ->
-        Stdlib.String.split(authority, ":")
-        |> Stdlib.List.head
-        |> Stdlib.Option.withDefault("")
-
-    if plainHttpAllowed(host) then
+    if plainHttpAllowed(hostOf(base)) then
       Ok(base)
     else
       Error(
@@ -183,16 +190,31 @@ let syncOnce(): Result<Session.Outcome, Session.Problem> =
 /// that turns this store away leaves whatever link it had as it was.
 let join(hub: String, secret: String): Result<Session.Outcome, Session.Problem> =
   let unsaved = fun _ -> ()
+  let _ = aim(Some(hub))
   match Session.exchange(Session.newLink(hub), (fun c -> call(hub, secret, c)), unsaved) with
-  | Error(p) -> Error(p)
+  | Error(p) ->
+    let _ = aim(link() |> Stdlib.Option.map(fun l -> l.hub))
+    Error(p)
   | Ok(o) ->
     let _ = off()
     match Hub.writePrivate(tokenPath(), secret) with
     | Error(e) -> Error(Session.Problem.Unreachable($"couldn't keep the token: {e}"))
     | Ok(_) ->
       let _ = saveLink(o.link)
+      let _ = aim(Some(hub))
       let _ = record(Ok(o), Seen.Shown)
       Ok(o)
+
+
+/// The host this store's HTTP may reach on a tailnet or this machine without `http.private`:
+/// <param hub>'s, the one a person named in `dark sync add`; nothing for None.
+let aim(hub: Option<String>): Unit =
+  let _ =
+    match hub with
+    | Some(h) -> LanguageTools.LocalStore.configSet("sync.hub", hostOf(h))
+    | None -> LanguageTools.LocalStore.configUnset("sync.hub")
+
+  ()
 
 
 // What the watcher saw
@@ -419,21 +441,18 @@ let withHeard(
 
       Stdlib.List.append(
         acc,
-        Note
-          { id = id + 1
-            at = now
-            kind = kind
-            text = text
-            key = key
-            read = read }))
+        Note { id = id + 1, at = now, kind = kind, text = text, key = key, read = read }))
 
 
 /// A conflict as one line: the name, whose version was kept and whose lost.
 let conflictText(c: SCM.Conflicts.Conflict): String =
   let whose = fun cand ->
-    if cand.side == "local" then "yours"
-    else if cand.author == "" then "theirs"
-    else $"{cand.author}'s"
+    if cand.side == "local" then
+      "yours"
+    else if cand.author == "" then
+      "theirs"
+    else
+      $"{cand.author}'s"
 
   let kept = c.candidates |> Stdlib.List.findFirst(fun cand -> cand.hash == c.autoResolvedTo)
   let lost = c.candidates |> Stdlib.List.findFirst(fun cand -> cand.hash != c.autoResolvedTo)
@@ -463,7 +482,8 @@ let hear(
     match result with
     | Ok(o) ->
       Stdlib.List.concat(
-        o.conflicts |> Stdlib.List.map(fun c -> (Heard.Conflict, conflictText(c), $"conflict {c.id}")),
+        o.conflicts
+        |> Stdlib.List.map(fun c -> (Heard.Conflict, conflictText(c), $"conflict {c.id}")),
         o.took.changedUnder
         |> Stdlib.List.map(fun line ->
           (Heard.ChangedUnder, line, $"changed {Stdlib.display(now)} {line}")))
@@ -471,11 +491,15 @@ let hear(
 
   let fromState =
     if name == "refused" && was != "refused" then
-      [ (Heard.TurnedAway, $"{hub} turned this store away: {detail}", $"refused {Stdlib.display(since)}") ]
+      [ (
+          Heard.TurnedAway,
+          $"{hub} turned this store away: {detail}",
+          $"refused {Stdlib.display(since)}") ]
     else if name == "offline" && now - since >= 600 then
-      [ (Heard.OutOfReach,
-         $"{hub} has been out of reach since {Stdlib.DateTime.toStringISO8601BasicDateTime(Stdlib.DateTime.fromSeconds(since))}",
-         $"offline {Stdlib.display(since)}") ]
+      [ (
+          Heard.OutOfReach,
+          $"{hub} has been out of reach since {Stdlib.DateTime.toStringISO8601BasicDateTime(Stdlib.DateTime.fromSeconds(since))}",
+          $"offline {Stdlib.display(since)}") ]
     else
       []
 
@@ -497,7 +521,9 @@ let readInbox(): List<Note> =
 
 
 let unreadCount(): Int64 =
-  inbox() |> Stdlib.List.filter(fun n -> Stdlib.Bool.not(n.read)) |> Stdlib.List.length
+  inbox()
+  |> Stdlib.List.filter(fun n -> Stdlib.Bool.not(n.read))
+  |> Stdlib.List.length
 
 
 // What happened, for `dark sync log`
@@ -753,6 +779,31 @@ let startWatcher(): Result<Unit, String> =
     | Error(e) -> Error(Stdlib.display(e))
 
 
+/// Start the watcher again when it should run and doesn't: the machine restarted, or it crashed.
+/// A watcher that was meant to run left its process id behind; one stopped on purpose did not, and
+/// one the hub turned away stays stopped. True when it was started.
+let revive(): Bool =
+  let meant = Stdlib.Result.isOk(Stdlib.Cli.File.readText(pidPath()))
+  let refused =
+    state()
+    |> Stdlib.Option.map(fun s -> s.state == "refused")
+    |> Stdlib.Option.withDefault(false)
+
+  if
+    meant
+    && Stdlib.Option.isSome(link())
+    && Stdlib.Option.isNone(watcherPid())
+    && Stdlib.Bool.not(refused)
+  then
+    match startWatcher() with
+    | Ok(_) ->
+      let _ = log("watcher started again")
+      true
+    | Error(_) -> false
+  else
+    false
+
+
 /// Stop the watcher and forget the hub. What was synced stays.
 let off(): Unit =
   let _ =
@@ -764,7 +815,7 @@ let off(): Unit =
     [ linkPath(), tokenPath(), statePath(), pidPath(), inboxPath() ]
     |> Stdlib.List.map(fun p -> Stdlib.Cli.File.delete(p))
 
-  ()
+  aim(None)
 
 
 // What `dark status` says

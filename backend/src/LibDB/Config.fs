@@ -88,7 +88,8 @@ let personOnly : List<string> =
     "http.private"
     "trace.record"
     "permissions.grants"
-    "permissions.starter" ]
+    "permissions.starter"
+    "sync.hub" ]
 
 /// Every key `dark config` answers for: the settings, and `instance.id`, which is read but
 /// never set.
@@ -102,6 +103,7 @@ let private internalKeys =
     "trace.offHintShown"
     "permissions.grants"
     "permissions.starter"
+    "sync.hub"
     "onboarding.done"
     "onboarding.finished" ]
 

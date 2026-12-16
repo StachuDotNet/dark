@@ -42,6 +42,9 @@ let executeCliCommand(args: List<String>): UInt8 =
     let nonInteractiveState = { initialState with nonInteractive = true }
     let resultState = Registry.executeCommand(commandName, nonInteractiveState, commandArgs)
 
+    // the watcher comes back after a restart or a crash
+    let _ = if commandName != "sync" then Sync.Client.revive() else false
+
     // What background sync did that a person should hear once, after whatever they ran.
     let _ =
       if commandName != "sync" && Stdlib.Cli.Sys.isTerminal(2) then
