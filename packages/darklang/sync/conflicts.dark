@@ -176,7 +176,8 @@ let divergence(
   | _ -> []
 
 
-/// The conflicts in <param arrived>, each with the branch to record it on.
+/// The conflicts in <param arrived>, each with the branch to record it on. An edit kept over a
+/// version that only followed a change is not one: nobody chose that version.
 let find(
   arrived: List<Store.Incoming>,
   localLabel: String,
@@ -185,5 +186,6 @@ let find(
   lines(arrived)
   |> Stdlib.List.map(fun line ->
     divergence(line, localLabel, incomingLabel)
+    |> Stdlib.List.filter(fun c -> c.reason != "edit-over-followed")
     |> Stdlib.List.map(fun c -> Store.Found { branch = line.branch, conflict = c }))
   |> Stdlib.List.flatten

@@ -124,6 +124,19 @@ let private authorOn
 let private author (store : string) (ops : List<PT.PackageOp>) : List<string> =
   authorOn store PT.BranchId.Main ops
 
+/// <param ops> into <param store>'s main draft as propagation writes them: versions that only
+/// followed a change.
+let private follow (store : string) (ops : List<PT.PackageOp>) : List<string> =
+  inTx store (fun ctx ->
+    LibDB.Inserts.storeAndFoldOn
+      ctx
+      PT.BranchId.Main
+      "propagation"
+      (fun _ -> LibDB.OriginTs.next ())
+      (fun _ -> None)
+      ops)
+  |> List.map (fun op -> string (LibDB.Inserts.computeOpHash op))
+
 /// The branches off main <param store> can still work on.
 let private liveBranches (store : string) : List<string> =
   rowsAt
@@ -595,6 +608,18 @@ let aCallerWaitsForItsCallee =
       Expect.equal (fnAt b "callee") (fnAt a "callee") "and so does the callee")
 
 /// The hash a <fn fnOps> list adds.
+/// <param ops>, their naming made on top of <param previous>, as an edit of what a store holds is.
+let private onTopOf
+  (previous : string)
+  (ops : List<PT.PackageOp>)
+  : List<PT.PackageOp> =
+  ops
+  |> List.map (fun op ->
+    match op with
+    | PT.PackageOp.SetName(l, t, _) when previous <> "" ->
+      PT.PackageOp.SetName(l, t, Some(PT.Hash previous))
+    | other -> other)
+
 let private hashOf (ops : List<PT.PackageOp>) : PT.Hash =
   match ops with
   | PT.PackageOp.AddFn fn :: _ -> fn.hash
@@ -748,6 +773,28 @@ let anEditBeatsAnotherStoresLaterFollowedCopy =
         (fnAt b "edited")
         (Some h)
         "and b takes it over its own later followed copy")
+
+/// One store edits a name while another removes it, the removal stamped later. Neither saw the
+/// other: the edit stays on both, whichever order they meet in.
+let anEditBeatsARemovalItNeverSaw =
+  testCase "an edit beats a later removal it never saw, on both stores"
+  <| fun () ->
+    withStores 2 (fun stores ->
+      let a, b = stores[0], stores[1]
+      let start = S.cursor a
+      let _ = author a (fnOps "raced" 31L)
+      commit a "base"
+      let _ = applyAt b (since a start)
+      let x = fnAt a "raced" |> Option.defaultValue ""
+      let startA, startB = S.cursor a, S.cursor b
+      let edit = onTopOf x (fnOps "raced" 32L)
+      let _ = author a edit
+      let _ = author b [ PT.PackageOp.Unbind(fnLoc "raced", Some(PT.Hash x)) ]
+      let _ = applyAt b (since a startA)
+      let _ = applyAt a (since b startB)
+      let (PT.Hash h) = hashOf edit
+      Expect.equal (fnAt a "raced") (Some h) "a keeps its edit"
+      Expect.equal (fnAt b "raced") (Some h) "and b takes it over its own later removal")
 
 // ------------------
 // the protocol, with faults
@@ -972,7 +1019,8 @@ let private nameOps
   | None -> []
   | Some h ->
     let target = PT.Reference.PackageFn(PT.Hash h)
-    match rng.Next 4 with
+    match rng.Next 5 with
+    | 4 -> onTopOf h (fnOps name (int64 (i * 13)))
     | 0 ->
       [ PT.PackageOp.Deprecate(
           fnLoc name,
@@ -1060,10 +1108,14 @@ let private converges
             | 0
             | 1
             | 2 ->
+              let name = names[rng.Next names.Length]
+              let ops = fnOps name (int64 (seed * 1000 + i))
+              // a third are versions that only followed a change, made on what the store holds
               let ids =
-                author
-                  client
-                  (fnOps names[rng.Next names.Length] (int64 (seed * 1000 + i)))
+                if rng.Next 3 = 0 then
+                  follow client (onTopOf (fnAt client name |> Option.defaultValue "") ops)
+                else
+                  author client ops
               (w, Set.union authored (Set.ofList ids), discarded)
             | 3 ->
               // the whole draft, or some of what it says about names, as a discard of a name does:
@@ -1198,6 +1250,7 @@ let tests =
       anEditAfterAFastPeersStillWins
       aSkewedPeersWinIsSeen
       anEditBeatsAnotherStoresLaterFollowedCopy
+      anEditBeatsARemovalItNeverSaw
       convergesWhateverTheNetworkDoes
       twoPeopleConvergeWhateverTheNetworkDoes
       branchesConvergeWhateverTheNetworkDoes ]

@@ -186,6 +186,9 @@ let detect
         resolvedBy = "" }
 
     match Map.tryFind k localByKey, Map.tryFind k baseByKey with
+    // Both only followed a change to something they use: nobody edited the name, so there is
+    // nothing to choose between. It follows what it uses once the two sides meet.
+    | Some loc, _ when inc.followed && loc.followed -> None
     | Some loc, None when
       (bothCreatedFromNothing && loc.previous = None && inc.hash <> loc.hash)
       || bothMovedTheSameParent loc
@@ -207,6 +210,12 @@ let detect
       else
         Some(conflictWith loc "same-name-different-hash")
     | _ -> None)
+
+
+/// What gets recorded of <param conflicts>: not an edit kept over a version that only followed a
+/// change. Nobody chose that version, so there is nothing to settle.
+let recordable (conflicts : List<Conflict>) : List<Conflict> =
+  conflicts |> List.filter (fun c -> c.reason <> "edit-over-followed")
 
 
 /// A removal that arrives for a name you have SINCE edited. A removal of exactly what you hold

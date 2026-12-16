@@ -40,7 +40,7 @@ test rebaseNamesWhatBothSidesChangedAndRecordsIt =
 // main, where it can still be overridden.
 // Numbers no other fn returns: an edit to a body the store already holds adds no version,
 // only a name, and a rebase that drops it leaves the branch with nothing to merge.
-test rebaseThenMergeKeepsTheBranchsLosingVersionRecorded =
+test rebaseLeavesTheLosingVersionOnlyInTheRecord =
   scenario(fun dark ->
     [ saveNumber(dark, "Tests.App.a", "41001")
       commit(dark, "base")
@@ -49,18 +49,31 @@ test rebaseThenMergeKeepsTheBranchsLosingVersionRecorded =
       commit(dark, "main edits again")
       switch(dark, "feat")
       run(dark, [ "rebase" ])
+      evals(
+        dark,
+        "Tests.App.a()",
+        "41004",
+        "the branch runs main's newest version")
+
+      says(
+        dark,
+        [ "conflicts" ],
+        "Tests.App.a",
+        "the branch's version is recorded as the loser")
+
       same(
         mergePreview(dark, "feat"),
         [],
         "after the rebase the merge preview is clean")
 
       switch(dark, "main")
-      says(dark, [ "merge", "feat", "-y" ], "Merged", "the merge goes through")
-      evals(dark, "Tests.App.a()", "41004", "main's newest version runs")
-      same(
-        conflicts(dark),
-        [ "Tests.App.a: main kept over feat (later-origin-ts)" ],
-        "the branch's version is recorded as the loser on main") ])
+      refuses(
+        dark,
+        [ "merge", "feat", "-y" ],
+        "nothing to merge",
+        "the branch has nothing left that main lacks")
+
+      evals(dark, "Tests.App.a()", "41004", "main's newest version runs") ])
 
 
 // Rebase moves onto the parent's committed versions, never its draft, which the parent might still
@@ -237,7 +250,7 @@ test rebaseWhereTheBranchBothCallsAndChangesNamesMainChanged =
 
 
 // On `sub`, the parent's newer rename of `a` beats sub's older edit of `a`, and sub's edit is recorded
-// as the loser, like `k`. The records travel up with each merge, so they can still be overridden.
+// as the loser, like `k`. The rebase leaves sub nothing but those records.
 // Numbers no other fn returns, as above.
 test rebaseAfterTheParentRenamedAwayANameTheChildChanged =
   scenario(fun dark ->
@@ -284,32 +297,20 @@ test rebaseAfterTheParentRenamedAwayANameTheChildChanged =
           "Tests.App.k: feat kept over sub (later-origin-ts)" ],
         "both of sub's losing versions are recorded")
 
+      draftIsEmpty(dark, "sub's losing versions are only in the record")
       switch(dark, "feat")
-      says(
+      refuses(
         dark,
         [ "merge", "sub", "-y" ],
-        "2 conflict(s) auto-resolved",
-        "merging sub into feat carries both records")
+        "nothing to merge",
+        "sub has nothing feat lacks")
 
-      notFound(dark, "Tests.App.a()", "a stays renamed away")
-      evals(dark, "Tests.App.b()", "42001", "b holds what a was")
-      evals(dark, "Tests.App.k()", "42007", "and feat's k stays")
-      same(
-        conflicts(dark),
-        [ "Tests.App.a: feat kept over sub (removal is newer)"
-          "Tests.App.k: feat kept over sub (later-origin-ts)" ],
-        "feat holds both records")
-
+      run(dark, [ "branch", "archive", "sub", "-y" ])
       switch(dark, "main")
       merge(dark, "feat")
       notFound(dark, "Tests.App.a()", "on main, a is gone")
       evals(dark, "Tests.App.b()", "42001", "b is there")
-      evals(dark, "Tests.App.k()", "42007", "and so is feat's k")
-      same(
-        conflicts(dark),
-        [ "Tests.App.a: feat kept over sub (removal is newer)"
-          "Tests.App.k: feat kept over sub (later-origin-ts)" ],
-        "and main, nothing having settled them") ])
+      evals(dark, "Tests.App.k()", "42007", "and so is feat's k") ])
 
 
 // Main's f only followed its change to g, so it is stamped after the branch's edit to f. The edit is
@@ -336,15 +337,23 @@ test rebaseKeepsTheBranchsEditOverMainsFollowedCopy =
 
 // Main adds a field and fills it in `mk`; the branch had edited `mk` too, and main's edit is newer.
 // The rebase drops the branch's `mk` whole, its definition included, so the draft holds nothing that
-// no longer type-checks. The record still names the losing version.
+// no longer type-checks, only `pay` following main's `mk`. The record still names the losing version.
 test rebaseLeavesNoLosingVersionInTheDraft =
   scenario(fun dark ->
     [ run(dark, [ "type", "Tests.Rb1.P", "{ rb1Amt: Int64 }" ])
-      save(dark, "Tests.Rb1.mk", "(x: Int64): Tests.Rb1.P = Tests.Rb1.P { rb1Amt = x }")
+      save(
+        dark,
+        "Tests.Rb1.mk",
+        "(x: Int64): Tests.Rb1.P = Tests.Rb1.P { rb1Amt = x }")
+
       save(dark, "Tests.Rb1.pay", "(x: Int64): Int64 = Tests.Rb1.mk(x).rb1Amt")
       commit(dark, "base")
       switch(dark, "feat")
-      save(dark, "Tests.Rb1.mk", "(x: Int64): Tests.Rb1.P = Tests.Rb1.P { rb1Amt = x * 100 }")
+      save(
+        dark,
+        "Tests.Rb1.mk",
+        "(x: Int64): Tests.Rb1.P = Tests.Rb1.P { rb1Amt = x * 100 }")
+
       commit(dark, "feat: mk times 100")
       switch(dark, "main")
       run(dark, [ "type", "Tests.Rb1.P", "{ rb1Amt: Int64, rb1Ref: String }" ])
@@ -352,11 +361,47 @@ test rebaseLeavesNoLosingVersionInTheDraft =
         dark,
         "Tests.Rb1.mk",
         "(x: Int64): Tests.Rb1.P = Tests.Rb1.P { rb1Amt = x, rb1Ref = \"r\" }")
+
       commit(dark, "main: P gets a ref")
       switch(dark, "feat")
       run(dark, [ "rebase" ])
       evals(dark, "Tests.Rb1.pay(7)", "7", "the branch runs main's mk")
-      draftIsEmpty(dark, "nothing that lost is left in the draft")
+      same(
+        draft(dark),
+        [ "followed Tests.Rb1.pay" ],
+        "only pay, following main's mk, is in the draft")
+
+      commit(dark, "follow main")
       switch(dark, "main")
       merge(dark, "feat")
-      evals(dark, "Tests.Rb1.pay(7)", "7", "the merge lands main's mk on main") ])
+      evals(
+        dark,
+        "Tests.Rb1.pay(7)",
+        "7",
+        "the merge lands main's mk on main") ])
+
+
+// Main changes `g` and the branch changes `h`; `f` calls both, so it followed on each side. Nobody
+// edited `f`, so nothing is recorded, and after the rebase `f` calls main's `g` and the branch's `h`.
+test aNameThatOnlyFollowedOnBothSidesIsNoConflict =
+  scenario(fun dark ->
+    [ saveNumber(dark, "Tests.Rb2.g", "1")
+      saveNumber(dark, "Tests.Rb2.h", "10")
+      save(dark, "Tests.Rb2.f", "(): Int64 = Tests.Rb2.g() + Tests.Rb2.h()")
+      commit(dark, "base")
+      switch(dark, "feat")
+      saveNumber(dark, "Tests.Rb2.h", "20")
+      commit(dark, "feat: h")
+      switch(dark, "main")
+      saveNumber(dark, "Tests.Rb2.g", "2")
+      commit(dark, "main: g")
+      switch(dark, "feat")
+      says(dark, [ "rebase" ], "rebased onto", "the rebase goes through")
+      same(conflicts(dark), [], "f is not recorded")
+      evals(dark, "Tests.Rb2.f()", "22", "f calls main's g and the branch's h")
+      same(staleCallers(dark), 0, "and nothing calls an old version")
+      commit(dark, "follow main")
+      switch(dark, "main")
+      merge(dark, "feat")
+      evals(dark, "Tests.Rb2.f()", "22", "the merge lands both on main")
+      same(conflicts(dark), [], "with nothing recorded there either") ])

@@ -492,7 +492,7 @@ let private recordConflictsOn
   (branchId : PT.BranchId)
   (conflicts : List<Detect.Conflict>)
   : unit =
-  for c in conflicts do
+  for c in Detect.recordable conflicts do
     let _ =
       exec
         conn
@@ -1167,10 +1167,16 @@ let rebase
     let current (nb : Detect.NameBase) =
       Map.tryFind (nb.owner + "\n" + nb.modules + "\n" + nb.name) parentHashes
       |> Option.defaultValue ""
+    // a name that only followed on both sides is not one a person settles
+    let fqnsOf (cs : List<Detect.Conflict>) =
+      cs |> List.map (fun c -> Detect.fqn c.owner c.modules c.name) |> Set.ofList
+    let quiet =
+      Set.difference (fqnsOf conflicts) (fqnsOf (Detect.recordable conflicts))
     let diverged =
       bases
       |> List.filter (fun nb -> current nb <> nb.baseHash)
       |> List.map (fun nb -> Detect.fqn nb.owner nb.modules nb.name)
+      |> List.filter (fun n -> not (Set.contains n quiet))
     for r in repoints do
       repoint r
     let repointed = repoints |> List.map _.usage |> List.distinct
@@ -1207,7 +1213,7 @@ let rebase
           recordConflictsOn conn branchId conflicts
           Ok
             { moved = 0L
-              conflicts = conflicts
+              conflicts = Detect.recordable conflicts
               diverged = diverged
               repointed = repointed
               commit = "" })
@@ -1441,7 +1447,7 @@ let merge
             let commitHash, carried = foldOn conn branchId parent name conflicts
             Ok
               { moved = frontier.total
-                conflicts = withCarried conflicts carried
+                conflicts = withCarried (Detect.recordable conflicts) carried
                 diverged = []
                 repointed = repointed
                 commit = commitHash |> Option.defaultValue "" })

@@ -456,7 +456,7 @@ let fns (pm : PT.PackageManager) : List<BuiltInFn> =
             let r = Actions.rebase (branch b) repoints (repointOn b)
             reconciled r
           | DEnum(_, _, _, "Preview", [ DUuid b ]) ->
-            let conflicts = Actions.preview (branch b)
+            let conflicts = Detect.recordable (Actions.preview (branch b))
             reconciled (
               Ok
                 { Actions.Reconciled.moved = 0L
