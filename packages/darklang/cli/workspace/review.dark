@@ -76,11 +76,61 @@ let reviewChangeOf(state: State, fresh: FreshNames, name: String): ReviewChange 
     { name = name
       isNew = Stdlib.List.contains(fresh.added, name)
       followsOnly = Stdlib.Bool.not(edited)
+      following = []
       diff = diff
       diffText = diffText
       usedBy = usedBy
       tests = tests
       results = [] }
+
+
+/// <param changes> with each change that only follows an edit folded under that edit: the edit's
+/// callers, their callers and so on, as far as they are followers. A follower no edit reaches
+/// stays on its own.
+let foldFollowers(changes: List<ReviewChange>): List<ReviewChange> =
+  let followers =
+    changes
+    |> Stdlib.List.filter(fun c -> c.followsOnly)
+    |> Stdlib.List.map(fun c -> c.name)
+
+  let usedBy = fun name ->
+    changes
+    |> Stdlib.List.findFirst(fun c -> c.name == name)
+    |> Stdlib.Option.map(fun c -> c.usedBy)
+    |> Stdlib.Option.withDefault([])
+
+  // one step further each round; a chain is never longer than the followers
+  let reach = fun root ->
+    followers
+    |> Stdlib.List.fold([ root ], fun(seen, _) ->
+      let found =
+        seen
+        |> Stdlib.List.map(usedBy)
+        |> Stdlib.List.flatten
+        |> Stdlib.List.filter(fun n ->
+          Stdlib.List.contains(followers, n) && Stdlib.Bool.not(Stdlib.List.contains(seen, n)))
+        |> Stdlib.List.unique
+
+      Stdlib.List.concat(seen, found))
+    |> Stdlib.List.drop(1)
+
+  let roots =
+    changes
+    |> Stdlib.List.filter(fun c -> Stdlib.Bool.not(c.followsOnly))
+    |> Stdlib.List.fold(([], []), fun(acc, root) ->
+      let (folded, taken) = acc
+      let mine =
+        reach(root.name)
+        |> Stdlib.List.filter(fun n -> Stdlib.Bool.not(Stdlib.List.contains(taken, n)))
+
+      (Stdlib.List.append(folded, { root with following = mine }), Stdlib.List.concat(taken, mine)))
+
+  let (folded, taken) = roots
+  Stdlib.List.concat(
+    folded,
+    changes
+    |> Stdlib.List.filter(fun c ->
+      c.followsOnly && Stdlib.Bool.not(Stdlib.List.contains(taken, c.name))))
 
 
 /// Does the current diff match the reviewed version of <param change>?
@@ -92,12 +142,8 @@ let reviewIsReviewed(state: State, change: ReviewChange): Bool =
 let reviewOpened(state: State): State =
   let fresh = freshNames(state.branchId)
   let read = fresh.uncommitted |> Stdlib.List.map(fun name -> reviewChangeOf(state, fresh, name))
-  // List direct edits before changes caused by updated dependencies.
-  let changes =
-    Stdlib.List.concat(
-      read |> Stdlib.List.filter(fun c -> Stdlib.Bool.not(c.followsOnly)),
-      read |> Stdlib.List.filter(fun c -> c.followsOnly))
-
+  // direct edits first, each with what follows it folded under it
+  let changes = foldFollowers(read)
   let first =
     Stdlib.List.findFirstIndex(changes, fun c -> Stdlib.Bool.not(reviewIsReviewed(state, c)))
     |> Stdlib.Option.withDefault(0)
@@ -205,15 +251,13 @@ let withReview(state: State, mode: ReviewMode): State =
 /// Return the reviewed names for a partial commit. If all or none are reviewed, return an empty
 /// list to commit the entire draft.
 let reviewPicks(state: State, mode: ReviewMode): List<String> =
-  let marked =
-    mode.changes
-    |> Stdlib.List.filter(fun c -> reviewIsReviewed(state, c))
-    |> Stdlib.List.map(fun c -> c.name)
-
+  let marked = mode.changes |> Stdlib.List.filter(fun c -> reviewIsReviewed(state, c))
   if Stdlib.List.length(marked) == Stdlib.List.length(mode.changes) then
     []
   else
     marked
+    |> Stdlib.List.map(fun c -> Stdlib.List.prepend(c.following, c.name))
+    |> Stdlib.List.flatten
 
 
 /// Mark all changes, or clear the marks if all are already reviewed.
@@ -258,8 +302,11 @@ let reviewCommitted(state: State, mode: ReviewMode, message: String): State =
         |> Stdlib.List.findFirst(fun l -> Stdlib.String.startsWith(l, View.errorMarker))
         |> Stdlib.Option.withDefault("That did not commit.")
 
-      let went = Stdlib.List.length(mode.changes) - Stdlib.List.length(after.changes)
-      let stayed = Stdlib.List.length(after.changes)
+      let size = fun changes ->
+        changes |> Stdlib.List.fold(0, fun(n, c) -> n + 1 + Stdlib.List.length(c.following))
+
+      let went = size(mode.changes) - size(after.changes)
+      let stayed = size(after.changes)
       // A partial commit can also include required dependencies.
       let along =
         if Stdlib.List.isEmpty(picks) || went <= Stdlib.List.length(picks) then
@@ -514,6 +561,15 @@ let reviewDetailLines(change: ReviewChange): List<String> =
       else
         change.diff
 
+      match change.following with
+      | [] -> []
+      | names ->
+        Stdlib.List.concat(
+          [ ""
+            heading("follows along", Stdlib.List.length(names))
+            dim("  Only their calls changed, to use this version. They go with it.") ],
+          names |> Stdlib.List.map(fun n -> "  " + n))
+
       [ "", heading("used by", Stdlib.List.length(change.usedBy)) ]
       usedBy
       [ "", heading("tests", Stdlib.List.length(change.tests)) ]
@@ -605,8 +661,16 @@ let renderReview(
         else
           dim("○ ")
 
+      let along =
+        match Stdlib.List.length(c.following) with
+        | 0 -> ""
+        | n -> dim($" +{Stdlib.display(n)} follow")
+
       let line =
-        " " + mark + (if i == mode.at then Stdlib.Cli.UI.Colors.boldText(c.name) else c.name)
+        " "
+        + mark
+        + (if i == mode.at then Stdlib.Cli.UI.Colors.boldText(c.name) else c.name)
+        + along
 
       if i == mode.at then
         withShade(panelShade, line, listCols)

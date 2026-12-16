@@ -410,6 +410,9 @@ type ReviewChange =
     /// Only a dependency changed. The item's source still matches the committed version.
     followsOnly: Bool
 
+    /// The changes that only follow this one, folded under it: reviewed and committed with it.
+    following: List<String>
+
     /// Its diff, as styled lines.
     diff: List<String>
 

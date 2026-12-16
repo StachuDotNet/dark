@@ -2046,6 +2046,7 @@ test workspaceReviewMarksAndMovesOn =
       { name = name
         isNew = false
         followsOnly = false
+        following = []
         diff = [ diff ]
         diffText = diff
         usedBy = []
@@ -2598,3 +2599,57 @@ test pastedLineOpensWhatTypingOpens =
       next.onboarding.workspace.help
       |> Stdlib.Option.map(fun p -> p.name)
       |> Stdlib.Test.equal(Some("keys")) ])
+
+
+// A change that only follows an edit is folded under that edit, however far down the callers it
+// is; one no edit reaches stays on its own. Committing the edit takes what follows it.
+test reviewFoldsFollowedChangesUnderTheirEdit =
+  let change(
+    name: String,
+    follows: Bool,
+    usedBy: List<String>)
+    : Cli.Workspace.ReviewChange =
+    Cli.Workspace.ReviewChange
+      { name = name
+        isNew = false
+        followsOnly = follows
+        following = []
+        diff = []
+        diffText = name
+        usedBy = usedBy
+        tests = []
+        results = [] }
+
+  let folded =
+    Cli.Workspace.foldFollowers(
+      [ change("Me.caller", true, [ "Me.top" ])
+        change("Me.rate", false, [ "Me.caller", "Me.other" ])
+        change("Me.top", true, [])
+        change("Me.lone", true, [])
+        change("Me.other", false, []) ])
+
+  let start = workspaceState()
+  let mode =
+    Cli.Workspace.ReviewMode
+      { changes = folded
+        at = 0
+        scroll = 0
+        confirming = false
+        message = None
+        note = "" }
+
+  let reviewedRate =
+    Cli.Workspace.withWorkspace(
+      start,
+      { start.onboarding.workspace with reviewed = [ ("Me.rate", "Me.rate") ] })
+
+  Stdlib.Test.all(
+    [ Stdlib.Test.equal(
+        folded |> Stdlib.List.map(fun c -> (c.name, c.following)),
+        [ ("Me.rate", [ "Me.caller", "Me.top" ])
+          ("Me.other", [])
+          ("Me.lone", []) ])
+
+      Stdlib.Test.equal(
+        Cli.Workspace.reviewPicks(reviewedRate, mode),
+        [ "Me.rate", "Me.caller", "Me.top" ]) ])
