@@ -142,7 +142,7 @@ let itemSource(
     let source =
       match Packages.View.itemDoc(ctx, kind, item.name, results) with
       | None -> panelLines([ "(not found)" ])
-      | Some(doc) -> panelDocLines(page.width, doc)
+      | Some(doc) -> docRefsLinked(page.branchId, page.modules, panelDocLines(page.width, doc))
 
     let report =
       match kind with
@@ -352,8 +352,53 @@ let inspectPage(page: ItemPage, item: BodyItem): List<PanelLine> =
     else
       []
 
+  let value =
+    match results.values with
+    | [i, ...] when item.kind == "val" || item.kind == "value" ->
+      valueLines(page, List.map(src, fun l -> l.text), i.entity.hash)
+    | _ -> []
+
   let header = panelLines([ itemMeta(page.branchId, item, results), "" ])
-  List.flatten([ header, src, panelLines([ "" ]), refs, tests ])
+  List.flatten([ header, src, panelLines(value), panelLines([ "" ]), refs, tests ])
+
+
+/// A value's result under its source, when it reads differently from the source: a computed value.
+let valueLines(
+  page: ItemPage,
+  src: List<String>,
+  hash: LanguageTools.ProgramTypes.FQValueName.Package)
+  : List<String> =
+  match LanguageTools.PackageManager.Value.evaluate(hash) with
+  | None -> []
+  | Some(v) ->
+    let dv = LanguageTools.RuntimeTypes.reflect(v)
+    let shown(color: Bool): String =
+      Terminal.renderValue(page.branchId, max(20, page.width - 2), color, page.modules, dv)
+
+    // compare without spacing, which the printer and the author lay out differently
+    let squeezed(text: String): String =
+      String.split(text, " ")
+      |> String.join("")
+      |> String.replaceAll("\n", "")
+
+    let code =
+      src
+      |> List.map(fun l -> Cli.Tui.Text.stripSgr(l))
+      |> List.filter(fun l -> Bool.not(String.startsWith(String.trim(l), "//")))
+      |> String.join("\n")
+
+    let body =
+      match String.indexOf(code, "=") with
+      | Some(i) -> String.dropFirst(code, i + 1)
+      | None -> code
+
+    if squeezed(body) == squeezed(shown(false)) then
+      []
+    else
+      List.prepend(
+        String.splitOnNewline(shown(true)) |> List.map(fun l -> "  " + l),
+        sectionHeading("value"))
+      |> List.prepend("")
 
 
 /// The rendered page for callers that only need its text.

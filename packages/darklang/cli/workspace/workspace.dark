@@ -33,6 +33,7 @@ let emptyWorkspace(): WorkspaceState =
       treeCols = None
       panelCols = None
       help = None
+      helpOpen = []
       settings = None
       review = None
       browser = None
@@ -511,8 +512,13 @@ let outputOf(state: State, cmd: String, args: List<String>): List<String> =
 
 /// Show help over the panel so closing it restores the same tabs.
 let showHelp(state: State, about: List<String>): State =
-  let name = String.join(List.prepend(about, "help"), " ")
-  showOverlay(state, name, "help", outputOf(state, "help", about))
+  match helpOpenedFor(about) with
+  | Some(opened) ->
+    let shown = showOverlay(state, "help", "help", [])
+    helpRebuilt(withWorkspace(shown, { shown.onboarding.workspace with helpOpen = opened }))
+  | None ->
+    let name = String.join(List.prepend(about, "help"), " ")
+    showOverlay(state, name, "help", outputOf(state, "help", about))
 
 
 /// Keyboard reference grouped by screen for the keys command.
@@ -534,7 +540,8 @@ let keysLines(): List<String> =
     row("drag edge", "resize the tree or the right panel")
     row("^b", "branches · m merge · r rebase · x archive")
     row("?", "this page, with nothing typed")
-    row("help⏎", "every command, and what it does")
+    row("help⏎", "every command; click one, or ⏎ on it, for its details")
+    row("home⏎", "this branch, recent commits and branches")
     ""
     heading("The line")
     row("⏎", "run it")
@@ -556,6 +563,8 @@ let keysLines(): List<String> =
     row("^t", "traces of the fn in front; again for older")
     row("p x r", "on a focused trace: pin/unpin, delete or resume")
     row("^x", "edit the item in front")
+    row("tab", "with nothing typed: its links; ↑↓ between them, ⏎ opens one")
+    row("o", "on a focused trace: keep it open as a tab")
     ""
     heading("The packages tree")
     row("C", "show only changed items, or the whole tree again")
@@ -707,19 +716,30 @@ let renderHelp(state: State, help: Peek, body: Cli.UI.Layout.Region): List<Cli.U
     + Cli.UI.Colors.colorize(Cli.UI.Colors.purple, if help.kind == "help" then "? " else "◦ ")
     + Cli.UI.Colors.boldText(help.name)
     + Cli.UI.Colors.dimText(
-      if help.focused then
+      if help.focused && helpLinked(help) then
+        "   ↑↓ links · ⏎ opens · esc back to the line"
+      else if help.focused then
         "   " + place + "↑↓ scroll · esc back to the line"
       else
         "   tab reads it · esc closes")
 
   let drawn = panelRowsAt(help, region.cols)
+  let scroll = panelScroll(help.scroll, List.length(drawn), 0)
   let page =
-    drawn
-    |> List.drop(panelScroll(help.scroll, List.length(drawn), 0))
-    |> List.take(rows)
+    rowsMarked(
+      drawn
+      |> List.drop(scroll)
+      |> List.take(rows),
+      scroll,
+      spotChosen(help, region.cols))
     |> List.map(fun l -> " " + l)
 
   shadedBlock(region, panelShade, List.flatten([ [ title, "" ], page ]))
+
+
+/// The page has links to go between.
+let helpLinked(page: Peek): Bool =
+  List.any(page.lines, fun l -> Bool.not(List.isEmpty(l.links)))
 
 
 /// Show the module's direct declarations together as source in the panel.
@@ -743,7 +763,31 @@ let showModule(state: State, path: List<String>): State =
         else
           line)
 
-  showTextIn(state, path, name, "module", source)
+  let submodules =
+    loadItems(state.branchId, Packages.moduleAt(path))
+    |> List.filter(fun i -> i.isModule)
+    |> List.map(fun i -> i.name)
+
+  let inside =
+    match submodules with
+    | [] -> []
+    | _ ->
+      let refs =
+        submodules
+        |> List.map(fun sub ->
+          let at = List.append(path, sub)
+          (sub, Reference { modules = at, name = String.join(at, "."), kind = "module" }))
+
+      [ PanelLine { text = sectionHeading("modules"), links = [] }
+        wordsLinked("  " + String.join(submodules, "  "), refs)
+        PanelLine { text = "", links = [] } ]
+
+  showTextIn(
+    state,
+    path,
+    name,
+    "module",
+    List.concat(inside, docRefsLinked(state.branchId, path, source)))
 
 
 /// Build a test page from the draft diff, highlighted source and test command.
@@ -1081,9 +1125,12 @@ let renderPanel(state: State, peek: Peek, body: Cli.UI.Layout.Region): List<Cli.
     + Cli.UI.Colors.dimText(mark)
 
   let page =
-    drawn
-    |> List.drop(scroll)
-    |> List.take(rows)
+    rowsMarked(
+      drawn
+      |> List.drop(scroll)
+      |> List.take(rows),
+      scroll,
+      spotChosen(peek, region.cols))
     |> List.indexedMap(fun(i, l) ->
       if i == 0 && above then
         edged(" " + l, "↑")
@@ -1703,6 +1750,8 @@ let runInPanel(state: State, line: String): Option<State> =
   | ["experiment"] -> Some(withLayout(browsing, ScreenLayout.Experiment))
   | ["tour"] -> Some(switchUx(entered, Ux.Tour))
   | ["docs"] -> Some(browserOpened(browsing, BrowserSection.Documentation))
+  | ["docs", topic] when Option.isSome(docTopic(topic)) -> Some(docShown(entered, topic))
+  | ["home"] -> Some(homeOpened(entered))
   | ["builtins"] -> Some(browserOpened(browsing, BrowserSection.Builtins))
   | ["ps"] | ["processes"] -> Some(browserOpened(browsing, BrowserSection.Processes))
   | ["traces"] -> Some(browserOpened(browsing, BrowserSection.Traces))
@@ -1726,6 +1775,7 @@ let runInPanel(state: State, line: String): Option<State> =
     | Some(ref) ->
       Some(editOpened({ entered with onboarding = { entered.onboarding with log = o.log } }, ref))
     | None -> None
+  | ["view", name] when String.startsWith(name, "Builtin.") -> Some(showBuiltin(entered, name))
   | ["view", name] ->
     let path = String.split(name, ".") |> List.filter(fun p -> p != "")
     match referenceAt(state.branchId, path) with
@@ -2064,7 +2114,15 @@ let pageHints(state: State): String =
         ("esc", "back") ])
   else if traceFocused(state) then
     Frame.formatHints(
-      [ ("p", "pin/unpin"), ("x", "delete"), ("r", "resume"), ("←→", "runs"), ("esc", "prompt") ])
+      [ ("p", "pin/unpin")
+        ("x", "delete")
+        ("r", "resume")
+        ("o", "keep as a tab")
+        ("←→", "runs")
+        ("esc", "prompt") ])
+  else if tabFocused(state) then
+    Frame.formatHints(
+      [ ("↑↓", "links"), ("⏎", "open it"), ("⇧←→", "tabs"), ("esc", "back to the line") ])
   else if state.onboarding.tree.focused && workspace.left == LeftTab.BranchesTab then
     Frame.formatHints(
       [ ("⏎", "switch")
@@ -2096,10 +2154,18 @@ let pageHints(state: State): String =
       if Option.isSome(workspace.help) then
         if Option.isSome(traceShown(state)) then
           [ ("←→", "older / newer"), ("esc", "close it") ]
+        else if
+          workspace.help
+          |> Option.map(fun p -> helpLinked(p))
+          |> Option.withDefault(false)
+        then
+          [ ("↑↓ ⏎", "open one"), ("esc", "close it") ]
         else
           [ ("↑↓", "scroll it"), ("esc", "close it") ]
       else if panelUp(state) then
-        [ ("⇧↑↓", "scroll it"), ("esc", "fold it") ]
+        match state.peek with
+        | Some(peek) when helpLinked(peek) -> [ ("⇧↑↓", "scroll it"), ("tab", "its links") ]
+        | _ -> [ ("⇧↑↓", "scroll it"), ("esc", "fold it") ]
       else if Option.isSome(state.peek) then
         [ ("^o", "open the panel") ]
       else if (bodyRegionNow()).cols < treeAwayCols && Bool.not(state.onboarding.tree.focused) then
@@ -2236,8 +2302,15 @@ let handleWorkspaceKeyLayers(
 
   let unbusy = Option.isNone(workspace.form) && Bool.not(workspace.searching)
   let isTrace = Option.isSome(traceShown(state))
+  let linked =
+    match workspace.help with
+    | Some(page) -> helpLinked(page)
+    | None -> false
+
   if Option.isSome(settingsStep) then
     settingsStep
+  else if helpFocused && free && isTrace && keyChar == Some("o") then
+    Some(Step.Continue(traceTabbed(state)))
   else if
     helpFocused && free && isTrace && List.contains([ Some("p"), Some("x"), Some("r") ], keyChar)
   then
@@ -2248,6 +2321,15 @@ let handleWorkspaceKeyLayers(
     // Arrows scroll a focused page. Esc or typing returns focus to the prompt without closing
     // the page.
     match key with
+    | UpArrow when linked -> Some(Step.Continue(helpLinkStepped(state, 0 - 1)))
+    | DownArrow when linked -> Some(Step.Continue(helpLinkStepped(state, 1)))
+    | Enter when linked ->
+      let chosen =
+        workspace.help |> Option.andThen(fun page -> spotChosen(page, panelWidthNow(state)))
+
+      match chosen with
+      | Some(spot) -> Some(Step.Continue(linkTaken(state, spot.target)))
+      | None -> Some(Step.Continue(state))
     | UpArrow -> Some(Step.Continue(helpScrolled(state, 0 - 1)))
     | DownArrow -> Some(Step.Continue(helpScrolled(state, 1)))
     | PageUp -> Some(Step.Continue(helpScrolled(state, 0 - 10)))
@@ -2290,6 +2372,18 @@ let handleWorkspaceKeyLayers(
   then
     // Tab returns to the page if no completion is available.
     Some(Step.Continue(helpPageFocused(state, Keys.ToPane)))
+  else if tabFocused(state) && free then
+    handleTabPageKey(state, key, modifiers, keyChar)
+  else if
+    panelUp(state)
+    && free
+    && key == Cli.Stdin.Key.Key.Tab
+    && o.field.text == ""
+    && List.isEmpty(workspace.completions)
+    && Bool.not(o.tree.focused)
+  then
+    // Tab at an empty line gives the keyboard to the page in front, to go from link to link.
+    Some(Step.Continue(tabPageFocused(state, Keys.ToPane)))
   else if
     modifiers.shift
     && unbusy
@@ -2402,7 +2496,13 @@ let handleWorkspaceMouseOpen(
   | WheelDown when overHelp -> Some(Step.Continue(helpScrolled(state, notches * wheelRows)))
   | WheelUp when overHelp -> Some(Step.Continue(helpScrolled(state, 0 - notches * wheelRows)))
   // Click the page to focus it or click outside to return focus to the prompt.
-  | Left when overHelp -> Some(Step.Continue(helpPageFocused(state, Keys.ToPane)))
+  | Left when overHelp ->
+    let focused = helpPageFocused(state, Keys.ToPane)
+    let panel = panelRegion(state, body)
+    match cellIn(panel, ev) with
+    | Some((row, column)) when row >= 2 ->
+      Some(Step.Continue(pressHelpRow(focused, panel.cols, row - 2, column - 1)))
+    | _ -> Some(Step.Continue(focused))
   | Left when Option.isSome(workspace.help) ->
     let away = helpPageFocused(state, Keys.Away)
     match handleWorkspaceMouseRest(away, ev, notches, region) with

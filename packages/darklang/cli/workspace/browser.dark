@@ -462,7 +462,7 @@ let browserHints(page: BrowserPage): String =
       | Conflicts -> [ ("o", "ours"), ("t", "theirs"), ("a", "acknowledge"), ("tab", "review") ]
       | History -> [ ("tab", "conflicts") ]
       | Traces -> [ ("⏎", "open trace") ]
-      | Documentation -> [ ("tab", "builtins") ]
+      | Documentation -> [ ("⏎", "open beside the line"), ("tab", "builtins") ]
       | Builtins -> [ ("⏎", "open"), ("tab", "docs") ]
       | Processes -> []
 
@@ -535,6 +535,10 @@ let handleBrowserKey(
         builtinTreeKey(state, page, key)
       | Home -> browserPicked(state, page, 0)
       | End -> browserPicked(state, page, List.length(page.matches) - 1)
+      | Enter when page.section == BrowserSection.Documentation ->
+        match item |> Option.andThen(fun row -> selectedDocTopic(row)) with
+        | Some(topic) -> docShown(browserClosed(state), topic.name)
+        | None -> state
       | Enter when page.section == BrowserSection.Traces ->
         match item with
         | Some(run) -> showTrace(browserClosed(state), run.name)

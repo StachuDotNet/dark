@@ -1,0 +1,301 @@
+/// What the panel on the right can hold besides package items: docs pages, commits, a trace kept
+/// open, the home page, and the help page as a tree of commands.
+///
+/// Part of `Darklang.Cli.Workspace`.
+module Darklang.Cli.Workspace
+
+/// Link each of <param words> where it first appears in <param text>, in order.
+let wordsLinked(text: String, words: List<(String * Reference)>): PanelLine =
+  let plain = Cli.Tui.Text.stripSgr(text)
+  let (links, _) =
+    words
+    |> List.fold(([], 0), fun((links, from), (word, target)) ->
+      match String.indexOf(String.dropFirst(plain, from), word) with
+      | Some(i) ->
+        let start = from + i
+        let end_ = start + String.length(word)
+        (List.append(links, PanelLink { start = start, end_ = end_, target = target }), end_)
+      | None -> (links, from))
+
+  PanelLine { text = text, links = links }
+
+
+let pageRef(kind: String, name: String): Reference =
+  Reference { modules = [], name = name, kind = kind }
+
+
+// ── docs and commits ──
+
+/// The docs topic named, or aliased, <param name>.
+let docTopic(name: String): Option<Docs.Command.Topics.DocTopic> =
+  Docs.Command.Topics.allTopics()
+  |> List.findFirst(fun t -> t.name == name || List.contains(t.aliases, name))
+
+
+let docShown(state: State, name: String): State =
+  match docTopic(name) with
+  | Some(topic) ->
+    showText(state, "docs " + topic.name, "docs", String.splitOnNewline(topic.content()))
+  | None ->
+    { state with
+        message = "No docs page called " + name + ". `docs` lists them."
+        messageKind = MessageKind.Refused }
+
+
+let commitShown(state: State, hash: String): State =
+  let message =
+    SCM.Commits.byHashPrefix(hash)
+    |> Option.map(fun c -> c.message)
+    |> Option.withDefault("")
+
+  let lines =
+    String.splitOnNewline(
+      commitSummary(state.branchId, hash, String.first(hash, 8) + "  " + message))
+
+  showText(state, String.first(hash, 8), "commit", lines)
+
+
+/// Open the branches list on the branch with id <param id>.
+let branchPicked(state: State, id: String): State =
+  let opened = branchesOpened(state)
+  let wanted = Uuid.parse(id) |> Result.toOption
+  let at =
+    branchListRows(opened)
+    |> List.findFirstIndex(fun b -> Some(b.id) == wanted && b.detail != "new")
+    |> Option.withDefault(opened.onboarding.workspace.branchAt)
+
+  withWorkspace(opened, { opened.onboarding.workspace with branchAt = at })
+
+
+// ── home ──
+
+/// How many commits and branches the home page lists.
+val homeShown = 6
+
+
+let agoText(ts: String): String =
+  match DateTime.parse(ts) with
+  | Ok(d) -> ago(d)
+  | Error(_) -> ""
+
+
+/// The home page: this branch and what is waiting on it, the latest commits and the open
+/// branches. Commits and branches are links.
+let homeLines(state: State): List<PanelLine> =
+  let dim(s: String): String = Cli.UI.Colors.dimText(s)
+  let scm = state.scmStatus
+  let here =
+    Cli.UI.Colors.boldText(scm.branchName)
+    + dim(
+      if scm.changed == 0 then
+        "  nothing uncommitted"
+      else
+        "  " + Text.plural(scm.changed, "uncommitted change") + " · ^r reviews them")
+    + (if List.isEmpty(scm.conflicts) then
+         ""
+       else
+         Cli.UI.Colors.colorize(
+           Cli.UI.Colors.yellow,
+           "  " + Text.plural(List.length(scm.conflicts), "conflict")))
+
+  let commits =
+    SCM.Commits.recent(homeShown)
+    |> List.map(fun c ->
+      let short = String.first(c.hash, 8)
+      panelLabel(
+        "  ",
+        short,
+        "  " + Text.oneLineAt(44, c.message) + dim("  " + agoText(c.originTs)),
+        pageRef("commit", c.hash)))
+
+  let branches =
+    branchChoices(state.branchId)
+    |> List.take(homeShown)
+    |> List.map(fun b ->
+      panelLabel(
+        "  ",
+        b.name,
+        (if b.detail == "current" then dim("  ← here") else ""),
+        pageRef("branch", display(b.id))))
+
+  List.flatten(
+    [ panelLines([ here, "", sectionHeading("recent commits") ])
+      if List.isEmpty(commits) then panelLines([ dim("  none yet") ]) else commits
+      panelLines([ "", sectionHeading("branches") ])
+      branches
+      panelLines(
+        [ ""
+          sectionHeading("start here")
+          dim("  tour⏎ a guided tour · docs⏎ the docs · ? keys") ]) ])
+
+
+let homeOpened(state: State): State =
+  showTextIn(state, [], "home", "home", homeLines(state))
+
+
+/// Terminals at least this wide start with the home tab open. Narrower ones start on the line
+/// alone, since the panel would squeeze it.
+val homeStartCols = 120
+
+
+let homeAtStart(state: State): State =
+  let (cols, _rows) = Terminal.getSize()
+  if cols >= homeStartCols then homeOpened(state) else state
+
+
+// ── a trace kept open ──
+
+/// Keep the trace on show as a tab of its own, beside the item pages.
+let traceTabbed(state: State): State =
+  match state.onboarding.workspace.help with
+  | Some(page) when page.kind == "trace" ->
+    panelOpened(helpClosed(state), { page with focused = false, link = -1 })
+  | _ -> state
+
+
+/// The id of the trace in the front tab while it is still going.
+let traceTabGoing(state: State): Option<String> =
+  match state.peek with
+  | Some(peek) when panelUp(state) && peek.kind == "trace" ->
+    let id = String.dropFirst(peek.name, String.length("trace "))
+    match TraceVerbs.find(id) with
+    | Ok(trace)
+      when trace.status == Tracing.Status.Running || trace.status == Tracing.Status.Suspended ->
+      Some(id)
+    | _ -> None
+  | _ -> None
+
+
+/// Re-read a trace tab that is still going, keeping its place.
+let traceTabTick(state: State): State =
+  match traceTabGoing(state), state.peek with
+  | Some(id), Some(peek) ->
+    let width = max(20, (Cli.UI.Box.inner(panelRegion(state, bodyRegionNow()))).cols - 1)
+    let lines =
+      tracePageLines(
+        state,
+        BodyItem { name = id, kind = "trace", isModule = false, desc = "" },
+        width)
+
+    { state with peek = Some({ peek with lines = panelLines(lines) }) }
+  | _ -> state
+
+
+// ── help as a tree ──
+
+/// The help page: each group of commands on a row, folded shut until it is opened. An open group
+/// says what each of its commands does, and an open command shows its whole help.
+let helpTree(state: State, opened: List<String>): List<PanelLine> =
+  let dim(s: String): String = Cli.UI.Colors.dimText(s)
+  let cyan(s: String): String = Cli.UI.Colors.colorize(Cli.UI.Colors.cyan, s)
+  let isOpen(key: String): Bool = List.contains(opened, key)
+  let mark(key: String): String = dim(if isOpen(key) then "▾ " else "▸ ")
+  let fold(key: String): Reference = pageRef("helpfold", key)
+  let commands = Registry.allCommands()
+  let described(name: String): String =
+    List.findFirst(commands, fun c -> c.name == name)
+    |> Option.map(fun c -> c.description)
+    |> Option.withDefault("")
+
+  let groups =
+    Registry.groupKeys
+    |> List.filterMap(fun((key, title)) ->
+      Registry.commandGroups()
+      |> List.findFirst(fun((name, _)) -> name == title)
+      |> Option.map(fun((_, names)) -> (key, title, names)))
+
+  let entries =
+    groups
+    |> listFlatMap(fun((key, title, names)) ->
+      let groupKey = "group:" + key
+      let heading = mark(groupKey) + sectionHeading(Text.padEndToWidth(key, 12)) + "  "
+      if isOpen(groupKey) then
+        let rows =
+          names
+          |> listFlatMap(fun name ->
+            let cmdKey = "cmd:" + name
+            let row =
+              wordsLinked(
+                "    " + mark(cmdKey) + cyan(Text.padEndToWidth(name, 14)) + "  " + described(name),
+                [ (name, fold(cmdKey)) ])
+
+            if isOpen(cmdKey) then
+              // its first line is the description the row already shows
+              let text =
+                String.splitOnNewline(Registry.commandHelpText(name, classicState(state)))
+                |> List.dropWhile(fun l -> l == described(name))
+                |> List.map(fun l -> if l == "" then "" else "        " + l)
+
+              List.flatten([ [ row ], panelLines(text), panelLines([ "" ]) ])
+            else
+              [ row ])
+
+        List.prepend(rows, wordsLinked(heading + dim(title), [ (key, fold(groupKey)) ]))
+      else
+        [ wordsLinked(
+            heading + String.join(List.map(names, cyan), dim(", ")),
+            List.prepend(
+              names |> List.map(fun n -> (n, fold("cmd:" + n))),
+              (key, fold(groupKey)))) ])
+
+  List.flatten(
+    [ panelLines(
+        [ dim("Workflow: fn Me.Demo.f <body> → eval 'Me.Demo.f(2)' → status → commit"), "" ])
+
+      entries
+      panelLines(
+        [ ""
+          dim("Click a group or a command to open it, or tab, then ↑↓ and ⏎.")
+          dim("`help all` lists everything; `docs` has the rest.") ]) ])
+
+
+/// The group <param name> belongs to, as `help <group>` names it.
+let helpGroupOf(name: String): Option<String> =
+  Registry.groupKeys
+  |> List.findFirst(fun((_key, title)) ->
+    Registry.commandGroups()
+    |> List.any(fun((t, names)) -> t == title && List.contains(names, name)))
+  |> Option.map(fun((key, _)) -> key)
+
+
+/// What `help <about>` opens on the tree, or None when it is not a group or a command there.
+let helpOpenedFor(about: List<String>): Option<List<String>> =
+  match about with
+  | [] -> Some([])
+  | [word] ->
+    if List.any(Registry.groupKeys, fun((key, _)) -> key == word) then
+      Some([ "group:" + word ])
+    else
+      helpGroupOf(word) |> Option.map(fun g -> [ "group:" + g, "cmd:" + word ])
+  | _ -> None
+
+
+/// Rebuild the help tree for what is open now, keeping its place.
+let helpRebuilt(state: State): State =
+  let workspace = state.onboarding.workspace
+  match workspace.help with
+  | Some(page) when page.name == "help" ->
+    let lines = helpTree(state, workspace.helpOpen)
+    withWorkspace(state, { workspace with help = Some({ page with lines = lines }) })
+  | _ -> state
+
+
+/// Fold the help group or command <param key> open, or shut again. Opening a command opens its
+/// group too.
+let helpFolded(state: State, key: String): State =
+  let workspace = state.onboarding.workspace
+  let opened =
+    if List.contains(workspace.helpOpen, key) then
+      workspace.helpOpen |> List.filter(fun k -> k != key)
+    else
+      let group =
+        if String.startsWith(key, "cmd:") then
+          helpGroupOf(String.dropFirst(key, 4))
+          |> Option.map(fun g -> [ "group:" + g ])
+          |> Option.withDefault([])
+        else
+          []
+
+      List.unique(List.flatten([ workspace.helpOpen, group, [ key ] ]))
+
+  helpRebuilt(withWorkspace(state, { workspace with helpOpen = opened }))

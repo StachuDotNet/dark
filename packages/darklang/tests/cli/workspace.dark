@@ -1371,7 +1371,7 @@ test workspaceHelpIsItsOwnPage =
       // A help command uses the same overlay.
       (Cli.Workspace.runInPanel(withTab, "help branch")
        |> Option.map(fun s -> (helpName(s), names(s))))
-      |> Test.equal(Some((Some("help branch"), [ "Me.Shop" ])))
+      |> Test.equal(Some((Some("help"), [ "Me.Shop" ])))
 
       // A question mark toggles the keys page at an empty prompt and inserts text otherwise.
       (key(there, Cli.Stdin.Key.Key.Oem1, Some("?"))
@@ -3337,3 +3337,243 @@ test workspaceMoveEndsLostDrag =
 
       Cli.Workspace.sideWidths(moved, 200)
       |> Test.equal(Cli.Workspace.sideWidths(shown, 200)) ])
+
+
+// Tab at an empty line gives the page in front the keyboard, ↓ picks the first link, ⏎ opens it
+// in a tab of its own with the keyboard still on the page, and esc gives it back to the line.
+test panelLinksFromTheKeyboard =
+  let there =
+    Cli.Workspace.switchUx(workspaceState(), Cli.Workspace.Ux.Workspace)
+
+  let mods =
+    Cli.Stdin.Modifiers.Modifiers { alt = false, ctrl = false, shift = false }
+
+  let press(
+    s: Cli.Workspace.State,
+    key: Cli.Stdin.Key.Key)
+    : Cli.Workspace.State =
+    match Cli.Workspace.handleWorkspaceKey(s, key, mods, None) with
+    | Some(Continue(next)) -> next
+    | _ -> s
+
+  let target =
+    Cli.Workspace.Reference
+      { modules = [ "Darklang", "Stdlib", "Option" ]
+        name = "isNone"
+        kind = "fn" }
+
+  let shown =
+    Cli.Workspace.showTextIn(
+      there,
+      [],
+      "page",
+      "docs",
+      [ Cli.Workspace.PanelLine { text = "no link here", links = [] }
+        Cli.Workspace.panelLabel("  see ", "isNone", " for more", target) ])
+
+  let focused = press(shown, Cli.Stdin.Key.Key.Tab)
+  let onLink = press(focused, Cli.Stdin.Key.Key.DownArrow)
+  let opened = press(onLink, Cli.Stdin.Key.Key.Enter)
+  let marked =
+    onLink.peek
+    |> Option.map(fun p ->
+      Cli.Workspace.rowsMarked(
+        Cli.Workspace.panelRowsAt(p, 60),
+        0,
+        Cli.Workspace.spotChosen(p, 60)))
+    |> Option.withDefault([])
+
+  Test.all(
+    [ Cli.Workspace.tabFocused(focused) |> Test.equal(true)
+
+      (onLink.peek |> Option.map(fun p -> p.link)) |> Test.equal(Some(0))
+
+      (marked |> List.map(fun l -> Cli.Tui.Text.stripSgr(l)))
+      |> Test.equal([ "no link here", "  see isNone for more" ])
+
+      (List.getAt(marked, 1)
+       |> Option.map(fun l -> String.contains(l, "\e[7m")))
+      |> Test.equal(Some(true))
+
+      (opened.peek |> Option.map(fun p -> (p.name, p.kind)))
+      |> Test.equal(Some(("isNone", "fn")))
+
+      List.length(Cli.Workspace.panelTabs(opened)) |> Test.equal(2)
+
+      Cli.Workspace.tabFocused(opened) |> Test.equal(true)
+
+      Cli.Workspace.tabFocused(press(opened, Cli.Stdin.Key.Key.Escape))
+      |> Test.equal(false) ])
+
+
+// A link that wraps counts on the row it starts on, at its column there.
+test panelSpotsFollowWrapping =
+  let target =
+    Cli.Workspace.Reference { modules = [], name = "x", kind = "docs" }
+
+  let long = String.repeat("word ", 10)
+  let page =
+    Cli.Workspace.newPage(
+      [],
+      "p",
+      "docs",
+      [ Cli.Workspace.panelLabel(long, "linked", "", target) ])
+
+  let spots = Cli.Workspace.panelSpots(page, 33)
+  let rows = Cli.Workspace.panelRowsAt(page, 33)
+  Test.all(
+    [ List.length(spots) |> Test.equal(1)
+
+      (List.head(spots)
+       |> Option.andThen(fun s ->
+         List.getAt(rows, s.row)
+         |> Option.map(fun r ->
+           String.slice(Cli.Tui.Text.stripSgr(r), s.from, s.upTo)
+           |> Result.withDefault(""))))
+      |> Test.equal(Some("linked")) ])
+
+
+// `<fn x>` in a doc comment links to the item it names.
+test docCommentRefsLink =
+  let there =
+    Cli.Workspace.switchUx(workspaceState(), Cli.Workspace.Ux.Workspace)
+
+  let lines =
+    Cli.Workspace.docRefsLinked(
+      there.branchId,
+      [ "Darklang", "Stdlib", "Option" ],
+      Cli.Workspace.panelLines([ "/// like <fn isSome>, but not" ]))
+
+  (lines
+   |> List.head
+   |> Option.map(fun l ->
+     l.links |> List.map(fun k -> (k.start, k.end_, k.target.name))))
+  |> Test.equal(Some([ (13, 19, "isSome") ]))
+
+
+// Help is a tree: groups fold open to say what each command does, and a command folds open to
+// its whole help. `help <group>` and `help <command>` open on theirs.
+test helpIsATreeOfCommands =
+  let there =
+    Cli.Workspace.switchUx(workspaceState(), Cli.Workspace.Ux.Workspace)
+
+  let text(s: Cli.Workspace.State): String =
+    s.onboarding.workspace.help
+    |> Option.map(fun p ->
+      Cli.Tui.Text.stripSgr(
+        String.join(List.map(p.lines, fun l -> l.text), "\n")))
+    |> Option.withDefault("")
+
+  let help = Cli.Workspace.showHelp(there, [])
+  let targets =
+    help.onboarding.workspace.help
+    |> Option.map(fun p ->
+      p.lines
+      |> List.map(fun l -> l.links)
+      |> List.flatten
+      |> List.map(fun l -> l.target.name))
+    |> Option.withDefault([])
+
+  let fnSays =
+    Cli.Registry.allCommands()
+    |> List.findFirst(fun c -> c.name == "fn")
+    |> Option.map(fun c -> c.description)
+    |> Option.withDefault("?")
+
+  let fold =
+    Cli.Workspace.Reference
+      { modules = [], name = "group:writing", kind = "helpfold" }
+
+  let writing = Cli.Workspace.followPanelLink(help, fold)
+  let shut = Cli.Workspace.followPanelLink(writing, fold)
+  let commit = Cli.Workspace.showHelp(there, [ "commit" ])
+  Test.all(
+    [ String.contains(text(help), "▸ writing") |> Test.equal(true)
+
+      String.contains(text(help), fnSays) |> Test.equal(false)
+
+      List.contains(targets, "cmd:fn") |> Test.equal(true)
+
+      String.contains(text(writing), fnSays) |> Test.equal(true)
+
+      String.contains(
+        text(Cli.Workspace.showHelp(there, [ "writing" ])),
+        fnSays)
+      |> Test.equal(true)
+
+      commit.onboarding.workspace.helpOpen
+      |> Test.equal([ "group:committing", "cmd:commit" ])
+
+      // folding it again shuts it
+      shut.onboarding.workspace.helpOpen |> Test.equal([]) ])
+
+
+// A value whose result reads differently from its source shows both; a literal shows once.
+test valuePageShowsComputedResult =
+  let there =
+    Cli.Workspace.switchUx(workspaceState(), Cli.Workspace.Ux.Workspace)
+
+  let headed(modules: List<String>, name: String): Bool =
+    let shown =
+      Cli.Workspace.showItem(
+        there,
+        Cli.Workspace.Reference
+          { modules = modules, name = name, kind = "val" })
+
+    shown.peek
+    |> Option.map(fun p ->
+      List.any(p.lines, fun l -> Cli.Tui.Text.stripSgr(l.text) == "value"))
+    |> Option.withDefault(false)
+
+  Test.all(
+    [ headed([ "Darklang", "Stdlib", "Float64" ], "negativeInfinity")
+      |> Test.equal(true)
+
+      headed([ "Darklang", "Cli", "Workspace" ], "peekPct")
+      |> Test.equal(false) ])
+
+
+// Docs pages, builtins, modules and the home page open as tabs of the panel.
+test panelHoldsDocsBuiltinsAndHome =
+  let there =
+    Cli.Workspace.switchUx(workspaceState(), Cli.Workspace.Ux.Workspace)
+
+  let tab(s: Cli.Workspace.State): Option<(String * String)> =
+    s.peek |> Option.map(fun p -> (p.name, p.kind))
+
+  let topic =
+    Cli.Docs.Command.Topics.allTopics()
+    |> List.head
+    |> Option.map(fun t -> t.name)
+    |> Option.withDefault("?")
+
+  let home = Cli.Workspace.homeOpened(there)
+  let stdlib = Cli.Workspace.showModule(there, [ "Darklang", "Stdlib" ])
+  let subLinks =
+    stdlib.peek
+    |> Option.map(fun p ->
+      p.lines
+      |> List.map(fun l -> l.links)
+      |> List.flatten
+      |> List.filter(fun l -> l.target.kind == "module"))
+    |> Option.withDefault([])
+
+  Test.all(
+    [ tab(Cli.Workspace.docShown(there, topic))
+      |> Test.equal(Some(("docs " + topic, "docs")))
+
+      (Cli.Workspace.runInPanel(there, "view Builtin.printLine")
+       |> Option.andThen(fun s -> tab(s)))
+      |> Test.equal(Some(("Builtin.printLine", "builtin")))
+
+      tab(home) |> Test.equal(Some(("home", "home")))
+
+      (home.peek
+       |> Option.map(fun p ->
+         List.any(p.lines, fun l ->
+           Cli.Tui.Text.stripSgr(l.text) == "branches")))
+      |> Test.equal(Some(true))
+
+      List.any(subLinks, fun l ->
+        l.target.modules == [ "Darklang", "Stdlib", "List" ])
+      |> Test.equal(true) ])

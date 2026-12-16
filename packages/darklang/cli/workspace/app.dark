@@ -22,6 +22,7 @@
 ///   render.dark             scrollable lines, titled panes and the selection row
 ///   peek.dark               the side panel's pages for referenced items
 ///   panel-links.dark        follow references from the side panel
+///   open.dark               docs, commits, home, kept traces and help as a tree in the panel
 ///   runs.dark               recorded runs: replay, values beside calls, trace pages
 ///   authoring.dark          saving a declaration written in the editor or a form
 ///   workspace.dark          the workspace itself: search, completions, history and panel tabs
@@ -109,7 +110,10 @@ let component(): Component.Component<State> =
            else if state.ux == Ux.Workspace && state.onboarding.workspace.pending then
              // Wait for a pause in typing before searching the store.
              Some(searchPauseMs)
-           else if state.ux == Ux.Workspace && Option.isSome(frontRef(state)) then
+           else if
+             state.ux == Ux.Workspace
+             && (Option.isSome(frontRef(state)) || Option.isSome(traceTabGoing(state)))
+           then
              // Watch the visible function for new runs from any process using this store.
              Some(runsWatchMs)
            else if state.onboarding.serving != "" then
@@ -125,7 +129,7 @@ let component(): Component.Component<State> =
              SCM.PackageOps.onBranch(state.branchId, fun () ->
                match state.onboarding.workspace.browser with
                | Some(page) when page.section == BrowserSection.Processes -> browserReloaded(state, page)
-               | _ -> runsTick(searchTick(state)))
+               | _ -> traceTabTick(runsTick(searchTick(state))))
            else
              aiTick(state))
       save = Component.noSave
@@ -215,7 +219,7 @@ let launch(cliState: AppState, _args: List<String>, startIn: Ux, layout: ScreenL
     let state = initialStateFrom(branchId, cliState.accountID, instanceName, draft)
     let state = switchUx(withLayout(state, layout), startIn)
     // only reached with a terminal, so scripts and agents never see the hint
-    let state = if startIn == Ux.Workspace then tourHinted(state) else state
+    let state = if startIn == Ux.Workspace then homeAtStart(tourHinted(state)) else state
 
     // Launching is what enters the alternate screen and paints the first frame; from here on the renderer
     // diffs, so a keystroke rewrites the rows that changed rather than clearing and repainting.

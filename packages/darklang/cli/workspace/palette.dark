@@ -58,6 +58,7 @@ let paletteRows(state: State): List<PaletteRow> =
         "what is uncommitted, its diff and tests; commit",
         paletteCtrl(Cli.Stdin.Key.Key.R))
 
+      row("home", "", "this branch, recent commits and branches", PaletteDo.Run("home"))
       row("history", "", "commit history across branches", PaletteDo.Browse(BrowserSection.History))
       row(
         "conflicts",

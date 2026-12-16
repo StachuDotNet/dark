@@ -130,7 +130,10 @@ type Peek =
     collapsed: Bool
 
     /// The pane has keyboard focus. A folded pane cannot take focus.
-    focused: Bool }
+    focused: Bool
+
+    /// The link the keyboard is on, counted over the page's links as drawn, or -1 for none.
+    link: Int64 }
 
 
 let newPage(modules: List<String>, name: String, kind: String, lines: List<PanelLine>): Peek =
@@ -141,7 +144,8 @@ let newPage(modules: List<String>, name: String, kind: String, lines: List<Panel
       lines = lines
       scroll = 0
       collapsed = false
-      focused = false }
+      focused = false
+      link = -1 }
 
 
 /// What the window is showing: the workspace, or the tour (`dark tour`).
@@ -651,6 +655,9 @@ type WorkspaceState =
 
     /// Help and trace pages cover the panel without changing its tabs.
     help: Option<Peek>
+
+    /// Help groups and commands folded open, by name.
+    helpOpen: List<String>
 
     /// Settings overlay for the side panel.
     settings: Option<SettingsPage>

@@ -150,4 +150,253 @@ let followPanelLink(state: State, ref: Reference): State =
     | "primitive" -> showPrimitive(state, ref.name)
     | "builtin" -> showBuiltin(state, ref.name)
     | "test" -> showTest(state, List.append(ref.modules, ref.name))
+    | "module" -> showModule(state, ref.modules)
+    | "docs" -> docShown(state, ref.name)
+    | "commit" -> commitShown(state, ref.name)
+    | "branch" -> branchPicked(state, ref.name)
+    | "helpfold" -> helpFolded(state, ref.name)
     | _ -> showItem(state, ref)
+
+
+// ── links from the keyboard ──
+
+/// A link as drawn: its row on the wrapped page, its characters on that row and where it leads.
+type PanelSpot =
+  { row: Int64
+    from: Int64
+    upTo: Int64
+    target: Reference }
+
+
+/// The links on <param page> wrapped to <param width>, in reading order. A link split by wrapping
+/// counts on the row it starts on.
+let panelSpots(page: Peek, width: Int64): List<PanelSpot> =
+  panelRowsWith(page, width, fun(line, text, offset) -> (line, text, offset))
+  |> List.indexedMap(fun(row, (line, text, offset)) ->
+    let plain = Cli.Tui.Text.stripSgr(text)
+    let lead = String.length(plain) - String.length(String.trimStart(plain))
+    line.links
+    |> List.filterMap(fun span ->
+      let from = span.start - offset
+      if from >= lead && from < String.length(plain) then
+        Some(
+          PanelSpot
+            { row = row
+              from = from
+              upTo = min(String.length(plain), span.end_ - offset)
+              target = span.target })
+      else
+        None))
+  |> List.flatten
+
+
+/// The link the keyboard is on, while the page has the keyboard.
+let spotChosen(page: Peek, width: Int64): Option<PanelSpot> =
+  if page.focused && page.link >= 0 then
+    List.getAt(panelSpots(page, width), page.link)
+  else
+    None
+
+
+/// Underline <param row> from character <param from> to <param upTo>, in reverse as well.
+let spotMarked(row: String, from: Int64, upTo: Int64): String =
+  let on = "\e[4m\e[7m"
+  let off = "\e[24m\e[27m"
+  let (head, rest, _color) = splitStyled(row, from)
+  let (word, tail, _last) = splitStyled(rest, upTo - from)
+  head + on + String.replaceAll(word, Cli.UI.Colors.reset, Cli.UI.Colors.reset + on) + off + tail
+
+
+/// <param rows> as drawn from page row <param first>, with the chosen link marked.
+let rowsMarked(rows: List<String>, first: Int64, chosen: Option<PanelSpot>): List<String> =
+  match chosen with
+  | None -> rows
+  | Some(spot) ->
+    rows
+    |> List.indexedMap(fun(i, row) ->
+      if first + i == spot.row then spotMarked(row, spot.from, spot.upTo) else row)
+
+
+/// Move the keyboard's link by <param by>, scrolling to keep it in view. With no link that way,
+/// scroll instead. <param shown> rows are on screen at once.
+let linkStepped(page: Peek, width: Int64, shown: Int64, by: Int64): Peek =
+  let spots = panelSpots(page, width) |> List.indexedMap(fun(i, s) -> (i, s))
+  let total = List.length(panelRowsAt(page, width))
+  let scroll = panelScroll(page.scroll, total, 0)
+  let next =
+    if page.link < 0 || page.link >= List.length(spots) then
+      // from nowhere, start with the first link on screen
+      let onScreen = spots |> List.filter(fun((_i, s)) -> s.row >= scroll && s.row < scroll + shown)
+      if by > 0 then List.head(onScreen) else List.last(onScreen)
+    else
+      List.getAt(spots, page.link + by)
+
+  match next with
+  | Some((i, s)) ->
+    let kept =
+      if s.row < scroll then
+        s.row
+      else if s.row >= scroll + shown then
+        s.row - shown + 1
+      else
+        scroll
+
+    { page with link = i, scroll = kept }
+  | None -> { page with scroll = panelScroll(scroll, total, by) }
+
+
+/// The link under <param column> of row <param row> on screen.
+let spotAt(page: Peek, width: Int64, row: Int64, column: Int64): Option<Reference> =
+  let rows = panelRowsAt(page, width)
+  let at = row + panelScroll(page.scroll, List.length(rows), 0)
+  match List.getAt(rows, at) with
+  | None -> None
+  | Some(text) ->
+    let i = Cli.Tui.Text.indexAtColumn(Cli.Tui.Text.stripSgr(text), column)
+    panelSpots(page, width)
+    |> List.findFirst(fun s -> s.row == at && s.from <= i && i < s.upTo)
+    |> Option.map(fun s -> s.target)
+
+
+/// Width of the panel as it is drawn now.
+let panelWidthNow(state: State): Int64 =
+  (panelRegion(state, bodyRegionNow())).cols
+
+
+/// Rows of the panel's page area.
+let panelRowsShown(state: State): Int64 =
+  max(1, (panelRegion(state, bodyArea(state, bodyRegionNow()))).rows - 2)
+
+
+/// The page in front has the keyboard.
+let tabFocused(state: State): Bool =
+  match state.peek with
+  | Some(peek) -> panelUp(state) && peek.focused
+  | None -> false
+
+
+/// Give the keyboard to the page in front, or back to the line.
+let tabPageFocused(state: State, keys: Keys): State =
+  match state.peek with
+  | Some(peek) -> { state with peek = Some({ peek with focused = keys == Keys.ToPane, link = -1 }) }
+  | None -> state
+
+
+/// Follow <param target> from a page that had the keyboard, keeping the keyboard on the page
+/// that opens.
+let linkTaken(state: State, target: Reference): State =
+  let next = followPanelLink(state, target)
+  match target.kind, next.peek with
+  | "helpfold", _ -> next
+  | "branch", _ -> next
+  | _, Some(peek) when Option.isNone(next.onboarding.workspace.help) ->
+    { next with peek = Some({ peek with focused = true, link = -1 }) }
+  | _ -> next
+
+
+/// Keys for the page in front while it has the keyboard: ↑↓ go from link to link, ⏎ opens one,
+/// esc or tab give the keyboard back to the line, and typing goes there too.
+let handleTabPageKey(
+  state: State,
+  key: Cli.Stdin.Key.Key,
+  modifiers: Cli.Stdin.Modifiers.Modifiers,
+  keyChar: Option<String>)
+  : Option<Step> =
+  match state.peek with
+  | None -> None
+  | Some(peek) ->
+    let width = panelWidthNow(state)
+    let shown = panelRowsShown(state)
+    let stepped(by: Int64): Option<Step> =
+      Some(Step.Continue({ state with peek = Some(linkStepped(peek, width, shown, by)) }))
+
+    match key with
+    | LeftArrow when modifiers.shift -> Some(Step.Continue(tabStepped(state, 0 - 1)))
+    | RightArrow when modifiers.shift -> Some(Step.Continue(tabStepped(state, 1)))
+    | UpArrow -> stepped(0 - 1)
+    | DownArrow -> stepped(1)
+    | PageUp -> Some(Step.Continue(panelScrolled(state, peek, 0 - shown)))
+    | PageDown -> Some(Step.Continue(panelScrolled(state, peek, shown)))
+    | Enter ->
+      match spotChosen(peek, width) with
+      | Some(spot) -> Some(Step.Continue(linkTaken(state, spot.target)))
+      | None -> Some(Step.Continue(state))
+    | Escape | Tab -> Some(Step.Continue(tabPageFocused(state, Keys.Away)))
+    | _ ->
+      match keyChar with
+      | Some(ch) when ch != "" ->
+        let away = tabPageFocused(state, Keys.Away)
+        match Cli.UI.TextField.handleTextKey(
+                away.onboarding.field,
+                Cli.UI.Widget.press(key, modifiers, keyChar)) with
+        | Some(field) ->
+          Some(Step.Continue({ away with onboarding = { away.onboarding with field = field } }))
+        | None -> Some(Step.Continue(away))
+      | _ -> None
+
+
+/// Move the keyboard's link on the help page by <param by>.
+let helpLinkStepped(state: State, by: Int64): State =
+  match state.onboarding.workspace.help with
+  | Some(help) ->
+    let page = linkStepped(help, panelWidthNow(state), panelRowsShown(state), by)
+    withWorkspace(state, { state.onboarding.workspace with help = Some(page) })
+  | None -> state
+
+
+/// Remember the link under a press on the help page, so a click without a drag follows it.
+let pressHelpRow(state: State, width: Int64, row: Int64, column: Int64): State =
+  match state.onboarding.workspace.help, state.selection with
+  | Some(help), Some(sel) ->
+    match spotAt(help, width, row, column) with
+    | Some(link) -> { state with selection = Some({ sel with panelLink = Some(link) }) }
+    | None -> state
+  | _ -> state
+
+
+// ── doc comments ──
+
+/// The `<fn x>` and `<type x>` references in doc comments, linked to the item the name means
+/// from inside <param modules>: the nearest module out that has it, and `Stdlib.` is Darklang's.
+let docRefsLinked(branchId: Uuid, modules: List<String>, lines: List<PanelLine>): List<PanelLine> =
+  let resolve(name: String): Option<Reference> =
+    let path = String.split(name, ".")
+    let outward =
+      (List.checkedRange(0, List.length(modules)) |> Result.withDefault([]))
+      |> List.reverse
+      |> List.map(fun n -> List.concat(List.take(modules, n), path))
+
+    List.append(outward, List.prepend(path, "Darklang"))
+    |> List.findFirst(fun p -> Option.isSome(referenceAt(branchId, p)))
+    |> Option.andThen(fun p -> referenceAt(branchId, p))
+
+  let refsIn(plain: String, opener: String): List<PanelLink> =
+    let rec(from: Int64, guard: Int64): List<PanelLink> =
+      match String.indexOf(String.dropFirst(plain, from), opener) with
+      | Some(i) when guard > 0 ->
+        let start = from + i + String.length(opener)
+        let rest = String.dropFirst(plain, start)
+        match String.indexOf(rest, ">") with
+        | Some(n) when n > 0 ->
+          let found =
+            resolve(String.slice(rest, 0, n) |> Result.withDefault(""))
+            |> Option.map(fun target ->
+              PanelLink { start = start, end_ = start + n, target = target })
+
+          let later = rec(start + n, guard - 1)
+          match found with
+          | Some(link) -> List.prepend(later, link)
+          | None -> later
+        | _ -> []
+      | _ -> []
+
+    rec(0, 20)
+
+  lines
+  |> List.map(fun line ->
+    let plain = Cli.Tui.Text.stripSgr(line.text)
+    if String.contains(plain, "<fn ") || String.contains(plain, "<type ") then
+      { line with
+          links = List.flatten([ line.links, refsIn(plain, "<fn "), refsIn(plain, "<type ") ]) }
+    else
+      line)
