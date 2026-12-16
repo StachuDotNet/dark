@@ -83,6 +83,22 @@ type RequestError =
   /// going out without the credential.
   | BadOrigin(String)
 
+  /// A secret header's secret (<fn Middleware.secretHeader>) has no value on this machine.
+  | SecretUnset(secret: String)
+
+  /// A secret header's secret may not be sent to the request's host: its declaration lists
+  /// other hosts.
+  | SecretNotDeclared(secret: String, host: String, declared: List<String>)
+
+  /// The secret's declaration lists the host, but its value was set before it did.
+  | SecretSetBefore(secret: String, version: Int64, host: String)
+
+  /// The version of a secret the request names is no longer kept on this machine.
+  | SecretNotKept(secret: String, version: Int64)
+
+  /// A secret may not be sent to the host the request goes to first.
+  | SecretNotAllowed(secret: String, host: String)
+
 
 // TODO: move this into a RequestError module, along with the type
 let toString(e: RequestError): String =
@@ -125,6 +141,14 @@ let toString(e: RequestError): String =
   | BadJson(e) -> display(e)
   | BadOrigin(origin) ->
     $"`{origin}` is not an origin; headerFor and bearer take a url such as https://api.example.com"
+  | SecretUnset(name) -> $"{name} has no value on this machine. Set it: dark secrets set {name}"
+  | SecretNotDeclared(name, host, declared) ->
+    let listed = String.join(declared, ", ")
+    $"{name} may not be sent to {host}. Its declaration lists: {listed}"
+  | SecretSetBefore(name, version, host) ->
+    $"{name} v{display(version)} was set before its declaration listed {host}. To send it there, set it again: dark secrets set {name}"
+  | SecretNotKept(name, version) -> $"{name} v{display(version)} is no longer kept on this machine"
+  | SecretNotAllowed(name, host) -> $"{name} may not be sent to {host}"
 
 
 impl Display for RequestError =
@@ -294,12 +318,26 @@ let __retryArgs(req: Request): (Int64 * Int64) =
   | None -> (0, 0)
 
 
-/// What the host needs of each secret header: the secret's name, the hosts it declares, and the
-/// version to send, which a trace keeps beside the name.
-let __secretArgs(req: Request): List<(String * String * String * List<String> * Int64)> =
+/// What the host needs of each secret header of a request to <param host>: the header, its
+/// prefix, the secret's name, the version to send, and the hosts both the declaration and that
+/// version list. A trace keeps them, never a value.
+let __secretArgs(
+  req: Request,
+  host: Option<String>)
+  : Result<List<(String * String * String * Int64 * List<String>)>, RequestError> =
   req.secretHeaders
-  |> List.map(fun((name, prefix, secret)) ->
-    (name, prefix, secret.name, secret.hosts, Secret.version(secret)))
+  |> List.map(fun((header, prefix, secret)) ->
+    match Secret.version(secret) with
+    | None -> Error(RequestError.SecretUnset(secret.name))
+    | Some(version) ->
+      let hosts = Secret.intersect(secret.hosts, version.hosts)
+      match host with
+      | Some(host) when Bool.not(Secret.allows(secret.hosts, host)) ->
+        Error(RequestError.SecretNotDeclared(secret.name, host, secret.hosts))
+      | Some(host) when Bool.not(Secret.allows(hosts, host)) ->
+        Error(RequestError.SecretSetBefore(secret.name, version.number, host))
+      | _ -> Ok((header, prefix, secret.name, version.number, hosts)))
+  |> Result.collect
 
 
 /// Send <param req> and read the whole response, with nothing on top: the headers go out as
@@ -328,18 +366,13 @@ let sendRaw(req: Request): Result<Response<Bytes>, RequestError> =
       req.decompress,
       req.originHeaders)
   | _ ->
-    Builtin.httpClientRequestWithSecrets(
-      req.method,
-      req.url,
-      req.headers,
-      req.body,
-      req.timeoutMs,
-      Option.withDefault(req.redirects, 0),
-      retries,
-      delayMs,
-      req.decompress,
-      req.originHeaders,
-      __secretArgs(req))
+    streamRaw(req)
+    |> Result.map(fun r ->
+      Response
+        { statusCode = r.statusCode
+          headers = r.headers
+          body = Stream.toBytes(r.body)
+          url = r.url })
 
 
 /// <fn sendRaw>, with the body as a lazy stream: in program order, and the timeout covers the
@@ -361,18 +394,26 @@ let streamRaw(req: Request): Result<Response<Stream<Bytes>>, RequestError> =
       req.decompress,
       req.originHeaders)
   | _ ->
-    Builtin.httpClientStreamWithSecrets(
-      req.method,
-      req.url,
-      req.headers,
-      req.body,
-      req.timeoutMs,
-      Option.withDefault(req.redirects, 0),
-      retries,
-      delayMs,
-      req.decompress,
-      req.originHeaders,
-      __secretArgs(req))
+    let host =
+      Url.parseLenient(req.url)
+      |> Result.toOption
+      |> Option.andThen(fun url -> url.host)
+
+    match __secretArgs(req, host) with
+    | Error(e) -> Error(e)
+    | Ok(secrets) ->
+      Builtin.httpClientStreamWithSecrets(
+        req.method,
+        req.url,
+        req.headers,
+        req.body,
+        req.timeoutMs,
+        Option.withDefault(req.redirects, 0),
+        retries,
+        delayMs,
+        req.decompress,
+        req.originHeaders,
+        secrets)
 
 
 module Middleware =

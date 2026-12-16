@@ -137,27 +137,29 @@ let fns () : List<BuiltInFn> =
       callEffects = set [ Effect.Native ]
       deprecated = NotDeprecated }
 
-    { name = fn "secretVersion" 0
+    { name = fn "secretVersions" 0
       typeParams = []
       parameters = [ Param.make "secret" TString "The secret's declared name" ]
-      returnType = TInt64
+      returnType = TList(TTuple(TInt64, TList TString, []))
       description =
-        "The version of <param secret> a use takes now: the newest kept on this machine. Never "
-        + "the value. Asked before each use, so a trace has the version beside the name."
+        "The versions of <param secret> kept on this machine, newest first: each number and the "
+        + "hosts its declaration listed when it was set. Never a value."
       fn =
         (function
         | state, vm, _, [| DString name |] ->
           PermissionCheck.requireSecret state vm name
-          let refuse message =
-            RuntimeError.UncaughtException(message, []) |> raiseRTE
           match SecretVault.read state.host.protectedPaths with
-          | Error e -> refuse e
+          | Error e -> RuntimeError.UncaughtException(e, []) |> raiseRTE
           | Ok vault ->
-            match SecretVault.current name vault with
-            | Some v -> DInt64 v.number
-            | None ->
-              refuse
-                $"{name} has no value on this machine. Set it: dark secrets set {name}"
+            Map.tryFind name vault
+            |> Option.defaultValue []
+            |> List.map (fun v ->
+              DTuple(
+                DInt64 v.number,
+                v.hosts |> List.map DString |> Dval.list KTString,
+                []
+              ))
+            |> Dval.list (KTTuple(VT.int64, VT.known (KTList VT.string), []))
         | _ -> incorrectArgs ())
       previewable = Impure
       callEffects = set [ Effect.Secret ]

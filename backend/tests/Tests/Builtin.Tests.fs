@@ -724,8 +724,7 @@ let private raisesWithoutRaise : Map<string, string> =
       "secretSet"
       "secretList"
       "secretRemove"
-      "secretVersion"
-      "httpClientRequestWithSecrets"
+      "secretVersions"
       "httpClientStreamWithSecrets"
       "configSet" ] ]
   |> List.collect (fun (why, names) -> names |> List.map (fun name -> name, why))

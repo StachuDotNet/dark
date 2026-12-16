@@ -82,10 +82,7 @@ let tests =
       }
 
       test "a secret grant covers its own name only" {
-        let request =
-          match Permission.Request.secret "Me.Mail.key" with
-          | Ok r -> r
-          | Error e -> failtest e
+        let request = Permission.Request.secret "Me.Mail.key"
         let policy names =
           Permission.Policy.create [ Permission.Rule.Secret names ] []
         Expect.isTrue
@@ -111,7 +108,7 @@ let tests =
         let secret : HttpClient.SecretHeader =
           { header = "Authorization"
             value = "Bearer v"
-            allows = SecretVault.hostAllowed [ "api.mailgun.net" ] }
+            hosts = [ "api.mailgun.net" ] }
         let hop uri headers : HttpClient.Hop =
           { method = "GET"; uri = uri; headers = headers; body = [||] }
         Expect.equal

@@ -294,12 +294,7 @@ module Request =
       Ok(Request.Env(access, name))
 
   let envList : Request = Request.EnvList
-
-  let secret (name : string) : Result<Request, string> =
-    if System.String.IsNullOrWhiteSpace name then
-      Error "A secret's name cannot be empty"
-    else
-      Ok(Request.Secret name)
+  let secret (name : string) : Request = Request.Secret name
 
   let stdin : Request = Request.Stdin
   let stdout : Request = Request.Stdout
