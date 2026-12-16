@@ -173,7 +173,7 @@ let detect
               removed = false
               text = ""
               originTs = loc.originTs
-              author = localLabel }
+              author = if loc.author = "" then localLabel else loc.author }
             { side = "incoming"
               hash = inc.hash
               removed = false
@@ -253,7 +253,7 @@ let detectRemovals
                 removed = false
                 text = ""
                 originTs = loc.originTs
-                author = localLabel }
+                author = if loc.author = "" then localLabel else loc.author }
               { side = "incoming"
                 hash = ""
                 removed = true

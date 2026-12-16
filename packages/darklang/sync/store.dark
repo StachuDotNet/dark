@@ -52,13 +52,24 @@ type Naming =
 /// survives the trip.
 type Op =
   { id: String
+
     branch: String
+
     authoredOn: String
+
     blob: String
+
     kind: String
+
     commitHash: Option<String>
+
     source: String
+
     originTs: String
+
+    /// Whose op it is, as the hub names the person; "" for this store's own.
+    person: String
+
     namings: List<Naming> }
 
 
@@ -153,7 +164,10 @@ type Held =
     kind: String
 
     /// propagation wrote it: it followed a change, nobody edited it
-    followed: Bool }
+    followed: Bool
+
+    /// whose op wrote it; "" for this store's own
+    person: String }
 
 
 /// One change to a name that arrived and is new here, on the branch it lands on here, with what
@@ -167,6 +181,9 @@ type Incoming =
 
     /// propagation wrote the incoming op
     followed: Bool
+
+    /// whose op it is; "" for this store's own, made on another of its stores
+    person: String
 
     held: Option<Held> }
 

@@ -370,6 +370,29 @@ test aDraftGoesOnlyToItsOwnersStores = withHub(("alice", "bob"), fun(_, a, b) ->
       Stdlib.Test.equal(value(b, "Me.Synced.draftOnly()"), "551177") ]))
 
 
+/// Alice and bob change one committed name while apart. Each side of the conflict names its
+/// person, not the hub, and what arrived says whose it was.
+test aConflictBetweenTwoPeopleNamesThem = withHub(("alice", "bob"), fun(_, a, b) ->
+  let _ = define(a, "let named(): Int64 = 1\n")
+  let _ = Instance.run(a, [ "commit", "base", "--yes" ])
+  let _ = now(a)
+  let took = now(b)
+  let _ = edit(a, "named", "let named(): Int64 = 2\n")
+  let _ = Instance.run(a, [ "commit", "alice's", "--yes" ])
+  let _ = edit(b, "named", "let named(): Int64 = 3\n")
+  let _ = Instance.run(b, [ "commit", "bob's", "--yes" ])
+  let _ = now(a)
+  let _ = now(b)
+  let _ = now(a)
+  let onA = Instance.said(a, [ "conflicts", "show", "named" ])
+  let onB = Instance.said(b, [ "conflicts", "show", "named" ])
+  Stdlib.Test.all(
+    [ Instance.says(took, "from alice", "bob is told whose the base was")
+      Instance.says(onB, "alice", "bob's conflict names alice")
+      Instance.says(onA, "bob", "alice's names bob")
+      Instance.doesNotSay(onB, "hub", "and neither names the hub") ]))
+
+
 test aTokenTheHubDoesNotKnowIsRefused = Instance.withInstance(fun h ->
   Instance.withInstance(fun a ->
     let hub = startHub(h)
@@ -774,6 +797,7 @@ let welcome(
       name = "hostile"
       now = Sync.Session.now()
       readOnly = readOnly
+      person = "me"
       received =
         received
         |> Stdlib.Option.map(fun j -> Sync.Store.Cursor { journal = j })

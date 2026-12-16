@@ -851,6 +851,24 @@ let private deliver
     applyAt target changes |> ignore<S.Applied>
     rng.Next 2 = 0
 
+/// <param changes> as the hub keeps them from <param client>: its own ops are its person's, as
+/// `Sync.Session.ownedBy` has it.
+let private stampedBy (client : string) (changes : S.Changes) : S.Changes =
+  { changes with
+      ops =
+        changes.ops
+        |> List.map (fun o ->
+          if o.person = "" then { o with person = idOf client } else o) }
+
+/// <param changes> as <param client> keeps them from the hub: its own ops are no one else's, as
+/// `Sync.Session.ownedHere` has it.
+let private ownedAt (client : string) (changes : S.Changes) : S.Changes =
+  { changes with
+      ops =
+        changes.ops
+        |> List.map (fun o ->
+          if o.person = idOf client then { o with person = "" } else o) }
+
 /// One page from <param client> to the hub.
 let private push
   (rng : System.Random)
@@ -859,7 +877,9 @@ let private push
   (client : string)
   : World =
   let page = int64 (1 + rng.Next 40)
-  let changes = S.changesSince client w.received[client] (idOf w.hub) [] page
+  let changes =
+    S.changesSince client w.received[client] (idOf w.hub) [] page
+    |> stampedBy client
   let moved = deliver rng fault w.hub changes
   { w with
       received = if moved then Map.add client changes.upTo w.received else w.received
@@ -875,6 +895,7 @@ let private pull
   let page = int64 (1 + rng.Next 40)
   let changes =
     S.changesSince w.hub w.acked[client] (idOf client) w.skip[client] page
+    |> ownedAt client
   let moved = deliver rng fault client changes
   { w with
       acked = if moved then Map.add client changes.upTo w.acked else w.acked
@@ -888,10 +909,11 @@ let private ahead (rng : System.Random) (w : World) (client : string) : World =
   let (target, changes) =
     if rng.Next 2 = 0 then
       let from = { S.Cursor.journal = w.received[client].journal + skipped }
-      (w.hub, S.changesSince client from (idOf w.hub) [] page)
+      (w.hub, S.changesSince client from (idOf w.hub) [] page |> stampedBy client)
     else
       let from = { S.Cursor.journal = w.acked[client].journal + skipped }
-      (client, S.changesSince w.hub from (idOf client) w.skip[client] page)
+      (client,
+       S.changesSince w.hub from (idOf client) w.skip[client] page |> ownedAt client)
   let applied = applyAt target changes
   Expect.equal (danglingAt target) [] "no name points at a fn that hasn't arrived"
   { w with
@@ -900,7 +922,8 @@ let private ahead (rng : System.Random) (w : World) (client : string) : World =
 
 /// <param client> lost its place in the hub (a lost link file): it meets the hub as the first time.
 let private rejoin (w : World) (client : string) : World =
-  let changes = S.changesFor w.hub (S.holdings client) w.skip[client]
+  let changes =
+    S.changesFor w.hub (S.holdings client) w.skip[client] |> ownedAt client
   match S.apply client changes [] with
   | Ok _ -> { w with acked = Map.add client changes.upTo w.acked }
   | Error e -> failtest $"{e}"
@@ -1200,6 +1223,12 @@ let private converges
         let held = ops[0] |> Set.map (fun (id, _, _) -> id)
         let lost = Set.difference (Set.difference authored discarded) held
         Expect.isEmpty lost $"seed {seed}: no op that was never discarded is gone"
+        let unnamed =
+          rowsAt hub "SELECT id FROM package_ops WHERE person = ''" [] (fun r ->
+            r.GetString 0)
+          |> Set.ofList
+          |> Set.intersect authored
+        Expect.isEmpty unnamed $"seed {seed}: every op the hub took names its person"
         for store in all do
           Expect.equal
             (waitingAt store)

@@ -52,7 +52,8 @@ type Naming =
 
 /// One `package_ops` row. `blob` is the stored op, base64, exactly as stored.
 type Op =
-  { id : string
+  {
+    id : string
     branch : string
     authoredOn : string
     blob : string
@@ -60,7 +61,10 @@ type Op =
     commitHash : Option<string>
     source : string
     originTs : string
-    namings : List<Naming> }
+    /// Whose op it is, as the hub names the person; "" for this store's own.
+    person : string
+    namings : List<Naming>
+  }
 
 type Commit =
   { hash : string
@@ -125,6 +129,8 @@ type Held =
     kind : string
     /// Propagation wrote it: it followed a change, nobody edited it.
     followed : bool
+    /// Whose op wrote it; "" for this store's own.
+    person : string
   }
 
 /// One incoming change to a name that is new here, on the branch it lands on here.
@@ -135,6 +141,8 @@ type Incoming =
     originTs : string
     /// Propagation wrote the incoming op.
     followed : bool
+    /// Whose op it is; "" for this store's own, made on another of its stores.
+    person : string
     held : Option<Held>
   }
 
@@ -263,7 +271,8 @@ let private namingsOf (op : PT.PackageOp) : List<Naming> =
 let private namingKinds = [ "set-name"; "unbind" ]
 
 let private opColumns =
-  "p.id, p.branch_id, p.authored_on, p.op_blob, p.op_kind, p.commit_hash, p.source, p.origin_ts"
+  "p.id, p.branch_id, p.authored_on, p.op_blob, p.op_kind, p.commit_hash, p.source, p.origin_ts,
+   p.person"
 
 let private readOp (r : SqliteDataReader) : Op =
   let id = r.GetString 0
@@ -288,6 +297,7 @@ let private readOp (r : SqliteDataReader) : Op =
     commitHash = textOpt r 5
     source = r.GetString 6
     originTs = r.GetString 7
+    person = r.GetString 8
     namings = namings }
 
 let private entryColumns =
@@ -676,7 +686,8 @@ let incoming (store : string) (changes : Changes) : List<Incoming> =
   use held =
     command
       conn
-      "SELECT item_hash, COALESCE(origin_ts, ''), previous, item_type, source = 'propagation'
+      "SELECT item_hash, COALESCE(origin_ts, ''), previous, item_type, source = 'propagation',
+              COALESCE((SELECT p.person FROM package_ops p WHERE p.id = op_id LIMIT 1), '')
        FROM locations
        WHERE owner = $owner AND modules = $modules AND name = $name
          AND ($kind = '' OR item_type = $kind) AND branch_id = $branch AND live = 1
@@ -701,7 +712,8 @@ let incoming (store : string) (changes : Changes) : List<Incoming> =
           originTs = reader.GetString 1
           previous = textOpt reader 2
           kind = reader.GetString 3
-          followed = reader.GetInt64 4 = 1L }
+          followed = reader.GetInt64 4 = 1L
+          person = reader.GetString 5 }
     else
       None
   let found =
@@ -713,6 +725,7 @@ let incoming (store : string) (changes : Changes) : List<Incoming> =
           naming = n
           originTs = o.originTs
           followed = o.source = "propagation"
+          person = o.person
           held = heldAt o.branch n }))
   tx.Commit()
   found
@@ -1158,8 +1171,8 @@ let private applyOn
       exec
         conn
         "INSERT OR IGNORE INTO package_ops
-           (id, branch_id, authored_on, op_blob, op_kind, commit_hash, source, origin_ts)
-         VALUES ($id, $branch, $authored, $blob, $kind, $commit, $source, $ts)"
+           (id, branch_id, authored_on, op_blob, op_kind, commit_hash, source, origin_ts, person)
+         VALUES ($id, $branch, $authored, $blob, $kind, $commit, $source, $ts, $person)"
         [ "$id", box o.id
           "$branch", box o.branch
           "$authored", box o.authoredOn
@@ -1167,7 +1180,8 @@ let private applyOn
           "$kind", box o.kind
           "$commit", orNull o.commitHash
           "$source", box o.source
-          "$ts", box o.originTs ])
+          "$ts", box o.originTs
+          "$person", box o.person ])
   match ops |> List.map (fun o -> o.originTs) |> List.sort |> List.tryLast with
   | Some newest when newest <> "" -> OriginTs.observe newest
   | _ -> ()

@@ -76,6 +76,9 @@ type Welcome =
     /// The token only reads: nothing the store sends is taken.
     readOnly: Bool
 
+    /// Whose store it is: the person the token names.
+    person: String
+
     /// How far into the store's journal the hub holds everything; None the first time.
     received: Option<Store.Cursor>
 
@@ -330,6 +333,7 @@ let welcome(h: Hello, caller: Caller, known: Option<Peer>): Result<(Welcome * Pe
               name = name()
               now = here
               readOnly = caller.readOnly
+              person = caller.person
               received = peer.received
               cursor = cursor }
 
@@ -362,20 +366,34 @@ let pushed(
             { peer with received = Some(received) }))
 
 
-/// <param changes> as the hub keeps them: the branches a store made itself are <param person>'s.
+/// <param changes> as the hub keeps them: the branches and ops a store made itself are
+/// <param person>'s.
 let ownedBy(changes: Store.Changes, person: String): Store.Changes =
   { changes with
       branches =
         changes.branches
-        |> Stdlib.List.map(fun b -> if b.owner == "" then { b with owner = person } else b) }
+        |> Stdlib.List.map(fun b -> if b.owner == "" then { b with owner = person } else b)
+      ops =
+        changes.ops
+        |> Stdlib.List.map(fun o -> if o.person == "" then { o with person = person } else o) }
 
 
-/// <param changes> as <param person>'s store keeps them: their own branches are owned by no one else.
+/// <param changes> as <param person>'s store keeps them: their own branches and ops are no one
+/// else's, and what was made on the hub itself goes by the hub's name.
 let ownedHere(changes: Store.Changes, person: String): Store.Changes =
   { changes with
       branches =
         changes.branches
-        |> Stdlib.List.map(fun b -> if b.owner == person then { b with owner = "" } else b) }
+        |> Stdlib.List.map(fun b -> if b.owner == person then { b with owner = "" } else b)
+      ops =
+        changes.ops
+        |> Stdlib.List.map(fun o ->
+          if o.person == person then
+            { o with person = "" }
+          else if o.person == "" then
+            { o with person = name() }
+          else
+            o) }
 
 
 /// What a store lacks of the hub: one page past where it says it stands, or, the first time,
@@ -452,12 +470,27 @@ type Link =
     trimmed: Int64
 
     /// The store it was made for. A store put back from a backup is another store, and starts over.
-    store: String }
+    store: String
+
+    /// Whose store this is, as the hub names the person.
+    person: String }
 
 
 let newLink(hub: String): Link =
   Link
-    { hub = hub, hubId = "", hubName = hub, received = None, acked = 0, trimmed = 0, store = id() }
+    { hub = hub
+      hubId = ""
+      hubName = hub
+      received = None
+      acked = 0
+      trimmed = 0
+      store = id()
+      person = "" }
+
+
+/// What this store's own work is called on a conflict's side: its person, once the hub has said.
+let me(link: Link): String =
+  if link.person == "" then name() else link.person
 
 
 /// One request to the hub.
@@ -511,12 +544,30 @@ type Moved =
     waiting: Int64
 
     /// Names that arrived changed under work here (`changedUnder`).
-    changedUnder: List<String> }
+    changedUnder: List<String>
+
+    /// Whose ops they were, other than this store's own people.
+    people: List<String> }
 
 
 let nothingMoved(): Moved =
   Moved
-    { ops = 0, names = [], dropped = 0, commits = 0, settled = 0, waiting = 0, changedUnder = [] }
+    { ops = 0
+      names = []
+      dropped = 0
+      commits = 0
+      settled = 0
+      waiting = 0
+      changedUnder = []
+      people = [] }
+
+
+/// Whose ops <param c> carries, each once, but this store's own.
+let peopleIn(c: Store.Changes): List<String> =
+  c.ops
+  |> Stdlib.List.map(fun o -> o.person)
+  |> Stdlib.List.filter(fun p -> p != "")
+  |> Stdlib.List.unique
 
 
 /// The names <param c>'s ops bind or unbind, each once.
@@ -548,7 +599,12 @@ let more(m: Moved, c: Store.Changes, applied: Option<Store.Applied>): Moved =
         commits = m.commits + a.commits
         settled = m.settled + a.settled
         waiting = a.waiting
-        changedUnder = m.changedUnder }
+        changedUnder = m.changedUnder
+        people =
+          if a.ops == 0 then
+            m.people
+          else
+            Stdlib.List.unique(Stdlib.List.concat(m.people, peopleIn(c))) }
   | None ->
     Moved
       { ops = m.ops + Stdlib.List.length(c.ops)
@@ -557,7 +613,8 @@ let more(m: Moved, c: Store.Changes, applied: Option<Store.Applied>): Moved =
         commits = m.commits + Stdlib.List.length(c.commits)
         settled = m.settled
         waiting = m.waiting
-        changedUnder = m.changedUnder }
+        changedUnder = m.changedUnder
+        people = m.people }
 
 
 /// What one exchange did.
@@ -686,7 +743,7 @@ let __pull(
     | Ok(Sent(changes)) ->
       // What came from the hub is what this store knows it as, whatever the changes say.
       let changes = { changes with from = link.hubId }
-      match receive(changes, name(), link.hubName) with
+      match receive(changes, me(link), me(link)) with
       | Error(e) -> Error(Problem.NotApplied(e))
       | Ok((applied, arrived)) ->
         let link = { link with received = Some(changes.upTo) }
@@ -727,10 +784,10 @@ let exchange(
     // both ways, whatever the hub says it holds of this store.
     let (link, w) =
       if sameHub then
-        ({ link with hubName = shown(w.name) }, w)
+        ({ link with hubName = shown(w.name), person = w.person }, w)
       else
         (
-          { link with hubId = w.id, hubName = shown(w.name), received = None },
+          { link with hubId = w.id, hubName = shown(w.name), received = None, person = w.person },
           { w with received = None })
 
     let pushed =

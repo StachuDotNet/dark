@@ -124,6 +124,7 @@ let private opToDT (o : S.Op) : Dval =
       "commitHash", optStr o.commitHash
       "source", DString o.source
       "originTs", DString o.originTs
+      "person", DString o.person
       "namings", o.namings |> List.map namingToDT |> dlist Refs.naming ]
 
 let private commitToDT (c : S.Commit) : Dval =
@@ -210,7 +211,8 @@ let private heldToDT (h : S.Held) : Dval =
       "originTs", DString h.originTs
       "previous", optStr h.previous
       "kind", DString h.kind
-      "followed", DBool h.followed ]
+      "followed", DBool h.followed
+      "person", DString h.person ]
 
 let private incomingToDT (i : S.Incoming) : Dval =
   record
@@ -219,6 +221,7 @@ let private incomingToDT (i : S.Incoming) : Dval =
       "naming", namingToDT i.naming
       "originTs", DString i.originTs
       "followed", DBool i.followed
+      "person", DString i.person
       "held", Dval.option (kt Refs.held) (Option.map heldToDT i.held) ]
 
 let private candidateToDT (c : Detect.Candidate) : Dval =
@@ -333,6 +336,7 @@ let private opFromDT (d : Dval) : S.Op =
     commitHash = strOpt f "commitHash"
     source = str f "source"
     originTs = str f "originTs"
+    person = str f "person"
     namings = listIn f "namings" namingFromDT }
 
 let private commitFromDT (d : Dval) : S.Commit =

@@ -51,7 +51,8 @@ let binding(
   hash: String,
   originTs: String,
   previous: Option<String>,
-  followed: Bool)
+  followed: Bool,
+  person: String)
   : SCM.Conflicts.Binding =
   SCM.Conflicts.Binding
     { owner = n.owner
@@ -60,18 +61,23 @@ let binding(
       itemType = kind
       hash = hash
       originTs = originTs
-      author = ""
+      author = person
       previous = previous
       followed = followed }
 
 
-let removal(n: Store.Naming, originTs: String, previous: Option<String>): SCM.Conflicts.Removal =
+let removal(
+  n: Store.Naming,
+  originTs: String,
+  previous: Option<String>,
+  person: String)
+  : SCM.Conflicts.Removal =
   SCM.Conflicts.Removal
     { owner = n.owner
       modules = n.modules
       name = n.name
       originTs = originTs
-      author = ""
+      author = person
       previous = previous }
 
 
@@ -140,8 +146,15 @@ let divergence(
             SCM.Conflicts.detectRemovals(
               incomingLabel,
               localLabel,
-              [ binding(n, kind, n.hash, last.originTs, first.naming.previous, last.followed) ],
-              [ removal(n, local.originTs, Some(removed)) ])
+              [ binding(
+                  n,
+                  kind,
+                  n.hash,
+                  last.originTs,
+                  first.naming.previous,
+                  last.followed,
+                  last.person) ],
+              [ removal(n, local.originTs, Some(removed), local.person) ])
             |> Stdlib.List.map(swapped)
           else
             []
@@ -151,8 +164,15 @@ let divergence(
         SCM.Conflicts.detectRemovals(
           localLabel,
           incomingLabel,
-          [ binding(n, kind, local.hash, local.originTs, local.previous, local.followed) ],
-          [ removal(n, last.originTs, n.previous) ])
+          [ binding(
+              n,
+              kind,
+              local.hash,
+              local.originTs,
+              local.previous,
+              local.followed,
+              local.person) ],
+          [ removal(n, last.originTs, n.previous, last.person) ])
         |> Stdlib.List.map(fun c -> withRename(c, n.renamedTo))
       else
         // Both bound it. The line started from `first.previous`, which this store had already
@@ -170,8 +190,22 @@ let divergence(
         SCM.Conflicts.detect(
           localLabel,
           incomingLabel,
-          [ binding(n, kind, local.hash, local.originTs, local.previous, local.followed) ],
-          [ binding(n, kind, n.hash, last.originTs, first.naming.previous, last.followed) ],
+          [ binding(
+              n,
+              kind,
+              local.hash,
+              local.originTs,
+              local.previous,
+              local.followed,
+              local.person) ],
+          [ binding(
+              n,
+              kind,
+              n.hash,
+              last.originTs,
+              first.naming.previous,
+              last.followed,
+              last.person) ],
           bases)
   | _ -> []
 

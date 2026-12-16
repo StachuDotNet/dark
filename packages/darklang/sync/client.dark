@@ -364,10 +364,17 @@ let count(n: Int64, what: String): String =
   if n == 1 then $"1 {what}" else $"{Stdlib.display(n)} {what}s"
 
 
+/// Whose work it was: " from alice, bob", or "" when it was this store's own people's.
+let fromText(m: Session.Moved): String =
+  match m.people with
+  | [] -> ""
+  | people -> " from " + Stdlib.String.join(people, ", ")
+
+
 /// What went one way, after <param verb>; None when nothing did.
 let movedText(verb: String, m: Session.Moved): Option<String> =
   let parts =
-    [ namesText(m)
+    [ namesText(m) |> Stdlib.Option.map(fun t -> t + fromText(m))
       if m.dropped == 0 then None else Some(count(m.dropped, "removal"))
       if m.commits == 0 then None else Some(count(m.commits, "commit"))
       if m.settled == 0 then None else Some(count(m.settled, "resolution")) ]

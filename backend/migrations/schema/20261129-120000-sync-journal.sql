@@ -49,6 +49,9 @@ CREATE TABLE IF NOT EXISTS sync_replaying (
 -- branches of one name stay two branches: `alice/feature` names the other one.
 ALTER TABLE branches ADD COLUMN owner TEXT NOT NULL DEFAULT '';
 
+-- Whose op it is, as the hub names the person; '' for this store's own.
+ALTER TABLE package_ops ADD COLUMN person TEXT NOT NULL DEFAULT '';
+
 -- Ops that arrived before the content they need: a name bound to a definition that hasn't come
 -- yet, or a definition calling one. Held in the log, unfolded, until it comes; the fold of the
 -- next arrival takes them. `seq` is the op's row in `package_ops`.
