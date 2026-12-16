@@ -19,7 +19,7 @@ On each other machine:
 
 ```bash
 dark config set http.private on         # a tailnet address is a private one
-echo "$TOKEN" | dark sync add http://hub.tailnet-name.ts.net:7750
+dark sync add http://hub.tailnet-name.ts.net:7750   # asks for the token; or pipe it in
 dark sync                               # how it stands; `dark status` says it in one line
 ```
 

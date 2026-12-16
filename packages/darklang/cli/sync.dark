@@ -237,16 +237,26 @@ let syncNow(state: AppState): AppState =
     failed(state)
 
 
-/// `dark sync add <url>`, the token on stdin: sync with that hub from now on.
+/// `dark sync add <url>`: sync with that hub from now on. The token is typed at a prompt or piped in.
 let executeAdd(state: AppState, url: String): AppState =
   match Sync.Client.checkUrl(url) with
   | Error(e) ->
     printErr(e)
     failed(state)
   | Ok(hub) ->
-    match Stdlib.Cli.Stdin.readLineOrEnd() |> Stdlib.Option.map(Stdlib.String.trim) with
+    let typed =
+      if Stdlib.Cli.Sys.isTerminal(0) then
+        Stderr.line(
+          Stdlib.Cli.UI.Colors.hint("  `dark sync token new <you>` on the hub prints one."))
+
+        Stdlib.printError("token: ")
+        Some(Stdlib.Cli.Stdin.readSecret())
+      else
+        Stdlib.Cli.Stdin.readLineOrEnd()
+
+    match typed |> Stdlib.Option.map(Stdlib.String.trim) with
     | None | Some("") ->
-      printErr("pipe the hub's token in: `dark sync token new <you>` on the hub prints one.")
+      printErr("no token: `dark sync token new <you>` on the hub prints one.")
       failed(state)
     | Some(secret) ->
       match Sync.Client.join(hub, secret) with
@@ -386,7 +396,7 @@ let execute(state: AppState, args: List<String>): AppState =
 let help(_state: AppState): String =
   [ ""
     "  dark sync                    how sync stands"
-    "  dark sync add <url>          sync with the hub at <url>; its token on stdin"
+    "  dark sync add <url>          sync with the hub at <url>; asks for its token"
     "  dark sync now                sync once, now"
     "  dark sync off                stop; what was synced stays"
     "  dark sync watch              what `add` starts in the background"

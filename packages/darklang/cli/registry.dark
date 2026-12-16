@@ -1649,7 +1649,11 @@ module Registry =
       "conflicts"
       "edit"
       // Capturing this command would block the page until Ctrl+C.
-      "serve" ]
+      "serve"
+      "sync serve"
+      "sync watch"
+      // Reads the hub's token from stdin.
+      "sync add" ]
 
 
   /// Full-screen TUIs. Capturing one dumps its alternate-screen escapes into a pane, so the bar
