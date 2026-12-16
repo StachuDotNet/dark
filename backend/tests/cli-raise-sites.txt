@@ -80,6 +80,7 @@
 1 Darklang.Cli.Run.complete Darklang.Stdlib.Cli.Dir.list
 1 Darklang.Cli.Run.executeScript Darklang.Stdlib.Cli.File.readBytes
 1 Darklang.Cli.Sync.executeAdd Darklang.Stdlib.Cli.Stdin.readLineOrEnd
+1 Darklang.Cli.Sync.executeAdd Darklang.Stdlib.Cli.Stdin.readSecret
 1 Darklang.Cli.Sync.executeExport Darklang.Stdlib.Json.serialize
 1 Darklang.Cli.Sync.executeHave Darklang.Stdlib.Json.serialize
 1 Darklang.Cli.Sync.executeLog Darklang.Stdlib.DateTime.fromSeconds
