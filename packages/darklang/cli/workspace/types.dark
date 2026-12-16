@@ -94,6 +94,9 @@ type MessageKind =
   /// It tried and something went wrong.
   | Failed
 
+  /// Something happened elsewhere that wants a look: what the background sync did.
+  | Noted
+
 
 /// An item or trace page over the right side of the body. The view underneath keeps its layout
 /// and cursor when the pane opens or folds.
@@ -743,6 +746,9 @@ type State =
 
     /// The whole SCM picture, read once per transition rather than per surface.
     scmStatus: ScmStatus
+
+    /// How sync stands, read on a tick while it is on.
+    sync: SyncGlance
 
     /// The REPL view's own state. Everything in here belongs to that one view, so it lives in one field
     /// rather than as four more on the workspace: a view you can hand a record to is a view you could mount

@@ -466,44 +466,60 @@ let logChange(
       log($"can't reach {hub}: {detail}")
 
 
-/// Something sync did in the background that a person should hear once: conflicts it recorded,
-/// names that changed under work here, the hub turning this store away, or the hub out of reach
-/// for ten minutes. The text, and the state that remembers it was told; None when there is
-/// nothing new.
-let noticeFor(s: State, hub: String, now: Int64): Option<(State * String)> =
+/// Something sync did in the background that a person should hear once.
+type Notice =
+  /// Names changed here and on another machine; the newer of each was kept.
+  | Conflicts(count: Int64)
+
+  /// "Me.g changed under your Me.f" lines.
+  | ChangedUnder(lines: List<String>)
+
+  /// The hub turned this store away, and why.
+  | TurnedAway(hub: String, detail: String)
+
+  /// The hub has been out of reach this many seconds.
+  | OutOfReach(hub: String, seconds: Int64)
+
+
+/// The notice due in <param s>, and the state that remembers it was told; None when there is
+/// nothing new. A long outage is told after ten minutes.
+let noticeFor(s: State, now: Int64): Option<(State * Notice)> =
   let refusedKey = $"refused {Stdlib.display(s.since)}"
   let offlineKey = $"offline {Stdlib.display(s.since)}"
   if s.unseenConflicts > 0 then
-    Some(
-      (
-        { s with unseenConflicts = 0 },
-        $"sync: {count(s.unseenConflicts, "name")} changed here and on another machine; `dark conflicts` shows both sides."))
+    Some(({ s with unseenConflicts = 0 }, Notice.Conflicts(s.unseenConflicts)))
   else if s.unseenChangedUnder != [] then
-    Some(
-      (
-        { s with unseenChangedUnder = [] },
-        s.unseenChangedUnder
-        |> Stdlib.List.map(fun line -> $"sync: {line}")
-        |> Stdlib.String.join("\n")))
+    Some(({ s with unseenChangedUnder = [] }, Notice.ChangedUnder(s.unseenChangedUnder)))
   else if s.state == "refused" && s.noticed != refusedKey then
-    Some(({ s with noticed = refusedKey }, $"sync: {hub} turned this store away: {s.detail}."))
+    Some(({ s with noticed = refusedKey }, Notice.TurnedAway(s.hub, s.detail)))
   else if s.state == "offline" && now - s.since >= 600 && s.noticed != offlineKey then
-    Some(
-      (
-        { s with noticed = offlineKey },
-        $"sync: {hub} has been out of reach for {span(now - s.since)}; what you change waits here."))
+    Some(({ s with noticed = offlineKey }, Notice.OutOfReach(s.hub, now - s.since)))
   else
     None
 
 
+/// <param what> as a terminal prints it, after a command.
+let noticeText(what: Notice): String =
+  match what with
+  | Conflicts(n) ->
+    $"sync: {count(n, "name")} changed here and on another machine; `dark conflicts` shows both sides."
+  | ChangedUnder(lines) ->
+    lines
+    |> Stdlib.List.map(fun line -> $"sync: {line}")
+    |> Stdlib.String.join("\n")
+  | TurnedAway(hub, detail) -> $"sync: {hub} turned this store away: {detail}."
+  | OutOfReach(hub, seconds) ->
+    $"sync: {hub} has been out of reach for {span(seconds)}; what you change waits here."
+
+
 /// The notice due now, if any, remembered as told.
-let notice(): Option<String> =
+let notice(): Option<Notice> =
   match link(), state() with
-  | Some(l), Some(s) ->
-    match noticeFor(s, l.hub, Session.now()) with
-    | Some((told, text)) ->
+  | Some(_), Some(s) ->
+    match noticeFor(s, Session.now()) with
+    | Some((told, n)) ->
       let _ = Hub.writePrivate(statePath(), Stdlib.Json.serialize<State>(told))
-      Some(text)
+      Some(n)
     | None -> None
   | _ -> None
 

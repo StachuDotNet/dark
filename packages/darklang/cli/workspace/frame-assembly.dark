@@ -15,13 +15,18 @@ let renderFull(state: State, size: Stdlib.Cli.Tui.Size): List<Stdlib.Cli.UI.Layo
   // navbar's Changes badge and the context line, so it has to agree with what Home and the Changes view
   // say -- which it can't if each of them counts for itself.
   let needsYou = state.scmStatus.needsYou
-  // The glance: what is waiting on you, or nothing.
+  // The glance: what is waiting on you, and sync when it can't keep up; or nothing.
   let (glanceColored, glancePlain) =
-    if needsYou > 0 then
-      let t = "⚠ " + Stdlib.display(needsYou) + " need you"
+    let parts =
+      [ if needsYou > 0 then Stdlib.display(needsYou) + " need you" else ""
+        syncTrouble(state.sync) ]
+      |> Stdlib.List.filter(fun p -> p != "")
+
+    match parts with
+    | [] -> ("", "")
+    | _ ->
+      let t = "⚠ " + Stdlib.String.join(parts, " · ")
       (Stdlib.Cli.UI.Colors.colorize(Stdlib.Cli.UI.Colors.pink, t), t)
-    else
-      ("", "")
 
   // The header: the branch you are on, prominent; who and where, dim; and the glance,
   // right-aligned. The branch is named here and nowhere else, so the frame's title never
@@ -36,7 +41,7 @@ let renderFull(state: State, size: Stdlib.Cli.Tui.Size): List<Stdlib.Cli.UI.Layo
       Stdlib.Cli.UI.Colors.colorize(Stdlib.Cli.UI.Colors.bold + Stdlib.Cli.UI.Colors.purple, branch)
 
     // Drop the instance name first on narrow terminals.
-    let wherePlain = "    " + state.instanceName
+    let wherePlain = "    " + state.instanceName + syncWhere(state.sync)
     let fullLeftPlain = "  " + branch + wherePlain
     let fullLeft = "  " + branchStyled + dim(wherePlain)
     let branchOnlyPlain = "  " + branch
@@ -83,28 +88,20 @@ let renderFull(state: State, size: Stdlib.Cli.Tui.Size): List<Stdlib.Cli.UI.Layo
 
   let hints = Stdlib.Cli.UI.Layout.fixedSize(1, fun r ->
     let h = Frame.fitFormatted(onboardingHints(state), r.cols)
-    let bad =
+    let (mark, background) =
       match state.messageKind with
-      | Succeeded -> false
-      | Refused -> true
-      | Failed -> true
+      | Succeeded -> (" ✓ ", Stdlib.Cli.UI.Colors.greenBg)
+      | Refused | Failed -> (" ✗ ", Stdlib.Cli.UI.Colors.pinkBg)
+      | Noted -> (" ⚠ ", Stdlib.Cli.UI.Colors.yellowBg)
 
-    let toastPlain =
-      if state.message == "" then
-        ""
-      else
-        (if bad then " ✗ " else " ✓ ") + state.message + " "
-
+    let toastPlain = if state.message == "" then "" else mark + state.message + " "
     let toastWidth = Stdlib.String.displayWidth(toastPlain)
     let toast =
       if toastPlain == "" then
         []
       else
         let colored =
-          Stdlib.Cli.UI.Colors.colorize(
-            (if bad then Stdlib.Cli.UI.Colors.pinkBg else Stdlib.Cli.UI.Colors.greenBg)
-            + Stdlib.Cli.UI.Colors.black,
-            toastPlain)
+          Stdlib.Cli.UI.Colors.colorize(background + Stdlib.Cli.UI.Colors.black, toastPlain)
 
         Stdlib.Cli.UI.Layout.at(r, 0, Stdlib.max(0, r.cols - toastWidth - 1), colored)
 

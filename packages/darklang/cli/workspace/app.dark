@@ -32,6 +32,7 @@
 ///   palette.dark            the command palette (^k)
 ///   review.dark             reviewing and committing what changed (^r)
 ///   settings.dark           permissions, approvals and config (^g)
+///   sync.dark               sync in the header, and what the background sync did
 ///   experiment*.dark        EXPERIMENT, to be removed (`dark experiment`)
 module Darklang.Cli.Workspace
 
@@ -91,11 +92,16 @@ let onStoreChanged(state: State, change: LanguageTools.Live.Change): State =
       else
         Stdlib.String.join(LanguageTools.Live.touchedNames(change), ", ")
 
-    treeReloaded(
-      forceScmRefresh(
-        { state with
-            messageKind = MessageKind.Succeeded
-            message = $"changed elsewhere: {names}" }))
+    syncLooked(
+      treeReloaded(
+        forceScmRefresh(
+          { state with
+              messageKind = MessageKind.Succeeded
+              message = $"changed elsewhere: {names}" })))
+  else if syncOn(state) then
+    // Quiet about the edit itself, but a conflict or a change under your work that it brought
+    // is told once.
+    syncLooked(state)
   else
     // Quiet. Without `--live` you did not ask to hear about someone else's edit, and a footer
     // that keeps announcing one is the same interruption as the reload, minus the usefulness.
@@ -133,12 +139,14 @@ let component(): Component.Component<State> =
            else if state.onboarding.serving != "" then
              // Poll the server log even when the other timers are idle.
              Some(servingTickMs)
+           else if syncOn(state) then
+             Some(syncTickMs)
            else
              None)
       // Read the agent's current branch outside `onBranch` so we see switches it made.
       onTick =
         (fun state ->
-           let state = servingTick(state)
+           let state = servingTick(syncLooked(state))
            if state.ux == Ux.Workspace then
              SCM.PackageOps.onBranch(state.branchId, fun () ->
                match state.onboarding.workspace.browser with
@@ -187,6 +195,7 @@ let initialStateFrom(
       message = ""
       messageKind = MessageKind.Succeeded
       scmStatus = scmStatusFrom(branchId, draft)
+      sync = SyncGlance.Off
       repl = emptyRepl()
       ux = Ux.Workspace
       onboarding = emptyOnboarding()
@@ -243,7 +252,7 @@ let launch(cliState: AppState, args: List<String>, startIn: Ux, layout: ScreenLa
         (if Stdlib.List.contains(args, "--live") then Updates.Live else Updates.Manual),
         draft)
 
-    let state = switchUx(withLayout(state, layout), startIn)
+    let state = switchUx(withLayout({ state with sync = syncGlance() }, layout), startIn)
 
     // Launching is what enters the alternate screen and paints the first frame; from here on the renderer
     // diffs, so a keystroke rewrites the rows that changed rather than clearing and repainting.

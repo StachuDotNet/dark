@@ -639,6 +639,9 @@ let runOnboardingCommand(state: State, typed: String, text: String): Step =
         else
           branchSwitched(state, ran.currentBranchId, SCM.PackageOps.branchName(ran.currentBranchId))
 
+      // `sync off` and `sync now` change what the header says about sync.
+      let state = if cmd == "sync" then { state with sync = syncGlance() } else state
+
       let answer =
         if Stdlib.String.trim(output) == "" then
           [ Stdlib.Cli.UI.Colors.dimText("(no output)") ]
