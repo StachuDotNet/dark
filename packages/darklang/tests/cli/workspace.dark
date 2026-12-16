@@ -161,31 +161,6 @@ test freshRowsAreMarkedAndListedFirst =
       |> Test.equal("    ▸ B/") ])
 
 
-// Show a count on the folded tree only when the draft has changes.
-test packagesTabCountsWhatIsNew =
-  let there =
-    Cli.Workspace.treeShown(
-      Cli.Workspace.switchUx(workspaceState(), Cli.Workspace.Ux.Workspace),
-      Cli.Workspace.Pane.PutAway)
-
-  let withNew(names: List<String>): Cli.Workspace.State =
-    { there with scmStatus = { there.scmStatus with wipNames = names } }
-
-  let open =
-    Cli.Workspace.treeShown(withNew([ "Me.Hi.greet" ]), Cli.Workspace.Pane.Open)
-
-  Test.all(
-    [ Cli.Workspace.treeTabText(withNew([])) |> Test.equal(None)
-
-      Cli.Workspace.treeTabText(withNew([ "Me.Hi.greet" ]))
-      |> Test.equal(Some(" ‹ packages 1 · ^p opens "))
-
-      Cli.Workspace.treeTabText(withNew([ "Me.Hi.greet", "Me.Hi.wave" ]))
-      |> Test.equal(Some(" ‹ packages 2 · ^p opens "))
-
-      Cli.Workspace.treeTabText(open) |> Test.equal(None) ])
-
-
 // Keep a bare commit at the prompt until it has a message. Strip surrounding quotes from a
 // supplied message.
 test promptCommitAsksForItsMessage =

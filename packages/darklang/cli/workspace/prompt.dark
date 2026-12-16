@@ -356,13 +356,12 @@ let renderPromptPanes(state: State, region: Cli.UI.Layout.Region): List<Cli.UI.L
           renderTree(state, tree)
           repl ])
   | None ->
-    // Show a tab for the hidden tree only when the draft has changes.
-    let tab =
-      match treeTabText(state) with
-      | Some(text) -> renderTab(region, text)
+    let sliver =
+      match treeSliver(state, region) with
+      | Some(block) -> renderSliver(state, block)
       | None -> []
 
-    List.flatten([ promptFrame(state, region, replTitle, "", 0 - 1), repl, tab ])
+    List.flatten([ promptFrame(state, region, replTitle, "", 0 - 1), repl, sliver ])
 
 
 /// Prompt keyboard shortcuts.
@@ -871,16 +870,16 @@ let handleOnboardingMouse(
         && Option.isSome(treeRegion)
         && ev.column < region.left - 1 + ruleCol
 
-      let onTab =
-        match treeTabText(state) with
-        | Some(text) -> Option.isSome(cellIn(tabRegion(region, text), ev))
+      let onSliver =
+        match treeSliver(state, region) with
+        | Some(block) -> Option.isSome(cellIn(block, ev))
         | None -> false
 
       match onTree with
       | Some((tree, (row, _column))) ->
         if o.byMenu then clickTour(state, tree, row) else clickTree(state, tree, row)
       | None ->
-        if onTab then
+        if onSliver then
           Step.Continue(treeShown(state, Pane.Open))
         else if onTitle then
           Step.Continue(treeShown(state, Pane.PutAway))

@@ -1,0 +1,460 @@
+/// The workspace's panes: moving their borders from the keyboard, keeping their widths, the folded
+/// tree's strip, and whole frames at fixed sizes, so a layout change shows up as a diff here.
+module Darklang.Cli.Tests.WorkspacePanes
+
+let size(width: Int64, height: Int64): Cli.Tui.Size =
+  Cli.Tui.Size { width = width, height = height }
+
+
+let body(
+  st: Cli.Workspace.State,
+  width: Int64,
+  height: Int64)
+  : Cli.UI.Layout.Region =
+  Cli.Workspace.bodyArea(
+    st,
+    Cli.Workspace.onboardingRegion(size(width, height)))
+
+
+/// The workspace with fixed tree rows and no draft, so a frame shows the layout and nothing read
+/// from the store.
+let fixedState(): Cli.Workspace.State =
+  let there =
+    Cli.Workspace.switchUx(
+      Cli.Workspace.initialState(
+        SCM.Branch.mainBranchId,
+        None,
+        "test-instance"),
+      Cli.Workspace.Ux.Workspace)
+
+  let row(
+    path: List<String>,
+    kind: String,
+    depth: Int64,
+    open: Bool)
+    : Cli.Workspace.TreeRow =
+    Cli.Workspace.TreeRow
+      { path = path
+        name = List.last(path) |> Option.withDefault("")
+        kind = kind
+        isModule = kind == ""
+        depth = depth
+        expanded = open
+        freshness = Cli.Workspace.Freshness.Settled
+        change = Cli.Workspace.Change.Unchanged }
+
+  let rows =
+    [ row([ "Darklang" ], "", 0, false)
+      row([ "Me" ], "", 0, true)
+      row([ "Me", "Shapes" ], "", 1, false)
+      row([ "Me", "greet" ], "fn", 1, false) ]
+
+  let o = there.onboarding
+  { there with
+      scmStatus =
+        { there.scmStatus with
+            branchName = "main"
+            wipNames = []
+            needsYou = 0 }
+      onboarding =
+        { o with
+            tree =
+              { o.tree with
+                  shown = true
+                  focused = false
+                  rows = rows
+                  selected = 0
+                  top = 0 } } }
+
+
+/// <param st> with a short page open in the side panel.
+let withPage(st: Cli.Workspace.State): Cli.Workspace.State =
+  Cli.Workspace.showText(
+    st,
+    "notes",
+    "text",
+    [ "a short page", "", "on the right" ])
+
+
+let folded(st: Cli.Workspace.State): Cli.Workspace.State =
+  Cli.Workspace.treeShown(st, Cli.Workspace.Pane.PutAway)
+
+
+/// Every row of the frame as text, without colours or trailing spaces.
+let frame(st: Cli.Workspace.State, width: Int64, height: Int64): List<String> =
+  (Cli.Workspace.viewAtSize(st, size(width, height))).rows
+  |> List.map(fun r -> String.trimEnd(Cli.Tui.Text.stripSgr(r)))
+
+
+/// Compare row by row, so a failure names the row that moved.
+let sameFrame(actual: List<String>, expected: List<String>): Test.Result =
+  Test.all(
+    [ List.length(actual) |> Test.equal(List.length(expected))
+      expected
+      |> List.indexedMap(fun(i, row) ->
+        List.getAt(actual, i) |> Test.equal(Some(row)))
+      |> Test.all ])
+
+
+/// The tree's and the panel's widths at 200×50.
+let widths(st: Cli.Workspace.State): (Int64 * Int64) =
+  Cli.Workspace.sideWidths(st, (body(st, 200, 50)).cols)
+
+
+let nudged(st: Cli.Workspace.State, by: Int64): (Int64 * Int64) =
+  widths(Cli.Workspace.borderNudgedIn(st, body(st, 200, 50), by))
+
+
+// ⌥⇧←→ moves the tree's border while it has the keyboard or nothing is open on the right, and the
+// panel's otherwise.
+test nudgeBorders =
+  let st = withPage(fixedState())
+  let inTree = Cli.Workspace.treeFocused(st, Cli.Workspace.Keys.ToPane)
+  Test.all(
+    [ widths(st) |> Test.equal((56, 90))
+      nudged(inTree, 4) |> Test.equal((60, 90))
+      nudged(inTree, 0 - 4) |> Test.equal((52, 90))
+
+      // → moves the panel's border right, so the panel narrows
+      nudged(st, 4) |> Test.equal((56, 86))
+      nudged(st, 0 - 4) |> Test.equal((56, 94))
+      nudged(fixedState(), 4) |> Test.equal((60, 0)) ])
+
+
+// The panes keep their minimum widths, and the prompt keeps its room.
+test nudgeLimits =
+  let st = withPage(fixedState())
+  let inTree = Cli.Workspace.treeFocused(st, Cli.Workspace.Keys.ToPane)
+  Test.all(
+    [ nudged(inTree, 0 - 100) |> Test.equal((Cli.Workspace.treeMinCols, 90))
+
+      nudged(st, 100) |> Test.equal((56, Cli.Workspace.peekMinCols))
+
+      nudged(st, 0 - 200)
+      |> Test.equal((56, 200 - 56 - Cli.Workspace.promptMinCols)) ])
+
+
+// The widths are kept in this instance's config and read back.
+test paneSizesKeptAndLoaded =
+  let st = fixedState()
+  let w = st.onboarding.workspace
+  let sized =
+    Cli.Workspace.withWorkspace(
+      st,
+      { w with treeCols = Some(41), panelCols = Some(50) })
+
+  let loaded =
+    (Cli.Workspace.paneSizesLoaded(
+       Cli.Workspace.paneSizesKept(sized))).onboarding.workspace
+
+  // leave the default widths for anything else that reads the config
+  let _ = Cli.Workspace.paneSizesKept(st)
+  Test.all(
+    [ loaded.treeCols |> Test.equal(Some(41))
+      loaded.panelCols |> Test.equal(Some(50)) ])
+
+
+// A folded tree leaves a strip with its key; the prompt moves over for it, and a click on it opens
+// the tree.
+test foldedTreeKeepsAStrip =
+  let st = folded(fixedState())
+  let b = body(st, 120, 40)
+  let (_tree, inner) = Cli.Workspace.onboardingPanes(st, b)
+  let withDraft =
+    { st with
+        scmStatus = { st.scmStatus with wipNames = [ "Me.greet", "Me.wave" ] } }
+
+  let rows = frame(withDraft, 120, 40)
+  let click =
+    Cli.Stdin.Mouse.Event
+      { button = Cli.Stdin.Mouse.Button.Left, row = 12, column = 2 }
+
+  let opened =
+    match Cli.Workspace.mouseAtSize(st, click, 0, size(120, 40)) with
+    | Continue(s) -> Some(s.onboarding.tree.shown)
+    | _ -> None
+
+  Test.all(
+    [ Option.isSome(Cli.Workspace.treeSliver(st, b)) |> Test.equal(true)
+
+      inner.left
+      |> Test.equal(
+        (Cli.Workspace.paneContent(b)).left + Cli.Workspace.sliverCols)
+
+      (List.getAt(rows, 2) |> Option.map(fun r -> String.startsWith(r, "  ^p")))
+      |> Test.equal(Some(true))
+
+      List.getAt(rows, 13) |> Test.equal(Some("  2"))
+
+      opened |> Test.equal(Some(true))
+
+      // an open tree has no strip, and neither has the experiment
+      Option.isNone(Cli.Workspace.treeSliver(fixedState(), b))
+      |> Test.equal(true) ])
+
+
+// Below 70 columns the tree hides when it loses focus, and the strip stays.
+test narrowTreeKeepsAStrip =
+  let st = fixedState()
+  let b = body(st, 60, 24)
+  Option.isSome(Cli.Workspace.treeSliver(st, b)) |> Test.equal(true)
+
+
+// Whole frames. When the layout changes on purpose, regenerate these rows from `frame`; never edit
+// them to make the test pass.
+test frame80x24 =
+  sameFrame(
+    frame(withPage(fixedState()), 80, 24),
+    [ "  main    test-instance"
+      ""
+      "  packages ^p  branches ^b     ⌕ search packages and builtins    ^f       ⚙  ?"
+      "  notes ✕"
+      ""
+      "  a short page"
+      ""
+      "  on the right"
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      "  ⏎ run · ^k palette · ? keys · ⇧↑↓ scroll it · esc fold it · q⏎ quit" ])
+
+
+test frame120x40 =
+  sameFrame(
+    frame(withPage(fixedState()), 120, 40),
+    [ "  main    test-instance"
+      ""
+      "  packages ^p  branches ^b          ⌕ search packages and builtins    ^f                                          ⚙  ?"
+      "                                                                   notes ✕"
+      "  ┃ ▸ Darklang/                    Run code or a command"
+      "    ▾ Me/                          ›                               a short page"
+      "     ▸ Shapes/"
+      "       greet                  fn                                   on the right"
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      "  ⏎ run · ^k palette · ? keys · ⇧↑↓ scroll it · esc fold it · q⏎ quit" ])
+
+
+test frame200x50 =
+  sameFrame(
+    frame(withPage(fixedState()), 200, 50),
+    [ "  main    test-instance"
+      ""
+      "  packages ^p  branches ^b                                 ⌕ search packages and builtins    ^f                                                                                                   ⚙  ?"
+      "                                                                                                               notes ✕"
+      "  ┃ ▸ Darklang/                                           Run code or a command"
+      "    ▾ Me/                                                 ›                                                    a short page"
+      "     ▸ Shapes/"
+      "       greet                                         fn                                                        on the right"
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      "  ⏎ run · ^k palette · ? keys · ⇧↑↓ scroll it · esc fold it · q⏎ quit" ])
+
+
+test foldedFrame80x24 =
+  sameFrame(
+    frame(folded(fixedState()), 80, 24),
+    [ "  main    test-instance"
+      ""
+      "  ^p  ⌕ search packages and builtins    ^f                                ⚙  ?"
+      ""
+      "  p  Run code or a command"
+      "  a  ›"
+      "  c"
+      "  k"
+      "  a"
+      "  g"
+      "  e"
+      "  s"
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      "  ⏎ run · ^k palette · ? keys · q⏎ quit" ])
+
+
+test foldedFrame120x40 =
+  sameFrame(
+    frame(folded(fixedState()), 120, 40),
+    [ "  main    test-instance"
+      ""
+      "  ^p  ⌕ search packages and builtins    ^f                                                                        ⚙  ?"
+      ""
+      "  p  Run code or a command"
+      "  a  ›"
+      "  c"
+      "  k"
+      "  a"
+      "  g"
+      "  e"
+      "  s"
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      "  ⏎ run · ^k palette · ? keys · q⏎ quit" ])
+
+
+test foldedFrame200x50 =
+  sameFrame(
+    frame(folded(fixedState()), 200, 50),
+    [ "  main    test-instance"
+      ""
+      "  ^p  ⌕ search packages and builtins    ^f                                                                                                                                                        ⚙  ?"
+      ""
+      "  p  Run code or a command"
+      "  a  ›"
+      "  c"
+      "  k"
+      "  a"
+      "  g"
+      "  e"
+      "  s"
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      ""
+      "  ⏎ run · ^k palette · ? keys · q⏎ quit" ])

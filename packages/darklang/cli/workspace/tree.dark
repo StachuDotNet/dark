@@ -417,7 +417,7 @@ let onboardingPanes(
   if isExperiment(state) && Bool.not(o.tree.focused) then
     (None, experimentColumn(state, paneContent(region)))
   else if Bool.not(o.tree.shown || o.byMenu) then
-    (None, center(paneContent(region)))
+    (None, besideSliver(state, center(paneContent(region))))
   else
     // On narrow screens, the open workspace tree gets half the width.
     let narrow = state.ux == Ux.Workspace && region.cols < treeAwayCols
@@ -444,21 +444,61 @@ let onboardingPanes(
 
     // Give the prompt the available space if both columns cannot fit.
     if collapsed then
-      (None, paneContent(region))
+      (None, besideSliver(state, paneContent(region)))
     else if isExperiment(state) then
       (Some(list), experimentColumn(state, detail))
     else
       (Some(list), center(detail))
 
 
-/// Show the draft count and shortcut on the folded tree's tab. Hide the tab when the tree is
-/// open or the draft is empty.
-let treeTabText(state: State): Option<String> =
-  let fresh = List.length(state.scmStatus.wipNames)
-  if state.onboarding.tree.shown || state.onboarding.byMenu || fresh == 0 then
-    None
+/// Width of the folded package tree's strip.
+val sliverCols = 3
+
+
+/// Whether a folded tree leaves a strip: in the workspace, not the experiment or the tour's
+/// checklist.
+let sliverKept(state: State): Bool =
+  state.ux == Ux.Workspace && Bool.not(isExperiment(state) || state.onboarding.byMenu)
+
+
+/// The prompt's region beside the strip.
+let besideSliver(state: State, inner: Cli.UI.Layout.Region): Cli.UI.Layout.Region =
+  if sliverKept(state) then
+    { inner with left = inner.left + sliverCols, cols = max(0, inner.cols - sliverCols) }
   else
-    Some(" ‹ packages " + display(fresh) + " · ^p opens ")
+    inner
+
+
+/// Where the folded tree's strip is drawn: a thin shaded column on the left, over the same rows
+/// as the open tree.
+let treeSliver(state: State, body: Cli.UI.Layout.Region): Option<Cli.UI.Layout.Region> =
+  let (tree, _inner) = onboardingPanes(state, body)
+  if sliverKept(state) && Option.isNone(tree) then
+    Some(
+      Cli.UI.Layout.Region
+        { top = body.top - 2, left = body.left + 1, rows = body.rows + 2, cols = sliverCols })
+  else
+    None
+
+
+/// The strip: the key that opens the tree, its name down the side, and how many items the draft
+/// changes.
+let renderSliver(state: State, block: Cli.UI.Layout.Region): List<Cli.UI.Layout.Span> =
+  let letters =
+    String.toList("packages") |> List.map(fun c -> " " + Cli.UI.Colors.dimText(String.fromChar(c)))
+
+  let fresh = List.length(state.scmStatus.wipNames)
+  let count =
+    if fresh == 0 then
+      []
+    else
+      [ ""
+        " " + Cli.UI.Colors.colorize(Cli.UI.Colors.bold + Cli.UI.Colors.purple, display(fresh)) ]
+
+  shadedBlock(
+    block,
+    backgroundShade,
+    List.flatten([ [ "", " " + Frame.keyChip("^p"), "" ], letters, count ]))
 
 
 /// Select and activate a tree row with one click.
