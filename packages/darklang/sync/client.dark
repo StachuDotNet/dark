@@ -12,6 +12,10 @@ let tokenPath(): String =
   Hub.dir() + "/token"
 
 
+let inboxPath(): String =
+  Hub.dir() + "/inbox.json"
+
+
 let statePath(): String =
   Hub.dir() + "/state.json"
 
@@ -314,6 +318,7 @@ let record(result: Result<Session.Outcome, Session.Problem>, seen: Seen): State 
     | _ -> (0, [])
 
   let _ = logChange(before, name, detail, hub, result)
+  let _ = hear(before, name, since, detail, hub, now, result, seen)
   let s =
     State
       { state = name
@@ -342,6 +347,157 @@ let record(result: Result<Session.Outcome, Session.Problem>, seen: Seen): State 
 
   let _ = Hub.writePrivate(statePath(), Stdlib.Json.serialize<State>(s))
   s
+
+
+// What a person or an agent should hear, kept until read: `dark sync inbox`
+
+/// What kind of thing one entry in the inbox says.
+type Heard =
+  /// A name changed here and elsewhere while apart; the text says whose was kept.
+  | Conflict
+
+  /// A name that arrived changed under work here.
+  | ChangedUnder
+
+  /// The hub turned this store away.
+  | TurnedAway
+
+  /// The hub has been out of reach for a while.
+  | OutOfReach
+
+
+/// One entry in the inbox.
+type Note =
+  { /// Counts up from 1 in this store's inbox.
+    id: Int64
+
+    /// When, in seconds.
+    at: Int64
+
+    kind: Heard
+
+    text: String
+
+    /// What it is about, so the same thing is not heard twice: a conflict's id, or a state and
+    /// when it began.
+    key: String
+
+    read: Bool }
+
+
+let inbox(): List<Note> =
+  match Stdlib.Cli.File.readText(inboxPath()) with
+  | Error(_) -> []
+  | Ok(text) -> Stdlib.Json.parse<List<Note>>(text) |> Stdlib.Result.withDefault([])
+
+
+let saveInbox(notes: List<Note>): Unit =
+  let kept = Stdlib.List.drop(notes, Stdlib.max(0, Stdlib.List.length(notes) - 200))
+  let _ = Hub.writePrivate(inboxPath(), Stdlib.Json.serialize<List<Note>>(kept))
+  ()
+
+
+/// <param notes> with what <param heard> adds that it does not hold yet, each as (kind, text, key).
+/// <param read> says a person was shown them already.
+let withHeard(
+  notes: List<Note>,
+  heard: List<(Heard * String * String)>,
+  now: Int64,
+  read: Bool)
+  : List<Note> =
+  heard
+  |> Stdlib.List.fold(notes, fun(acc, h) ->
+    let (kind, text, key) = h
+    if Stdlib.List.any(acc, fun n -> n.key == key) then
+      acc
+    else
+      let id =
+        acc
+        |> Stdlib.List.map(fun n -> n.id)
+        |> Stdlib.List.max
+        |> Stdlib.Option.withDefault(0)
+
+      Stdlib.List.append(
+        acc,
+        Note
+          { id = id + 1
+            at = now
+            kind = kind
+            text = text
+            key = key
+            read = read }))
+
+
+/// A conflict as one line: the name, whose version was kept and whose lost.
+let conflictText(c: SCM.Conflicts.Conflict): String =
+  let whose = fun cand ->
+    if cand.side == "local" then "yours"
+    else if cand.author == "" then "theirs"
+    else $"{cand.author}'s"
+
+  let kept = c.candidates |> Stdlib.List.findFirst(fun cand -> cand.hash == c.autoResolvedTo)
+  let lost = c.candidates |> Stdlib.List.findFirst(fun cand -> cand.hash != c.autoResolvedTo)
+  let name = SCM.Conflicts.fqn(c.owner, c.modules, c.name)
+  match kept, lost with
+  | Some(k), Some(l) -> $"{name}: {whose(k)} kept, {whose(l)} lost"
+  | _ -> name
+
+
+/// Add to the inbox what one exchange, and the state it left, give a person to hear.
+let hear(
+  before: Option<State>,
+  name: String,
+  since: Int64,
+  detail: String,
+  hub: String,
+  now: Int64,
+  result: Result<Session.Outcome, Session.Problem>,
+  seen: Seen)
+  : Unit =
+  let was =
+    before
+    |> Stdlib.Option.map(fun s -> s.state)
+    |> Stdlib.Option.withDefault("")
+
+  let fromOutcome =
+    match result with
+    | Ok(o) ->
+      Stdlib.List.concat(
+        o.conflicts |> Stdlib.List.map(fun c -> (Heard.Conflict, conflictText(c), $"conflict {c.id}")),
+        o.took.changedUnder
+        |> Stdlib.List.map(fun line ->
+          (Heard.ChangedUnder, line, $"changed {Stdlib.display(now)} {line}")))
+    | Error(_) -> []
+
+  let fromState =
+    if name == "refused" && was != "refused" then
+      [ (Heard.TurnedAway, $"{hub} turned this store away: {detail}", $"refused {Stdlib.display(since)}") ]
+    else if name == "offline" && now - since >= 600 then
+      [ (Heard.OutOfReach,
+         $"{hub} has been out of reach since {Stdlib.DateTime.toStringISO8601BasicDateTime(Stdlib.DateTime.fromSeconds(since))}",
+         $"offline {Stdlib.display(since)}") ]
+    else
+      []
+
+  match Stdlib.List.concat(fromOutcome, fromState) with
+  | [] -> ()
+  | heard -> saveInbox(withHeard(inbox(), heard, now, seen == Seen.Shown))
+
+
+/// The unread entries, oldest first, now marked read.
+let readInbox(): List<Note> =
+  let all = inbox()
+  let unread = all |> Stdlib.List.filter(fun n -> Stdlib.Bool.not(n.read))
+  let _ =
+    match unread with
+    | [] -> ()
+    | _ -> saveInbox(all |> Stdlib.List.map(fun n -> { n with read = true }))
+
+  unread
+
+
+let unreadCount(): Int64 =
+  inbox() |> Stdlib.List.filter(fun n -> Stdlib.Bool.not(n.read)) |> Stdlib.List.length
 
 
 // What happened, for `dark sync log`
@@ -605,7 +761,7 @@ let off(): Unit =
     | None -> Ok()
 
   let _ =
-    [ linkPath(), tokenPath(), statePath(), pidPath() ]
+    [ linkPath(), tokenPath(), statePath(), pidPath(), inboxPath() ]
     |> Stdlib.List.map(fun p -> Stdlib.Cli.File.delete(p))
 
   ()
@@ -666,4 +822,9 @@ let line(): Option<String> =
           let lasting = if now - s.since < 60 then "" else $" for {span(now - s.since)}"
           $"sync: can't reach {l.hub}{lasting} ({s.detail}); {held} ({contact})."
 
-      Some(text + stopped)
+      let unread =
+        match unreadCount() with
+        | 0 -> ""
+        | n -> $" {count(n, "note")} in `dark sync inbox`."
+
+      Some(text + stopped + unread)

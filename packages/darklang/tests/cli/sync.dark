@@ -539,6 +539,78 @@ test aChangeUnderYourWorkIsToldOnce =
       Stdlib.Test.equal(Sync.Client.noticeFor(after, 200), None) ])
 
 
+/// What sync hears goes into the inbox once, whatever repeats: the same conflict reported by every
+/// exchange that sees it, a refusal noticed on every retry. Ids count up, and nothing is read yet.
+test theInboxHearsEachThingOnce =
+  let heard =
+    [ (Sync.Client.Heard.Conflict, "Me.Synced.f: alice's kept, yours lost", "conflict c1")
+      (Sync.Client.Heard.ChangedUnder, "Me.Synced.rate changed under your Me.Synced.price", "changed 5")
+      (Sync.Client.Heard.TurnedAway, "h turned this store away", "refused 9") ]
+
+  // every prefix of what was heard, delivered again and again, as a watcher retrying would
+  let once =
+    [ 1, 2, 3, 3, 2, 1, 3 ]
+    |> Stdlib.List.fold([], fun(notes, n) ->
+      Sync.Client.withHeard(notes, Stdlib.List.take(heard, n), 100, false))
+
+  Stdlib.Test.all(
+    [ Stdlib.Test.equal(once |> Stdlib.List.map(fun n -> n.key), [ "conflict c1", "changed 5", "refused 9" ])
+      Stdlib.Test.equal(once |> Stdlib.List.map(fun n -> n.id), [ 1, 2, 3 ])
+      Stdlib.Test.expect(
+        once |> Stdlib.List.all(fun n -> Stdlib.Bool.not(n.read)),
+        "nothing is read yet") ])
+
+
+/// A conflict in the inbox says whose version was kept and whose lost, by person.
+test anInboxConflictNamesThePeople =
+  let side = fun(side, hash, author) ->
+    SCM.Conflicts.Candidate
+      { side = side
+        hash = hash
+        removed = false
+        text = ""
+        originTs = ""
+        author = author }
+
+  let c =
+    SCM.Conflicts.Conflict
+      { id = "c1"
+        owner = "Me"
+        modules = "Ux"
+        name = "greet"
+        itemType = "fn"
+        part = ""
+        kind = "same-name-different-hash"
+        candidates = [ side("local", "aaa", "bob"), side("incoming", "bbb", "alice") ]
+        autoResolvedTo = "bbb"
+        reason = "later-origin-ts"
+        status = "pending"
+        resolvedBy = "" }
+
+  Stdlib.Test.equal(Sync.Client.conflictText(c), "Me.Ux.greet: alice's kept, yours lost")
+
+
+/// A conflict that arrives is in the inbox; reading it once marks it read.
+test aConflictLandsInTheInbox = withHub(("alice", "bob"), fun(_, a, b) ->
+  let _ = define(a, "let inboxed(): Int64 = 1\n")
+  let _ = Instance.run(a, [ "commit", "base", "--yes" ])
+  let _ = now(a)
+  let _ = now(b)
+  let _ = edit(a, "inboxed", "let inboxed(): Int64 = 2\n")
+  let _ = Instance.run(a, [ "commit", "alice's", "--yes" ])
+  let _ = edit(b, "inboxed", "let inboxed(): Int64 = 3\n")
+  let _ = Instance.run(b, [ "commit", "bob's", "--yes" ])
+  let _ = now(a)
+  let _ = now(b)
+  let all = said(client(b, [ "sync", "inbox", "--all" ], None))
+  let json = said(client(b, [ "sync", "inbox", "--all", "--json" ], None))
+  let again = said(client(b, [ "sync", "inbox" ], None))
+  Stdlib.Test.all(
+    [ Instance.says(all, "conflict  Me.Synced.inboxed: yours kept, alice's lost", "the inbox has it")
+      Instance.says(json, "\"Conflict\"", "and a program reads the same")
+      Instance.says(again, "nothing new", "shown once, it is read") ]))
+
+
 /// Background conflicts, a refusal and a long outage are each told once.
 test aNoticeIsToldOnce =
   let s =

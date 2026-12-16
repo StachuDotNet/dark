@@ -303,6 +303,37 @@ let executeLog(state: AppState): AppState =
     state
 
 
+/// The word an inbox line starts with for <param kind>.
+let heardWord(kind: Sync.Client.Heard): String =
+  match kind with
+  | Conflict -> "conflict"
+  | ChangedUnder -> "changed"
+  | TurnedAway -> "refused"
+  | OutOfReach -> "offline"
+
+
+/// `dark sync inbox`: what sync heard that nobody has read yet, oldest first, now marked read.
+/// `--all` shows what was read before too; `--json` is the same list for a program.
+let executeInbox(state: AppState, flags: List<String>): AppState =
+  let unread = Sync.Client.readInbox()
+  let notes = if Stdlib.List.contains(flags, "--all") then Sync.Client.inbox() else unread
+  if Stdlib.List.contains(flags, "--json") then
+    Stdlib.printLine(Stdlib.Json.serialize<List<Sync.Client.Note>>(notes))
+    state
+  else
+    match notes with
+    | [] ->
+      Stderr.ok("nothing new from sync.")
+      state
+    | _ ->
+      notes
+      |> Stdlib.List.iter(fun n ->
+        let word = Stdlib.String.padEnd(heardWord(n.kind), ' ', 9)
+        Stdlib.printLine($"#n{Stdlib.display(n.id)}  {word} {n.text}"))
+
+      state
+
+
 /// `dark sync stores`, on the hub: each store that syncs here, how far behind it is and when it
 /// was last heard from.
 let executeStores(state: AppState): AppState =
@@ -377,6 +408,7 @@ let execute(state: AppState, args: List<String>): AppState =
   | ["off"] -> executeOff(state)
   | ["watch"] -> executeWatch(state)
   | ["log"] -> executeLog(state)
+  | ["inbox", ...flags] -> executeInbox(state, flags)
   | ["stores"] -> executeStores(state)
   | ["have", path] -> executeHave(state, path)
   | ["export", have, path] -> executeExport(state, have, path)
@@ -401,6 +433,8 @@ let help(_state: AppState): String =
     "  dark sync off                stop; what was synced stays"
     "  dark sync watch              what `add` starts in the background"
     "  dark sync log                what sync did lately"
+    "  dark sync inbox [--all]      what sync heard that you haven't read: conflicts,"
+    "                               changes under your work, the hub turning you away"
     ""
     "  Every machine syncs through one hub, never with each other. Your drafts go"
     "  only to your own machines; what you commit goes to everyone. A name changed"
@@ -435,6 +469,7 @@ let complete(_state: AppState, args: List<String>): List<Completion.CompletionIt
       "off"
       "watch"
       "log"
+      "inbox"
       "have"
       "export"
       "import"
