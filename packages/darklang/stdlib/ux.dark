@@ -1,0 +1,30 @@
+/// UX points: tests whose `///` description says what a person sees or can do. A review lists the
+/// points a change reaches before any code.
+module Darklang.Stdlib.Ux
+
+/// Pass when <param actual> reads as <param expected>, line by line. Trailing spaces and blank
+/// lines around either don't count. A failure names the first line that differs.
+let shows(actual: String, expected: String): Test.Result =
+  let lines(text: String): List<String> =
+    String.splitOnNewline(String.trim(text)) |> List.map(String.trimEnd)
+
+  let got = lines(actual)
+  let wanted = lines(expected)
+  if got == wanted then
+    Test.Result.Pass
+  else
+    let last = max(List.length(got), List.length(wanted)) - 1
+    let at =
+      (List.checkedRange(0, last) |> Result.withDefault([]))
+      |> List.findFirst(fun i -> List.getAt(got, i) != List.getAt(wanted, i))
+      |> Option.withDefault(0)
+
+    let shown(line: Option<String>): String =
+      match line with
+      | Some(l) -> l
+      | None -> "(nothing)"
+
+    Test.Result.Fail(
+      [ $"line {display(at + 1)} differs"
+        "  wants: " + shown(List.getAt(wanted, at))
+        "  shows: " + shown(List.getAt(got, at)) ])

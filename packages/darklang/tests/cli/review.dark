@@ -292,3 +292,37 @@ test docOnlyEditShows = Instance.withInstance(fun i ->
         Instance.said(i, [ "review", "docs", "--plain" ]),
         "+ /// whole cents",
         "review shows the new doc line") ]))
+
+
+test reviewSplitsByTier = withBranch(fun i ->
+  let out = Instance.said(i, [ "review", "fx", "--plain" ])
+  Instance.says(
+    out,
+    "\n  to read: 1 needs a grant\n",
+    "what needs reading, by tier"))
+
+
+test tiersFollowWhatItMayDo =
+  let fnTier(effects: List<String>, complete: Bool): Cli.Review.Tier =
+    Cli.Review.tierOf("fn", "edited", effects, complete, "")
+
+  Test.all(
+    [ fnTier([], true) |> Test.equal(Cli.Review.Tier.Pure)
+
+      fnTier([ "stdout", "clock" ], true) |> Test.equal(Cli.Review.Tier.NoGrant)
+
+      fnTier([ "raise" ], true) |> Test.equal(Cli.Review.Tier.MayCrash)
+
+      fnTier([ "raise" ], false) |> Test.equal(Cli.Review.Tier.CantTell)
+
+      fnTier([ "package-read", "http" ], false)
+      |> Test.equal(Cli.Review.Tier.NeedsGrant)
+
+      Cli.Review.tierOf("test", "new", [], true, "A total includes tax.")
+      |> Test.equal(Cli.Review.Tier.Point)
+
+      Cli.Review.tierOf("test", "new", [], true, "")
+      |> Test.equal(Cli.Review.Tier.Test)
+
+      Cli.Review.tierOf("fn", "followed", [ "http" ], true, "")
+      |> Test.equal(Cli.Review.Tier.Follows) ])

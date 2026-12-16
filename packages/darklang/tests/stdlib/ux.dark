@@ -1,0 +1,33 @@
+/// Tests for the UX point helpers.
+module Darklang.Stdlib.Ux.Tests
+
+test showsTheSameText =
+  Stdlib.Ux.shows(
+    "Rye  $6.00\nSourdough  $7.50",
+    "Rye  $6.00\nSourdough  $7.50")
+  |> Stdlib.Test.equal(Stdlib.Test.Result.Pass)
+
+
+test showsIgnoresTrailingSpaceAndOuterBlankLines =
+  Stdlib.Ux.shows(
+    "\nRye  $6.00   \nSourdough  $7.50\n\n",
+    "Rye  $6.00\nSourdough  $7.50")
+  |> Stdlib.Test.equal(Stdlib.Test.Result.Pass)
+
+
+test showsNamesTheFirstDifferentLine =
+  Stdlib.Ux.shows(
+    "Rye  $6.00\nSourdough  $8.00",
+    "Rye  $6.00\nSourdough  $7.50")
+  |> Stdlib.Test.equal(
+    Stdlib.Test.Result.Fail(
+      [ "line 2 differs"
+        "  wants: Sourdough  $7.50"
+        "  shows: Sourdough  $8.00" ]))
+
+
+test showsAMissingLine =
+  Stdlib.Ux.shows("Rye  $6.00", "Rye  $6.00\nSourdough  $7.50")
+  |> Stdlib.Test.equal(
+    Stdlib.Test.Result.Fail(
+      [ "line 2 differs", "  wants: Sourdough  $7.50", "  shows: (nothing)" ]))

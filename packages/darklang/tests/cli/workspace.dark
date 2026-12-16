@@ -2207,7 +2207,9 @@ test workspaceReviewMarksAndMovesOn =
         usedBy = []
         tests = []
         folded = []
-        results = [] }
+        results = []
+        tier = Cli.Review.Tier.Pure
+        point = "" }
 
   let mode =
     Cli.Workspace.ReviewMode
@@ -2216,7 +2218,8 @@ test workspaceReviewMarksAndMovesOn =
         scroll = 0
         confirming = Cli.Workspace.ReviewAsk.Nothing
         message = None
-        note = "" }
+        note = ""
+        side = Cli.Workspace.ReviewSide.Code }
 
   let opened =
     Cli.Workspace.withWorkspace(
@@ -2271,6 +2274,91 @@ test workspaceReviewMarksAndMovesOn =
            Cli.Workspace.reviewAllMarked(all, mode),
            mode)))
       |> Test.equal((true, false)) ])
+
+
+// `s` marks what one key may approve; the rest waits. The points side lists what the change
+// reaches in words, then the code by tier; ` switches sides.
+test workspaceReviewSplitsByTier =
+  let start = workspaceState()
+  let there = Cli.Workspace.switchUx(start, Cli.Workspace.Ux.Workspace)
+  let change(
+    name: String,
+    tier: Cli.Review.Tier,
+    point: String)
+    : Cli.Workspace.ReviewChange =
+    Cli.Workspace.ReviewChange
+      { name = name
+        isNew = true
+        followsOnly = false
+        diff = [ "+" + name ]
+        diffText = "+" + name
+        usedBy = []
+        tests = []
+        folded = []
+        results = []
+        tier = tier
+        point = point }
+
+  let changes =
+    [ change("Me.Shop.total", Cli.Review.Tier.Pure, "")
+      change("Me.Shop.save", Cli.Review.Tier.NeedsGrant, "")
+      change("Me.Shop.today", Cli.Review.Tier.NoGrant, "")
+      change(
+        "Me.Shop.totalHasTax",
+        Cli.Review.Tier.Point,
+        "A total includes 8% tax.") ]
+
+  let mode =
+    Cli.Workspace.ReviewMode
+      { changes = changes
+        at = 0
+        scroll = 0
+        confirming = Cli.Workspace.ReviewAsk.Nothing
+        message = None
+        note = ""
+        side = Cli.Workspace.ReviewSide.Points }
+
+  let opened =
+    Cli.Workspace.withWorkspace(
+      there,
+      { there.onboarding.workspace with review = Some(mode) })
+
+  let noMods =
+    Cli.Stdin.Modifiers.Modifiers { alt = false, ctrl = false, shift = false }
+
+  let typed(state: Cli.Workspace.State, c: String): Cli.Workspace.State =
+    match Cli.Workspace.handleReviewKey(
+            state,
+            Cli.Stdin.Key.Key.A,
+            noMods,
+            Some(c)) with
+    | Some(Continue(next)) -> next
+    | _ -> state
+
+  let marked = typed(opened, "s")
+  let flipped = typed(opened, "`")
+  let text =
+    Cli.Workspace.reviewPointLines(mode) |> List.map(Cli.Tui.Text.stripSgr)
+
+  Test.all(
+    [ marked.onboarding.workspace.reviewed
+      |> List.map(Tuple2.first)
+      |> Test.equal([ "Me.Shop.total", "Me.Shop.today" ])
+
+      (match flipped.onboarding.workspace.review with
+       | Some(m) -> m.side
+       | None -> Cli.Workspace.ReviewSide.Points)
+      |> Test.equal(Cli.Workspace.ReviewSide.Code)
+
+      Test.expect(
+        List.contains(text, "  · A total includes 8% tax."),
+        "the point, in its words")
+
+      Test.expect(
+        List.contains(
+          text,
+          "  to read: 1 needs a grant · one key: 1 needs no grant, 1 pure"),
+        "the code, by tier") ])
 
 
 // Ctrl+K opens and closes the command palette; Alt+P does nothing. The keys page is a palette row.
@@ -3268,7 +3356,9 @@ test workspaceReviewListsTheReviewRecord =
         usedBy = []
         typeCheck = "checked"
         risk = "low"
-        reasons = [] }
+        reasons = []
+        tier = Cli.Review.Tier.Pure
+        point = "" }
 
   let failed =
     Packages.Test.TestJson

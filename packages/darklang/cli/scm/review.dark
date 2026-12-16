@@ -15,6 +15,37 @@ type Signature =
   | Unchanged
 
 
+/// How much reading an item needs, from what it may do. The floor is what any code may do with no
+/// grant: read input, print, the clock, random numbers, reading packages and traces.
+type Tier =
+  /// It may do something past the floor (write, the web, files, processes), which needs a grant.
+  | NeedsGrant
+
+  /// The analysis can't see all it does, e.g. it runs a function it was given.
+  | CantTell
+
+  /// Within the floor, but it may raise.
+  | MayCrash
+
+  | Type
+
+  | Test
+
+  /// A test with a description: what a person sees or can do, in words.
+  | Point
+
+  | Removed
+
+  /// Within the floor, and it can't raise.
+  | NoGrant
+
+  /// No effect at all, not even raising.
+  | Pure
+
+  /// Only repointed at the new versions of what it uses.
+  | Follows
+
+
 /// One item the branch changes.
 type Item =
   { /// Dotted, as a person reads it.
@@ -63,7 +94,12 @@ type Item =
     risk: String
 
     /// Why it got that risk, e.g. "adds http", "signature changed, 3 callers".
-    reasons: List<String> }
+    reasons: List<String>
+
+    tier: Tier
+
+    /// A test's description; "" for anything else.
+    point: String }
 
 
 /// An effect the branch newly reaches, who reaches it, and whether a grant covers it.
@@ -243,6 +279,88 @@ let withFollows(items: List<Item>): List<Item> =
       { i with follows = Dict.get(roots, i.name) |> Option.withDefault([]) }
     else
       i)
+
+
+/// What any code may do without a grant; raising aside, which has its own tier.
+val floor =
+  [ "stdin", "stdout", "clock", "random", "concurrency", "runtime", "package-read", "trace-read" ]
+
+
+/// The tier of an item of <param kind>, by <param change>, everything it may do (<param effects>)
+/// and whether that list is <param complete>; <param point> is a test's description.
+let tierOf(
+  kind: String,
+  change: String,
+  effects: List<String>,
+  complete: Bool,
+  point: String)
+  : Tier =
+  if change == "followed" then
+    Tier.Follows
+  else if change == "removed" then
+    Tier.Removed
+  else
+    match kind with
+    | "test" -> if point == "" then Tier.Test else Tier.Point
+    | "type" -> Tier.Type
+    | "fn" ->
+      if effects |> List.any(fun e -> e != "raise" && Bool.not(List.contains(floor, e))) then
+        Tier.NeedsGrant
+      else if Bool.not(complete) then
+        Tier.CantTell
+      else if List.contains(effects, "raise") then
+        Tier.MayCrash
+      else if List.isEmpty(effects) then
+        Tier.Pure
+      else
+        Tier.NoGrant
+    // a value is computed when it is saved
+    | _ -> Tier.Pure
+
+
+let tierText(tier: Tier): String =
+  match tier with
+  | NeedsGrant -> "needs a grant"
+  | CantTell -> "can't tell"
+  | MayCrash -> "may crash"
+  | Type -> "type"
+  | Test -> "test"
+  | Point -> "point"
+  | Removed -> "removed"
+  | NoGrant -> "needs no grant"
+  | Pure -> "pure"
+  | Follows -> "follows"
+
+
+/// Whether one key may approve <param tier> together with the rest of its kind: what can't reach
+/// past the floor, crash, or change what a person sees.
+let oneKey(tier: Tier): Bool =
+  match tier with
+  | Pure | NoGrant | Follows -> true
+  | _ -> false
+
+
+/// `to read: 1 needs a grant, 2 can't tell · one key: 3 pure · 1 point`; "" for none.
+let splitText(tiers: List<Tier>): String =
+  let counted(wanted: List<Tier>): List<String> =
+    wanted
+    |> List.filterMap(fun t ->
+      match tiers
+            |> List.filter(fun x -> x == t)
+            |> List.length with
+      | 0 -> None
+      | n -> Some($"{display(n)} {tierText(t)}"))
+
+  let points = counted([ Tier.Point ])
+  let read =
+    counted([ Tier.NeedsGrant, Tier.CantTell, Tier.MayCrash, Tier.Type, Tier.Test, Tier.Removed ])
+
+  let key = counted([ Tier.NoGrant, Tier.Pure, Tier.Follows ])
+  [ if List.isEmpty(read) then [] else [ "to read: " + String.join(read, ", ") ]
+    if List.isEmpty(key) then [] else [ "one key: " + String.join(key, ", ") ]
+    points ]
+  |> List.flatten
+  |> String.join(" · ")
 
 
 /// Effects that no rule grants or denies.
@@ -524,6 +642,21 @@ let recordOf(branchId: Uuid, subject: String, scope: Scope): Record =
         else
           Signature.Unchanged
 
+      let point =
+        if e.kind == "test" then
+          LanguageTools.PackageManager.Test.get(LanguageTools.ProgramTypes.Hash.Hash(e.hash))
+          |> Option.map(fun t -> String.trim(t.description))
+          |> Option.withDefault("")
+        else
+          ""
+
+      let tier =
+        if e.kind == "fn" then
+          let (effects, complete) = Effects.namesOf(e.hash)
+          tierOf(e.kind, change, effects, complete, point)
+        else
+          tierOf(e.kind, change, [], true, point)
+
       let item =
         Item
           { name = e.name
@@ -548,7 +681,9 @@ let recordOf(branchId: Uuid, subject: String, scope: Scope): Record =
               |> Option.withDefault([])
             typeCheck = Dict.get(verdicts, e.hash) |> Option.withDefault("checked")
             risk = "low"
-            reasons = [] }
+            reasons = []
+            tier = tier
+            point = point }
 
       let (risk, reasons) = riskOf(item, signature)
       { item with risk = risk, reasons = reasons })
@@ -579,7 +714,9 @@ let recordOf(branchId: Uuid, subject: String, scope: Scope): Record =
             usedBy = Tuple2.first(usersOf(branchId, name, b.itemType))
             typeCheck = "checked"
             risk = "low"
-            reasons = [] }
+            reasons = []
+            tier = Tier.Removed
+            point = "" }
 
       let (risk, reasons) = riskOf(item, Signature.Unchanged)
       { item with risk = risk, reasons = reasons })
@@ -854,6 +991,12 @@ let printRecord(r: Record, output: Output.Mode): Unit =
   if Bool.not(List.isEmpty(r.conflicts)) then
     printLine("")
     printLine("  a merge would settle these by recency: " + String.join(r.conflicts, ", "))
+
+  match splitText(listed(r) |> List.map(fun((i, _)) -> i.tier)) with
+  | "" -> ()
+  | split ->
+    printLine("")
+    printLine("  " + split)
 
   printLine("")
   printLine(paint(Cli.UI.Colors.boldText, verdict(r)))

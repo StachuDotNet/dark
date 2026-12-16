@@ -29,7 +29,9 @@ let reviewChangeOf(state: State, item: Review.Item, folded: List<String>): Revie
       usedBy = item.usedBy
       tests = item.testNames
       folded = folded
-      results = [] }
+      results = []
+      tier = item.tier
+      point = item.point }
 
 
 /// The changes the screen lists: the items `dark review` lists, with the same folding.
@@ -63,7 +65,12 @@ let reviewOpened(state: State): State =
                 scroll = 0
                 confirming = ReviewAsk.Nothing
                 message = None
-                note = "" }) })
+                note = ""
+                side =
+                  if List.any(changes, fun c -> c.tier == Review.Tier.Point) then
+                    ReviewSide.Points
+                  else
+                    ReviewSide.Code }) })
 
 
 let reviewClosed(state: State): State =
@@ -85,7 +92,8 @@ let reviewRefreshed(state: State): State =
 
       withWorkspace(
         reopened,
-        { reopened.onboarding.workspace with review = Some({ fresh with at = at }) })
+        { reopened.onboarding.workspace with
+            review = Some({ fresh with at = at, side = mode.side }) })
     | None -> reopened
   | None -> state
 
@@ -169,6 +177,20 @@ let reviewAllMarked(state: State, mode: ReviewMode): State =
       List.concat(others, mode.changes |> List.map(fun c -> (c.name, c.diffText)))
 
   withWorkspace(state, { workspace with reviewed = reviewed })
+
+
+/// Mark every change one key may approve: pure, within the floor, or only following.
+let reviewOneKeyMarked(state: State, mode: ReviewMode): State =
+  let workspace = state.onboarding.workspace
+  let picked = mode.changes |> List.filter(fun c -> Review.oneKey(c.tier))
+  let names = picked |> List.map(fun c -> c.name)
+  let others =
+    workspace.reviewed |> List.filter(fun k -> Bool.not(List.contains(names, Tuple2.first(k))))
+
+  withWorkspace(
+    state,
+    { workspace with
+        reviewed = List.concat(others, picked |> List.map(fun c -> (c.name, c.diffText))) })
 
 
 /// Commit the selected changes and refresh the draft before reporting the result.
@@ -256,32 +278,43 @@ let reviewAllDiscarded(state: State): State =
 
 
 /// Run tests that exercise the selected change and store the results with it.
+/// Run <param names> the way `test run --force` does.
+let reviewRan(state: State, names: List<String>): Option<List<Packages.Test.TestJson>> =
+  let (_ran, output) =
+    captureOutputAnd(fun () ->
+      Registry.executeCommand(
+        "test",
+        classicState(state),
+        List.concat([ "run", "--json", "--force" ], names)))
+
+  // Skip earlier output printed by the tests when locating the JSON result.
+  String.split(output, "\n")
+  |> List.filter(fun l -> String.startsWith(l, "{"))
+  |> List.last
+  |> Option.andThen(fun line -> Json.parse<Packages.Test.RunJson>(line) |> Result.toOption)
+  |> Option.map(fun run -> run.tests)
+
+
+/// On the code side, run the selected change's tests; on the points side, every point.
 let reviewTestsRun(state: State, mode: ReviewMode): State =
-  match List.getAt(mode.changes, mode.at) with
-  | Some(change) when Bool.not(List.isEmpty(change.tests)) ->
-    let (_ran, output) =
-      captureOutputAnd(fun () ->
-        Registry.executeCommand(
-          "test",
-          classicState(state),
-          List.concat([ "run", "--json", "--force" ], change.tests)))
+  let ran(c: ReviewChange): ReviewChange =
+    match reviewRan(state, c.tests) with
+    | Some(results) -> { c with results = results }
+    | None -> c
 
-    // Skip earlier output printed by the tests when locating the JSON result.
-    let parsed =
-      String.split(output, "\n")
-      |> List.filter(fun l -> String.startsWith(l, "{"))
-      |> List.last
-      |> Option.andThen(fun line -> Json.parse<Packages.Test.RunJson>(line) |> Result.toOption)
+  let changes =
+    mode.changes
+    |> List.indexedMap(fun(i, c) ->
+      if List.isEmpty(c.tests) then
+        c
+      else if mode.side == ReviewSide.Points then
+        if c.tier == Review.Tier.Point then ran(c) else c
+      else if i == mode.at then
+        ran(c)
+      else
+        c)
 
-    match parsed with
-    | Some(run) ->
-      let ran = { change with results = run.tests }
-      let changes = mode.changes |> List.indexedMap(fun(i, c) -> if i == mode.at then ran else c)
-      withWorkspace(
-        state,
-        { state.onboarding.workspace with review = Some({ mode with changes = changes }) })
-    | None -> state
-  | _ -> state
+  withReview(state, { mode with changes = changes })
 
 
 /// Handle Ctrl+R and review navigation, allowing editor searches to handle their own keys.
@@ -379,6 +412,18 @@ let handleReviewKey(
                 { workspace with review = Some({ mode with confirming = ReviewAsk.DiscardAll }) }))
           | Some("c") -> continue(reviewAsksMessage(state, mode))
           | Some("a") -> continue(reviewAllMarked(state, mode))
+          | Some("s") -> continue(reviewOneKeyMarked(state, mode))
+          | Some("`") ->
+            continue(
+              withReview(
+                state,
+                { mode with
+                    scroll = 0
+                    side =
+                      if mode.side == ReviewSide.Points then
+                        ReviewSide.Code
+                      else
+                        ReviewSide.Points }))
           | Some("t") -> continue(reviewTestsRun(state, mode))
           | Some("e") ->
             match List.getAt(mode.changes, mode.at) with
@@ -444,6 +489,7 @@ let reviewDetailLines(change: ReviewChange): List<String> =
             "   follows"
           else
             "   changed")
+        + (if change.followsOnly then "" else dim(" · " + Review.tierText(change.tier)))
 
         "" ]
 
@@ -467,6 +513,48 @@ let reviewDetailLines(change: ReviewChange): List<String> =
       usedBy
       [ "", heading("tests", List.length(change.tests)) ]
       tests ])
+
+
+/// The points side: each point the change reaches, how it went when run, then the code by tier.
+let reviewPointLines(mode: ReviewMode): List<String> =
+  let dim(s: String): String = Cli.UI.Colors.dimText(s)
+  let points = mode.changes |> List.filter(fun c -> c.tier == Review.Tier.Point)
+  let pointLines =
+    points
+    |> List.map(fun c ->
+      let failed = c.results |> List.filter(fun r -> r.status != "passed")
+      let line =
+        if List.isEmpty(c.results) then
+          dim("  · ") + c.point
+        else if List.isEmpty(failed) then
+          Cli.UI.Colors.colorize(Cli.UI.Colors.purple, "  ✓ ") + c.point
+        else
+          Cli.UI.Colors.colorize(Cli.UI.Colors.pink, "  ✗ ") + c.point
+
+      List.flatten(
+        [ [ line, dim("    " + c.name) ]
+          failed
+          |> List.map(fun r -> r.messages)
+          |> List.flatten
+          |> List.take(6)
+          |> List.map(fun m -> dim("      " + m)) ]))
+    |> List.flatten
+
+  let code = mode.changes |> List.filter(fun c -> c.tier != Review.Tier.Point)
+  List.flatten(
+    [ [ sectionHeading("points") + dim(" · " + display(List.length(points))) ]
+      if List.isEmpty(points) then
+        [ dim("  Nothing here says what a person sees. A point is a test whose")
+          dim("  /// description says it in words.") ]
+      else
+        List.append(pointLines, dim("  t runs them"))
+
+      [ "", sectionHeading("code") + dim(" · " + display(List.length(code))) ]
+      match Review.splitText(code |> List.map(fun c -> c.tier)) with
+      | "" -> []
+      | split -> [ "  " + split ]
+
+      [ dim("  ` shows it · s marks the one-key ones") ] ])
 
 
 /// Stack the list above the details below this width.
@@ -599,6 +687,8 @@ let renderReview(
   let rightLines =
     match state.onboarding.workspace.edit, List.getAt(mode.changes, mode.at) with
     | Some(_), _ -> []
+    | None, Some(_) when mode.side == ReviewSide.Points ->
+      reviewPointLines(mode) |> List.drop(mode.scroll)
     | None, Some(change) -> reviewDetailLines(change) |> List.drop(mode.scroll)
     | None, None -> [ dim("Nothing to review: everything is committed.") ]
 
@@ -690,6 +780,8 @@ let reviewHints(state: State): String =
     Frame.formatHints(
       [ ("↑↓", "change")
         ("⏎", "review")
+        ("`", "points or code")
+        ("s", "mark the one-key ones")
         ("h", "history")
         ("f", "conflicts")
         ("d", "discard it")

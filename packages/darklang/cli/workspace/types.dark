@@ -475,7 +475,18 @@ type ReviewChange =
 
     /// Results from pressing `t`, initially empty. Run the tests because `dark test run` does
     /// not cache failures.
-    results: List<Packages.Test.TestJson> }
+    results: List<Packages.Test.TestJson>
+
+    tier: Review.Tier
+
+    /// A test's description; "" for anything else.
+    point: String }
+
+
+/// What review shows of a change: the points it reaches, or its code by tier.
+type ReviewSide =
+  | Points
+  | Code
 
 
 /// Review entries, selection and scroll position.
@@ -500,7 +511,9 @@ type ReviewMode =
     message: Option<Cli.UI.TextField.State>
 
     /// Result of the last commit attempt.
-    note: String }
+    note: String
+
+    side: ReviewSide }
 
 
 type PaletteMode =
