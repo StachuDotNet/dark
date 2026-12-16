@@ -101,6 +101,9 @@ type MessageKind =
   /// It tried and something went wrong.
   | Failed
 
+  /// Something happened elsewhere that wants a look: what the background sync did.
+  | Noted
+
 
 /// A half-open range of characters in the unstyled, unwrapped line.
 type PanelLink =
@@ -832,6 +835,9 @@ type State =
 
     /// The whole SCM picture, read once per transition rather than per surface.
     scmStatus: ScmStatus
+
+    /// How sync stands, read on a tick while it is on.
+    sync: SyncGlance
 
     /// The REPL view's own state. Everything in here belongs to that one view, so it lives in one field
     /// rather than as four more on the workspace: a view you can hand a record to is a view you could mount

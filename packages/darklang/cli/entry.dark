@@ -43,7 +43,10 @@ let executeCliCommand(args: List<String>): UInt8 =
     let _ =
       if commandName != "sync" && Stdlib.Cli.Sys.isTerminal(2) then
         match Sync.Client.notice() with
-        | Some(text) -> Stderr.line(Stdlib.Cli.UI.Colors.hint(text))
+        // `status` already said how sync stands.
+        | Some(TurnedAway(_, _)) when commandName == "status" -> ()
+        | Some(OutOfReach(_, _)) when commandName == "status" -> ()
+        | Some(n) -> Stderr.line(Stdlib.Cli.UI.Colors.hint(Sync.Client.noticeText(n)))
         | None -> ()
       else
         ()

@@ -476,7 +476,7 @@ test aChangeUnderYourWorkIsToldOnce =
           [ "Me.Synced.rate changed under your Me.Synced.price" ]
         noticed = "" }
 
-  let told = Sync.Client.noticeFor(s, "h", 100)
+  let told = Sync.Client.noticeFor(s, 100)
   let after =
     told
     |> Stdlib.Option.map(fun((t, _)) -> t)
@@ -484,10 +484,10 @@ test aChangeUnderYourWorkIsToldOnce =
 
   Stdlib.Test.all(
     [ Stdlib.Test.equal(
-        told |> Stdlib.Option.map(fun((_, text)) -> text),
+        told |> Stdlib.Option.map(fun((_, n)) -> Sync.Client.noticeText(n)),
         Some("sync: Me.Synced.rate changed under your Me.Synced.price"))
 
-      Stdlib.Test.equal(Sync.Client.noticeFor(after, "h", 200), None) ])
+      Stdlib.Test.equal(Sync.Client.noticeFor(after, 200), None) ])
 
 
 /// Background conflicts, a refusal and a long outage are each told once.
@@ -505,32 +505,31 @@ test aNoticeIsToldOnce =
         unseenChangedUnder = []
         noticed = "" }
 
-  let told = Sync.Client.noticeFor(s, "h", 100)
+  let told = Sync.Client.noticeFor(s, 100)
   let afterConflicts =
     told
     |> Stdlib.Option.map(fun((t, _)) -> t)
     |> Stdlib.Option.withDefault(s)
 
   let offline = { afterConflicts with state = "offline", since = 0 }
-  let early = Sync.Client.noticeFor(offline, "h", 300)
-  let late = Sync.Client.noticeFor(offline, "h", 700)
+  let early = Sync.Client.noticeFor(offline, 300)
+  let late = Sync.Client.noticeFor(offline, 700)
   let again =
-    late
-    |> Stdlib.Option.andThen(fun((t, _)) -> Sync.Client.noticeFor(t, "h", 900))
+    late |> Stdlib.Option.andThen(fun((t, _)) -> Sync.Client.noticeFor(t, 900))
 
   Stdlib.Test.all(
     [ Instance.says(
         told
-        |> Stdlib.Option.map(fun((_, text)) -> text)
+        |> Stdlib.Option.map(fun((_, n)) -> Sync.Client.noticeText(n))
         |> Stdlib.Option.withDefault(""),
         "2 names changed",
         "conflicts are told")
 
-      Stdlib.Test.equal(Sync.Client.noticeFor(afterConflicts, "h", 100), None)
+      Stdlib.Test.equal(Sync.Client.noticeFor(afterConflicts, 100), None)
       Stdlib.Test.equal(early, None)
       Instance.says(
         late
-        |> Stdlib.Option.map(fun((_, text)) -> text)
+        |> Stdlib.Option.map(fun((_, n)) -> Sync.Client.noticeText(n))
         |> Stdlib.Option.withDefault(""),
         "out of reach",
         "ten minutes away is told")
