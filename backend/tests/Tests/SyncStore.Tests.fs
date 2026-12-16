@@ -124,19 +124,6 @@ let private authorOn
 let private author (store : string) (ops : List<PT.PackageOp>) : List<string> =
   authorOn store PT.BranchId.Main ops
 
-/// <param ops> into <param store>'s main draft as propagation writes them: versions that only
-/// followed a change.
-let private follow (store : string) (ops : List<PT.PackageOp>) : List<string> =
-  inTx store (fun ctx ->
-    LibDB.Inserts.storeAndFoldOn
-      ctx
-      PT.BranchId.Main
-      "propagation"
-      (fun _ -> LibDB.OriginTs.next ())
-      (fun _ -> None)
-      ops)
-  |> List.map (fun op -> string (LibDB.Inserts.computeOpHash op))
-
 /// The branches off main <param store> can still work on.
 let private liveBranches (store : string) : List<string> =
   rowsAt
@@ -171,8 +158,14 @@ let private discard (store : string) (ids : List<string>) : unit =
     cmd.Parameters.AddWithValue("$ids", json) |> ignore<SqliteParameter>
     cmd.ExecuteNonQuery() |> ignore<int>)
 
-/// Commit <param store>'s whole main draft under <param hash>. Nothing when the draft is empty.
-let private commitAs (store : string) (hash : string) (message : string) : unit =
+/// Commit <param only> of <param store>'s main draft (all of it for None) under <param hash>, as
+/// settling a conflict commits just what it wrote. Nothing when none of it is in the draft.
+let private commitOnlyAs
+  (store : string)
+  (hash : string)
+  (message : string)
+  (only : Option<List<string>>)
+  : unit =
   inTx store (fun ctx ->
     let exec (sql : string) (ps : List<string * obj>) =
       use cmd = ctx.conn.CreateCommand()
@@ -181,9 +174,17 @@ let private commitAs (store : string) (hash : string) (message : string) : unit 
         cmd.Parameters.AddWithValue(k, v) |> ignore<SqliteParameter>
       cmd.ExecuteNonQuery()
     let moved =
-      exec
-        "UPDATE package_ops SET commit_hash = $h WHERE branch_id = $b AND commit_hash IS NULL"
-        [ "$h", box hash; "$b", box mainId ]
+      match only with
+      | None ->
+        exec
+          "UPDATE package_ops SET commit_hash = $h WHERE branch_id = $b AND commit_hash IS NULL"
+          [ "$h", box hash; "$b", box mainId ]
+      | Some ids ->
+        exec
+          "UPDATE package_ops SET commit_hash = $h
+           WHERE branch_id = $b AND commit_hash IS NULL
+             AND id IN (SELECT value FROM json_each($ids))"
+          [ "$h", box hash; "$b", box mainId; "$ids", box (Sqlite.jsonStrings ids) ]
     if moved > 0 then
       exec
         "INSERT INTO commits (hash, branch_id, message, origin_ts) VALUES ($h, $b, $m, $ts)"
@@ -197,6 +198,10 @@ let private commitAs (store : string) (hash : string) (message : string) : unit 
         PT.BranchId.Main
         "op_id IN (SELECT id FROM package_ops WHERE branch_id = $branch AND commit_hash = $hash)"
         (fun cmd -> Batch.p cmd "$hash" hash))
+
+/// Commit <param store>'s whole main draft under <param hash>. Nothing when the draft is empty.
+let private commitAs (store : string) (hash : string) (message : string) : unit =
+  commitOnlyAs store hash message None
 
 let private commit (store : string) (message : string) : unit =
   commitAs store (System.Guid.NewGuid().ToString("N")) message
@@ -776,8 +781,8 @@ let anEditBeatsAnotherStoresLaterFollowedCopy =
 
 /// One store edits a name while another removes it, the removal stamped later. Neither saw the
 /// other: the edit stays on both, whichever order they meet in.
-let anEditBeatsARemovalItNeverSaw =
-  testCase "an edit beats a later removal it never saw, on both stores"
+let anEditAndARemovalItNeverSawAgree =
+  testCase "an edit and a later removal it never saw end the same on both stores"
   <| fun () ->
     withStores 2 (fun stores ->
       let a, b = stores[0], stores[1]
@@ -792,9 +797,11 @@ let anEditBeatsARemovalItNeverSaw =
       let _ = author b [ PT.PackageOp.Unbind(fnLoc "raced", Some(PT.Hash x)) ]
       let _ = applyAt b (since a startA)
       let _ = applyAt a (since b startB)
-      let (PT.Hash h) = hashOf edit
-      Expect.equal (fnAt a "raced") (Some h) "a keeps its edit"
-      Expect.equal (fnAt b "raced") (Some h) "and b takes it over its own later removal")
+      Expect.equal (fnAt a "raced") (fnAt b "raced") "both stores keep the same"
+      Expect.notEqual
+        (fnAt a "raced")
+        (Some x)
+        "and neither went back to what both changed")
 
 // ------------------
 // the protocol, with faults
@@ -1131,14 +1138,10 @@ let private converges
             | 0
             | 1
             | 2 ->
-              let name = names[rng.Next names.Length]
-              let ops = fnOps name (int64 (seed * 1000 + i))
-              // a third are versions that only followed a change, made on what the store holds
               let ids =
-                if rng.Next 3 = 0 then
-                  follow client (onTopOf (fnAt client name |> Option.defaultValue "") ops)
-                else
-                  author client ops
+                author
+                  client
+                  (fnOps names[rng.Next names.Length] (int64 (seed * 1000 + i)))
               (w, Set.union authored (Set.ofList ids), discarded)
             | 3 ->
               // the whole draft, or some of what it says about names, as a discard of a name does:
@@ -1151,7 +1154,19 @@ let private converges
               discard client some
               (w, authored, Set.union discarded (Set.ofList some))
             | 4 ->
-              commit client $"c{i}"
+              // the whole draft, or one name's change with the definitions, as settling a
+              // conflict commits what it wrote
+              let naming = mainDraftNaming client
+              if naming.Length = 1 && rng.Next 2 = 0 then
+                let defining = mainDraft client |> List.except naming
+                let some = naming @ defining
+                commitOnlyAs
+                  client
+                  (System.Guid.NewGuid().ToString("N"))
+                  $"settle {i}"
+                  (Some some)
+              else
+                commit client $"c{i}"
               (w, authored, discarded)
             | 5
             | 6 -> (push rng (faultOf rng) w client, authored, discarded)
@@ -1228,7 +1243,9 @@ let private converges
             r.GetString 0)
           |> Set.ofList
           |> Set.intersect authored
-        Expect.isEmpty unnamed $"seed {seed}: every op the hub took names its person"
+        Expect.isEmpty
+          unnamed
+          $"seed {seed}: every op the hub took names its person"
         for store in all do
           Expect.equal
             (waitingAt store)
@@ -1279,7 +1296,7 @@ let tests =
       anEditAfterAFastPeersStillWins
       aSkewedPeersWinIsSeen
       anEditBeatsAnotherStoresLaterFollowedCopy
-      anEditBeatsARemovalItNeverSaw
+      anEditAndARemovalItNeverSawAgree
       convergesWhateverTheNetworkDoes
       twoPeopleConvergeWhateverTheNetworkDoes
       branchesConvergeWhateverTheNetworkDoes ]

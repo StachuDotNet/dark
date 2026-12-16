@@ -72,12 +72,52 @@ let executeMergePreview(state: AppState, branchRef: String, preview: Preview): A
         printQuiet(
           $"  {Text.plural(Stdlib.List.length(cs), "conflict")} would be auto-resolved by recency, and recorded for review.")
 
+      match afterMerge(branchId) with
+      | [] -> printQuiet("  after the merge: nothing calls an old or deprecated version.")
+      | found ->
+        printQuiet("  after the merge:")
+        found |> Stdlib.List.iter(fun line -> Stdlib.printLine($"    {line}"))
+
       // Only when this IS the whole command. In the confirm flow the next line is the question, and
       // telling someone to run the thing they are being asked to approve reads as a non-sequitur.
       if preview == Preview.Alone then
         printHint($"`dark merge {branchRef}` to do it.")
 
       state
+
+
+/// What reads wrong once <param branchId> lands, though no name conflicts: its callers of versions
+/// its parent has moved on from (the merge repoints them), what it changes that uses something
+/// deprecated, and two implementations of one trait for one type.
+let afterMerge(branchId: Uuid): List<String> =
+  let repointed =
+    match SCM.Branches.outdatedRepoints(branchId) with
+    | Ok(rs) ->
+      rs
+      |> Stdlib.List.map(fun r ->
+        $"{r.usage} calls an old {SCM.Constraints.fqnOf(r.dependency)}; the merge points it at the new one")
+    | Error(_) -> []
+
+  // what either side deprecated holds once they are one
+  let mine = Packages.Query.loadDeprecationSets(branchId)
+  let theirs = Packages.Query.loadDeprecationSets(Stdlib.Tuple2.first(parentOf(branchId)))
+  let deprecated =
+    SCM.PackageOps.branchDiffEntries(branchId)
+    |> Stdlib.List.filter(fun e ->
+      let usesDeprecated =
+        SCM.Deps.dependenciesOf(LanguageTools.ProgramTypes.Hash.Hash(e.hash))
+        |> Stdlib.List.any(fun((h, _)) ->
+          Packages.Query.isDeprecated(mine, h) || Packages.Query.isDeprecated(theirs, h))
+
+      e.hash != "" && usesDeprecated)
+    |> Stdlib.List.map(fun e -> $"{e.name} uses something deprecated")
+
+  let rivals =
+    SCM.Constraints.detectRivalImplementations(branchId)
+    |> Stdlib.List.map(fun f ->
+      $"{SCM.Constraints.fqnOf(f.usage)} and {SCM.Constraints.fqnOf(f.dependency)} implement one trait for one type")
+
+  Stdlib.List.flatten([ repointed, deprecated, rivals ])
 
 
 /// `dark merge <branch> --dry-run`: show what would land and change nothing.

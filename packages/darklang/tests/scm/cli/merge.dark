@@ -560,3 +560,28 @@ test aMergeKeepsTheBranchsEditOverMainsFollowedCopy =
       merge(dark, "feat")
       evals(dark, "Tests.App.f()", "7", "the branch's edit landed")
       evals(dark, "Tests.App.g()", "10", "next to main's g") ])
+
+
+// Main changes what the branch's new caller uses. No name conflicts, and the dry run still says
+// what the merge will move.
+test aMergePreviewChecksTheMergedTree =
+  scenario(fun dark ->
+    [ saveNumber(dark, "Tests.Check.old", "1")
+      commit(dark, "base")
+      switch(dark, "feat")
+      save(dark, "Tests.Check.user", "(): Int64 = Tests.Check.old() + 1")
+      commit(dark, "feat uses old")
+      switch(dark, "main")
+      saveNumber(dark, "Tests.Check.old", "2")
+      commit(dark, "main changes old")
+      says(
+        dark,
+        [ "merge", "feat", "--dry-run" ],
+        "after the merge:",
+        "the dry run checks the merged tree")
+
+      says(
+        dark,
+        [ "merge", "feat", "--dry-run" ],
+        "Tests.Check.user calls an old Tests.Check.old",
+        "and names the caller it will move") ])

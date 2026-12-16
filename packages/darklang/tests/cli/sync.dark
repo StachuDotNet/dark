@@ -393,6 +393,32 @@ test aConflictBetweenTwoPeopleNamesThem = withHub(("alice", "bob"), fun(_, a, b)
       Instance.doesNotSay(onB, "hub", "and neither names the hub") ]))
 
 
+/// Bob settles a conflict with alice by taking her version. The choice is committed, so it reaches
+/// alice's store at once, where the conflict is settled too.
+test aSettledConflictReachesAnotherPersonAtOnce = withHub(("alice", "bob"), fun(_, a, b) ->
+  let _ = define(a, "let settled(): Int64 = 1\n")
+  let _ = Instance.run(a, [ "commit", "base", "--yes" ])
+  let _ = now(a)
+  let _ = now(b)
+  let _ = edit(a, "settled", "let settled(): Int64 = 2\n")
+  let _ = Instance.run(a, [ "commit", "alice's", "--yes" ])
+  let _ = edit(b, "settled", "let settled(): Int64 = 3\n")
+  let _ = Instance.run(b, [ "commit", "bob's", "--yes" ])
+  let _ = now(a)
+  let _ = now(b)
+  let _ = now(a)
+  let before = value(a, "Me.Synced.settled()")
+  let _ = Instance.run(b, [ "conflicts", "override", "settled", "B" ])
+  let _ = now(b)
+  let _ = now(a)
+  Stdlib.Test.all(
+    [ Stdlib.Test.equal(before, "3")
+      Stdlib.Test.equal(value(b, "Me.Synced.settled()"), "2")
+      Stdlib.Test.equal(value(a, "Me.Synced.settled()"), "2")
+      Stdlib.Test.equal(pendingIds(a), [])
+      Stdlib.Test.equal(pendingIds(b), []) ]))
+
+
 test aTokenTheHubDoesNotKnowIsRefused = Instance.withInstance(fun h ->
   Instance.withInstance(fun a ->
     let hub = startHub(h)

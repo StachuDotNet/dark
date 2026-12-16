@@ -204,7 +204,12 @@ let indentBlock(s: String): String =
 let executeList(state: AppState): AppState =
   match SCM.Conflicts.pending() with
   | [] ->
-    Stderr.ok("no conflicts pending.")
+    match SCM.Conflicts.pendingElsewhere() with
+    | [] -> Stderr.ok("no conflicts pending.")
+    | elsewhere ->
+      Stderr.ok("no conflicts pending on this branch.")
+      listElsewhere(elsewhere)
+
     state
   | cs ->
     let n = Stdlib.display(Stdlib.List.length(cs))
@@ -288,7 +293,25 @@ let executeList(state: AppState): AppState =
     Stdlib.printErrorLine(
       Stdlib.Cli.UI.Colors.hint("  dark conflicts override <id> A|B   take the other"))
 
+    listElsewhere(SCM.Conflicts.pendingElsewhere())
     state
+
+
+/// The conflicts waiting on other branches, one line each, and how to get to them.
+let listElsewhere(elsewhere: List<(String * SCM.Conflicts.Conflict)>): Unit =
+  match elsewhere with
+  | [] -> ()
+  | _ ->
+    Stdlib.printLine("")
+    printOk($"{Stdlib.display(Stdlib.List.length(elsewhere))} pending on other branches:")
+    elsewhere
+    |> Stdlib.List.iter(fun((branch, c)) ->
+      Stdlib.printLine($"  #{c.id}  {SCM.Conflicts.fqn(c.owner, c.modules, c.name)}   on {branch}"))
+
+    match elsewhere with
+    | [(branch, _), ...] ->
+      printHint($"`dark switch {branch}`, then `dark conflicts` to settle them.")
+    | [] -> ()
 
 
 /// One conflict in full: both versions as CODE, which side the fold kept, and why.

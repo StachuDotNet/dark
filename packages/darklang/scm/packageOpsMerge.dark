@@ -19,9 +19,44 @@ module Darklang.SCM.PackageOps
 /// Refuses an empty hash rather than binding a name to nothing: `Hash ""` corrupts the binding in a way
 /// no later fold undoes.
 let settleConflict(branchId: Uuid, c: Conflicts.Conflict, hash: String): Result<Unit, String> =
-  match Actions.resolve(Actions.Resolution.Override(branchId, c.id, hash)) with
-  | Ok(_) -> Ok()
-  | Error(e) -> Error(Actions.failureMessage(e))
+  committedAs(branchId, c, fun _ ->
+    match Actions.resolve(Actions.Resolution.Override(branchId, c.id, hash)) with
+    | Ok(_) -> Ok()
+    | Error(e) -> Error(Actions.failureMessage(e)))
+
+
+/// Run <param settle>, then commit what it wrote as "settle <name>": the choice reaches every store
+/// at once, rather than waiting in the draft for the next commit.
+let committedAs(
+  branchId: Uuid,
+  c: Conflicts.Conflict,
+  settle: Unit -> Result<Unit, String>)
+  : Result<Unit, String> =
+  let before = draftOpIdsFor(branchId)
+  match settle() with
+  | Error(e) -> Error(e)
+  | Ok(()) ->
+    let wrote =
+      draftOpIdsFor(branchId)
+      |> Stdlib.List.filter(fun id -> Stdlib.Bool.not(Stdlib.List.contains(before, id)))
+
+    // the name's earlier draft edits go too, or they would sit above the choice
+    let earlier =
+      match PartialCommit.plan([ Conflicts.fqn(c.owner, c.modules, c.name) ]) with
+      | Ok((ids, _)) -> ids
+      | Error(_) -> []
+
+    match Stdlib.List.unique(Stdlib.List.concat(wrote, earlier)) with
+    | [] -> Ok()
+    | ids ->
+      Actions.commit(
+        Actions.CommitRequest
+          { branchId = branchId
+            message = $"settle {Conflicts.fqn(c.owner, c.modules, c.name)}"
+            scope = Actions.CommitScope.Only(ids)
+            collapse = false })
+      |> Stdlib.Result.map(fun _ -> ())
+      |> Stdlib.Result.mapError(fun e -> Actions.failureMessage(e))
 
 
 /// Settle a conflict by taking the REMOVAL: end the name again, and close the record.
@@ -35,9 +70,10 @@ let settleConflict(branchId: Uuid, c: Conflicts.Conflict, hash: String): Result<
 let settleConflictByRemoval(branchId: Uuid, c: Conflicts.Conflict): Result<Unit, String> =
   let location = Deps.locationOf(c.owner, c.modules, c.name)
   let previous = liveBindingFor(branchId, location) |> Stdlib.Option.map(fun b -> b.hash)
-  match Actions.resolve(Actions.Resolution.TakeRemoval(branchId, c.id, previous)) with
-  | Ok(_) -> Ok()
-  | Error(e) -> Error(Actions.failureMessage(e))
+  committedAs(branchId, c, fun _ ->
+    match Actions.resolve(Actions.Resolution.TakeRemoval(branchId, c.id, previous)) with
+    | Ok(_) -> Ok()
+    | Error(e) -> Error(Actions.failureMessage(e)))
 
 
 /// Commit the draft on <param branchId> under <param message>. Returns the new commit's hash.
