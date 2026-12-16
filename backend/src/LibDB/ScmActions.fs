@@ -1082,6 +1082,35 @@ let private movesKey
       | PT.PackageOp.Decision(_, loc, _, PT.DecisionKind.Override _) -> isKey loc
       | _ -> false)
 
+/// The hashes <param ops> bind a name to.
+let private namedBy (ops : List<string * PT.PackageOp>) : Set<string> =
+  ops
+  |> List.collect (fun (_, op) ->
+    PT.packageOpBindingEffects op
+    |> List.choose (fun effect ->
+      match effect with
+      | PT.PackageOp.SetName(_, target, _)
+      | PT.PackageOp.Decision(_, _, _, PT.DecisionKind.Override target) ->
+        Some(hashText target.hash)
+      | _ -> None))
+  |> Set.ofList
+
+/// The `Add*` ops of <param own> whose content only the ops <param dropped> named. Once those go,
+/// nothing on the branch names that content, and it would sit there as a version of nothing; the
+/// conflict record still names it, and the content stays in the store.
+let private orphanedBy
+  (own : List<string * PT.PackageOp>)
+  (dropped : List<string>)
+  : List<string> =
+  let gone = Set.ofList dropped
+  let leaving, staying = own |> List.partition (fun (id, _) -> Set.contains id gone)
+  let unnamed = Set.difference (namedBy leaving) (namedBy staying)
+  staying
+  |> List.choose (fun (id, op) ->
+    match PT.declaredReference op with
+    | Some r when Set.contains (hashText r.hash) unnamed -> Some id
+    | _ -> None)
+
 /// The parent's side won <param c>: the version a reconciliation keeps is the local candidate's.
 /// Would the fold, which goes by stamp alone, keep the parent's version of <param c>'s name?
 let private foldPicksParent (c : Detect.Conflict) : bool =
@@ -1170,7 +1199,8 @@ let rebase
               own
               |> List.filter (fun (_, op) -> movesKey c.owner c.modules c.name op)
               |> List.map fst)
-          let _ = dropOpsOn conn branchId (List.distinct taken)
+          let taken = List.distinct taken
+          let _ = dropOpsOn conn branchId (taken @ orphanedBy own taken)
           step "rebase.took-parents"
           // The mirror of merge: a rebase folds the PARENT's work into the branch, so the
           // conflict is the branch's to answer.

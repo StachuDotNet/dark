@@ -332,3 +332,31 @@ test rebaseKeepsTheBranchsEditOverMainsFollowedCopy =
       evals(dark, "Tests.App.g()", "10", "the branch runs main's g")
       evals(dark, "Tests.App.f()", "30", "and its own f, calling it")
       evals(dark, "Tests.App.h()", "30", "and h follows that f") ])
+
+
+// Main adds a field and fills it in `mk`; the branch had edited `mk` too, and main's edit is newer.
+// The rebase drops the branch's `mk` whole, its definition included, so the draft holds nothing that
+// no longer type-checks. The record still names the losing version.
+test rebaseLeavesNoLosingVersionInTheDraft =
+  scenario(fun dark ->
+    [ run(dark, [ "type", "Tests.Rb1.P", "{ rb1Amt: Int64 }" ])
+      save(dark, "Tests.Rb1.mk", "(x: Int64): Tests.Rb1.P = Tests.Rb1.P { rb1Amt = x }")
+      save(dark, "Tests.Rb1.pay", "(x: Int64): Int64 = Tests.Rb1.mk(x).rb1Amt")
+      commit(dark, "base")
+      switch(dark, "feat")
+      save(dark, "Tests.Rb1.mk", "(x: Int64): Tests.Rb1.P = Tests.Rb1.P { rb1Amt = x * 100 }")
+      commit(dark, "feat: mk times 100")
+      switch(dark, "main")
+      run(dark, [ "type", "Tests.Rb1.P", "{ rb1Amt: Int64, rb1Ref: String }" ])
+      save(
+        dark,
+        "Tests.Rb1.mk",
+        "(x: Int64): Tests.Rb1.P = Tests.Rb1.P { rb1Amt = x, rb1Ref = \"r\" }")
+      commit(dark, "main: P gets a ref")
+      switch(dark, "feat")
+      run(dark, [ "rebase" ])
+      evals(dark, "Tests.Rb1.pay(7)", "7", "the branch runs main's mk")
+      draftIsEmpty(dark, "nothing that lost is left in the draft")
+      switch(dark, "main")
+      merge(dark, "feat")
+      evals(dark, "Tests.Rb1.pay(7)", "7", "the merge lands main's mk on main") ])
