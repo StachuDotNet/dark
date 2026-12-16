@@ -8,7 +8,7 @@
 #
 #     gates list        every gate, one line each
 #     gates <name>      one gate; extra arguments go to the gate (first-day takes an artifact)
-#     gates ci          the CI subset, each bounded by its own `timeout 5m`
+#     gates ci          the CI subset, each bounded by its own `timeout` (see bound_of)
 #     gates all         every gate except gates-are-clean, which re-runs the rest itself
 #     gates --final ... the last run before a merge: ahead of the other waiters for a test slot
 #
@@ -63,7 +63,7 @@ GATES=(
 #
 # first-day is not in this list because it needs the binary's path, so CI's `build` job runs it as its
 # own step. The gates below run later in that same job, against the same binary. CI bounds each
-# gate at 5m; a gate reporting 0s has not run at all.
+# gate at 5m (bound_of); a gate reporting 0s has not run at all.
 CI_GATES=(workspace old-store-resets upgrade-from-release crash-mid-write backups-restore
           trait-choice-survives-rival trait-choice-any-batching trait-checker-vs-dispatch
           trait-deprecation-is-per-branch trait-pin-across-branches
@@ -94,6 +94,15 @@ describe() {
     prompts-unattended)     echo 'a question nobody can answer is refused, never waited on' ;;
     gates-are-clean)        echo 'no gate touches the shared dev store (slow: re-runs the rest)' ;;
     *)                      echo '?' ;;
+  esac
+}
+
+# crash-mid-write kills and reopens a whole store 18 times, about 4m beside the package tests, so
+# a slow CI machine took it past 5m.
+bound_of() {
+  case "$1" in
+    crash-mid-write) echo 10m ;;
+    *)               echo 5m ;;
   esac
 }
 
@@ -147,7 +156,7 @@ run_many() {  # run_many <bound|unbound> <name...> -- serial, with per-gate timi
     started=$SECONDS
     rc=0
     if [[ "$bound" == "bound" ]]; then
-      timeout 5m "$0" "$g" || rc=$?
+      timeout "$(bound_of "$g")" "$0" "$g" || rc=$?
     else
       "$0" "$g" || rc=$?
     fi
@@ -187,7 +196,7 @@ run_parallel() {  # run_parallel <bound|unbound> <name...> -- every gate at once
   for g in "$@"; do
     (
       s=$SECONDS
-      if [[ "$bound" == "bound" ]]; then timeout 5m "$0" "$g"; else "$0" "$g"; fi
+      if [[ "$bound" == "bound" ]]; then timeout "$(bound_of "$g")" "$0" "$g"; else "$0" "$g"; fi
       rc=$?
       echo $((SECONDS - s)) > "$outdir/$g.time"
       exit $rc
@@ -260,7 +269,8 @@ case "$cmd" in
     echo "        (first-day also runs in CI, in the build job, on the binary it builds)"
     echo "  all = every gate except gates-are-clean, all at once, with per-gate timings."
     echo "        --serial runs them one after another (the sum, not the slowest)."
-    echo "  ci  runs serial; --parallel for the same thing at once, still each bounded by 5m."
+    echo "  ci  runs serial; --parallel for the same thing at once, still each bounded by 5m"
+    echo "        (crash-mid-write by 10m)."
     echo "  Run gates-are-clean only when a gate itself changes."
     echo
     ;;
