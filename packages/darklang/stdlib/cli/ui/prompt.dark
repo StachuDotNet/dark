@@ -29,8 +29,8 @@ let confirm(question: String): Bool =
   | None -> false
 
 
-/// Ask the user to select from a list of choices. None when nobody can answer, input ends, or the
-/// answer is not UTF-8.
+/// Ask the user to select from a list of choices; Enter alone picks the first. None when nobody can
+/// answer, input ends, or the answer is not UTF-8.
 let select(question: String, choices: List<String>): Option<String> =
   if Bool.not(canAsk()) then
     None
@@ -39,12 +39,14 @@ let select(question: String, choices: List<String>): Option<String> =
     let _ =
       choices
       |> List.indexedMap(fun(i, choice) ->
-        printErrorLine($"  {Colors.boldText(display(i + 1))}. {choice}"))
+        let mark = if i == 0 then " (Enter)" else ""
+        printErrorLine($"  {Colors.boldText(display(i + 1))}. {choice}{mark}"))
 
     Stderr.write("Enter number: ")
     match Stdin.checkedReadLine() with
     | Error(_) -> None
     | Ok(None) -> None
+    | Ok(Some(input)) when String.trim(input) == "" -> List.head(choices)
     | Ok(Some(input)) ->
       match Int64.parse(String.trim(input)) with
       | Ok(n) ->

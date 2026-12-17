@@ -1147,25 +1147,63 @@ test aFlagAfterANullaryFnSaysWhereItGoes = Instance.withInstance(fun i ->
         "and the command that works") ]))
 
 
-/// A file named as an argument may be read; another file still needs a rule.
-test runReadsTheFilesItIsGiven = Instance.withInstance(fun i ->
+/// A file named as an argument is no exception: without a rule, reading it is denied, and the
+/// denial gives the exact rule for this one file.
+test aNamedFileStillNeedsARule = Instance.withInstance(fun i ->
   let named = script(i, "named.txt", "from the named file")
-
-  let other = script(i, "other.txt", "not named")
-
-  let reader =
-    script(
-      i,
-      "read.dark",
-      "match Stdlib.Cli.File.readText(Stdlib.List.head(args) |> Stdlib.Option.withDefault(\"\")) with\n| Ok(t) -> Stdlib.printLine(t)\n| Error(e) -> Stdlib.printLine(Stdlib.display(e))")
-
-  let readsNamed = Instance.said(i, [ "run", reader, named ])
-  let (_, _, readsOther) =
-    Instance.streams(i, [ "eval", $"Stdlib.Cli.File.readText(\"{other}\")" ])
-
+  let (code, out, err) = Instance.streams(i, [ "run", readerScript(i), named ])
   Test.all(
-    [ Instance.says(readsNamed, "from the named file", "the named file is read")
-      Instance.says(readsOther, "not allowed", "an unnamed one is not") ]))
+    [ Instance.exitedWith(code, 1, "the run stops")
+      Instance.doesNotSay(out, "from the named file", "the file is not read")
+      Instance.says(
+        err,
+        $"--allow \"file read '{named}'\"",
+        "the denial names the one-run rule for the file") ]))
+
+
+/// At a terminal, reading a named file asks, and Enter alone allows it for this run.
+test enterAllowsANamedFileForThisRun = Instance.withInstance(fun i ->
+  let named = script(i, "named.txt", "from the named file")
+  let out = inTerminal(i, [ "run", readerScript(i), named ], "\\r")
+  Test.all(
+    [ Instance.says(out, $"file read '{named}'", "it asks for the one file")
+      Instance.says(out, "1. Allow this run (Enter)", "this run is the default")
+      Instance.says(out, "from the named file", "Enter allows it") ]))
+
+
+/// A named folder asks once, and the prompt says the rule covers everything under it.
+test aNamedFolderSaysItCoversEverythingUnderIt = Instance.withInstance(fun i ->
+  let folder = $"{Instance.home(i)}/notes"
+  let _ = Cli.Dir.createRecursive(folder)
+  let out = inTerminal(i, [ "run", readerScript(i), folder ], "3\\r")
+  Instance.says(
+    out,
+    $"{folder} is a folder: this covers everything under it.",
+    "the prompt says what a folder rule covers"))
+
+
+let readerScript(i: Instance.T): String =
+  script(
+    i,
+    "read.dark",
+    "match Stdlib.Cli.File.readText(Stdlib.List.head(args) |> Stdlib.Option.withDefault(\"\")) with\n| Ok(t) -> Stdlib.printLine(t)\n| Error(e) -> Stdlib.printLine(Stdlib.display(e))")
+
+
+/// The output of <param args> run at a terminal, typing <param keys> once the prompt is up.
+let inTerminal(i: Instance.T, args: List<String>, keys: String): String =
+  let env =
+    Instance.env(i)
+    |> List.map(fun((k, v)) -> $"{k}={v}")
+    |> String.join(" ")
+
+  let command =
+    String.join(List.flatten([ [ "env", "-u", "CI", env, i.cli ], args ]), " ")
+
+  let shell =
+    $"(sleep 3; printf '{keys}'; sleep 5) | script -qec \"{command}\" /dev/null"
+
+  Cli.Tui.Text.stripSgr(
+    (Cli.Unix.executeInDirectoryWithOutput(".", shell)).stdout)
 
 
 /// A local the run cannot find offers the names written near it, from `eval` and `run`.
