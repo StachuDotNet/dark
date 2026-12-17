@@ -1148,7 +1148,7 @@ test aFlagAfterANullaryFnSaysWhereItGoes = Instance.withInstance(fun i ->
 
 
 /// A file named as an argument is no exception: without a rule, reading it is denied, and the
-/// denial gives the exact rule for this one file.
+/// denial gives the `dark permissions` line that allows it.
 test aNamedFileStillNeedsARule = Instance.withInstance(fun i ->
   let named = script(i, "named.txt", "from the named file")
   let (code, out, err) = Instance.streams(i, [ "run", readerScript(i), named ])
@@ -1157,29 +1157,40 @@ test aNamedFileStillNeedsARule = Instance.withInstance(fun i ->
       Instance.doesNotSay(out, "from the named file", "the file is not read")
       Instance.says(
         err,
-        $"--allow \"file read '{named}'\"",
-        "the denial names the one-run rule for the file") ]))
+        "dark permissions",
+        "the denial says how to approve it")
+
+      Instance.says(err, $"file read '{named}'", "for the one file") ]))
 
 
-/// At a terminal, reading a named file asks, and Enter alone allows it for this run.
-test enterAllowsANamedFileForThisRun = Instance.withInstance(fun i ->
+/// At a terminal too: a named file is denied, not offered for this run.
+test aNamedFileIsNotOfferedAtATerminal = Instance.withInstance(fun i ->
   let named = script(i, "named.txt", "from the named file")
-  let out = inTerminal(i, [ "run", readerScript(i), named ], "\\r")
+  let out = inTerminal(i, [ "run", readerScript(i), named ], "1\\r")
   Test.all(
-    [ Instance.says(out, $"file read '{named}'", "it asks for the one file")
-      Instance.says(out, "1. Allow this run (Enter)", "this run is the default")
-      Instance.says(out, "from the named file", "Enter allows it") ]))
+    [ Instance.doesNotSay(out, "Allow this run", "nothing is offered")
+      Instance.doesNotSay(out, "from the named file", "the file is not read")
+      Instance.says(
+        out,
+        "dark permissions",
+        "the denial says how to approve it") ]))
 
 
-/// A named folder asks once, and the prompt says the rule covers everything under it.
-test aNamedFolderSaysItCoversEverythingUnderIt = Instance.withInstance(fun i ->
+/// A file under a named folder is denied the same way.
+test aFileInANamedFolderIsNotOffered = Instance.withInstance(fun i ->
   let folder = $"{Instance.home(i)}/notes"
   let _ = Cli.Dir.createRecursive(folder)
-  let out = inTerminal(i, [ "run", readerScript(i), folder ], "3\\r")
-  Instance.says(
-    out,
-    $"{folder} is a folder: this covers everything under it.",
-    "the prompt says what a folder rule covers"))
+  let _ = Cli.File.writeText($"{folder}/a.txt", "inside the folder")
+  let reader =
+    script(
+      i,
+      "readIn.dark",
+      "match Stdlib.Cli.File.readText((Stdlib.List.head(args) |> Stdlib.Option.withDefault(\"\")) + \"/a.txt\") with\n| Ok(t) -> Stdlib.printLine(t)\n| Error(e) -> Stdlib.printLine(Stdlib.display(e))")
+
+  let out = inTerminal(i, [ "run", reader, folder ], "1\\r")
+  Test.all(
+    [ Instance.doesNotSay(out, "Allow this run", "nothing is offered")
+      Instance.doesNotSay(out, "inside the folder", "the file is not read") ]))
 
 
 let readerScript(i: Instance.T): String =

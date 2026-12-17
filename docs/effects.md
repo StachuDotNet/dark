@@ -188,15 +188,16 @@ ask more than once.
 Suppose `Me.Reports.report` wants to read `/reports/january.csv` and has no access
 yet. The prompt offers:
 
-- **Allow this run** (Enter alone): read the file this time.
+- **Allow this run**: read the file this time.
 - **Remember for this code version**: also allow future runs of this function, at
   this version and with these dependency versions, to read it. Instance rules are
   unchanged.
 - **Cancel**: allow nothing and save nothing.
 
-A file named on the command line is no exception: `dark run Me.cat notes.txt`
-asks before reading `notes.txt`. For a folder, the prompt says the rule covers
-everything under it.
+Reading a file named on the command line is not offered: `dark run Me.cat
+notes.txt` is denied until a rule or an approval covers `notes.txt`, and the
+denial gives the `dark permissions approve` line. Naming a file is no intent to
+grant access to it.
 
 Approving during a run continues the operation from where it paused; earlier
 work is not repeated. Interactive runs wait on reads in order, so later effects do

@@ -286,7 +286,10 @@ let configure
           | Some ask ->
             let before = PolicyStore.get guest.host.protectedPaths
             let! choice = ask (List.map describe missing)
-            if choice <> 1L && choice <> 2L then
+            // 3: not offered; deny as if nobody could be asked
+            if choice = 3L then
+              return false
+            elif choice <> 1L && choice <> 2L then
               lock grants (fun () -> cancelled <- true)
               return false
             elif before <> PolicyStore.get guest.host.protectedPaths then

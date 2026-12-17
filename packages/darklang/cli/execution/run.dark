@@ -58,7 +58,7 @@ let parseAndExecute(
       options.allowHarmful,
       options.grants,
       (match approval with
-       | Offer when Cli.UI.Prompt.canAsk() -> Some(askPermission)
+       | Offer when Cli.UI.Prompt.canAsk() -> Some(fun request -> askPermission(args, request))
        | _ -> None),
       Some(traceId),
       (// A resume (`Skip`) records under the trace it resumes, and says so itself.
@@ -396,14 +396,61 @@ let runNullary(
 
 
 /// The host supplies these exact requests; guest text cannot supply approval rules.
-let askPermission(request: (String * List<String>)): Int64 =
+/// Reading a path named in <param args> is never offered here: naming a file is no intent to
+/// grant, so it is denied, and the denial gives the `permissions approve` line.
+let askPermission(args: List<String>, request: (String * List<String>)): Int64 =
   let (name, rules) = request
+  if readsOnlyNamedPaths(args, rules) then
+    3
   // the run can't go on under a policy that changed while it asked, so a yes stops it
-  if Permissions.Sets.explain(rules) then
+  else if Permissions.Sets.explain(rules) then
     printErrorLine("Granted. Run it again.")
     0
   else
     askAccess(name, rules)
+
+
+/// Whether every one of <param rules> reads a path in <param args>, or under one. A relative
+/// argument is matched by its trailing segments, its leading `..`s dropped, so it can match more
+/// than it names; that only denies more.
+let readsOnlyNamedPaths(args: List<String>, rules: List<String>): Bool =
+  let named =
+    args
+    |> List.filter(fun arg -> arg != "" && Bool.not(String.startsWith(arg, "-")))
+    |> List.map(fun arg ->
+      let path = Cli.Path.normalize(arg)
+      if Cli.Path.isAbsolute(path) then
+        (true, path)
+      else
+        let tail =
+          String.split(path, "/")
+          |> List.dropWhile(fun part -> part == ".." || part == ".")
+          |> List.map(fun part -> "/" + part)
+          |> String.join("")
+
+        (false, tail))
+
+  let reads =
+    rules
+    |> List.map(fun rule ->
+      match LanguageTools.Permissions.parseRuleText(rule) with
+      | Some([FileRead(Only(path))]) -> Some(path)
+      | _ -> None)
+
+  Bool.not(List.isEmpty(reads))
+  && List.all(reads, fun read ->
+    match read with
+    | Some(path) -> List.any(named, fun((absolute, n)) -> isOrIsUnder(path, absolute, n))
+    | None -> false)
+
+
+/// Whether <param path> is <param named> or under it. A relative <param named> ("/notes.txt"
+/// for `notes.txt`, "" for `.`) matches wherever it ends the path or a folder in it.
+let isOrIsUnder(path: String, absolute: Bool, named: String): Bool =
+  if absolute then
+    path == named || String.startsWith(path, if named == "/" then named else named + "/")
+  else
+    named == "" || String.endsWith(path, named) || String.contains(path, named + "/")
 
 
 let askAccess(name: String, rules: List<String>): Int64 =
@@ -414,22 +461,11 @@ let askAccess(name: String, rules: List<String>): Int64 =
     |> List.filterMap(LanguageTools.Permissions.parseRuleText)
     |> List.flatten
 
-  let folders =
-    fileRules
-    |> List.filterMap(fun rule ->
-      match rule with
-      | FileRead(Only(path)) | FileWrite(Only(path)) when Cli.Dir.exists(path) -> Some(path)
-      | _ -> None)
-
-  let allFiles = List.any(fileRules, fun rule ->
+  let coversChildren = List.any(fileRules, fun rule ->
     match rule with
-    | FileRead(All) | FileWrite(All) -> true
+    | FileRead(Only(path)) | FileWrite(Only(path)) -> Cli.Dir.exists(path)
+    | FileRead(_) | FileWrite(_) -> true
     | _ -> false)
-
-  let folderNote =
-    match folders with
-    | [folder] -> $"{folder} is a folder: this covers everything under it."
-    | _ -> "Each folder covers everything under it."
 
   let writes = List.any(fileRules, fun rule ->
     match rule with
@@ -437,8 +473,7 @@ let askAccess(name: String, rules: List<String>): Int64 =
     | _ -> false)
 
   let fileNote =
-    [ (Bool.not(List.isEmpty(folders)), folderNote)
-      (allFiles, "This covers every file.")
+    [ (coversChildren, "File paths include children.")
       (writes, "Write access includes creating, overwriting and deleting.") ]
     |> List.filterMap(fun((shown, note)) -> if shown then Some(note) else None)
 
@@ -645,7 +680,7 @@ let help(_state: AppState): String =
     "A program you will run again goes in a module with tests: `docs for-ai`."
     "A script file is for a quick one-off; `test run script.dark` runs its tests: `docs scripts`."
     ""
-    "At a terminal: Allow this run (Enter) / Remember for this code version / Cancel."
+    "At a terminal: Allow this run / Remember for this code version / Cancel."
     "Access Dark can see before starting is reviewed in one prompt; other access"
     "asks again before its operation, so a run can ask more than once."
     "Remembered access belongs to this entry, not every program."

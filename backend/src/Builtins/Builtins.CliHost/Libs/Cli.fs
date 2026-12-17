@@ -2099,7 +2099,7 @@ let fns () : List<BuiltInFn> =
             (TypeReference.option (
               TFn(NEList.singleton (TTuple(TString, TList TString, [])), TInt64)
             ))
-            "Trusted UI callback: cancel, allow this run, or remember"
+            "Trusted UI callback: 0 cancel, 1 allow this run, 2 remember, 3 deny without asking"
           Param.make
             "traceID"
             (TypeReference.option TUuid)
