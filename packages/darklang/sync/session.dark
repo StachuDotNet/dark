@@ -227,12 +227,12 @@ let dotted(owner: String, modules: String, name: String): String =
 
 
 /// What this store is working on, per branch it could be standing on: main's draft, and the own
-/// work of each of its own live branches.
+/// work of each live branch, a teammate's you work on with them included.
 let __yourWork(): List<(Uuid * List<String>)> =
   let names = fun bindings -> bindings |> List.map(fun b -> dotted(b.owner, b.modules, b.name))
   let branches =
     SCM.Branches.list()
-    |> List.filter(fun b -> b.owner == "" && Bool.not(b.merged))
+    |> List.filter(fun b -> Bool.not(b.merged))
     |> List.map(fun b -> (b.id, names(SCM.PackageOps.branchBindings(b.id))))
 
   List.append(

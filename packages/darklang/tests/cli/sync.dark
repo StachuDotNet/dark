@@ -1479,3 +1479,38 @@ test aLeafEditFoldsItsCallers = withHub(("alice", "bob"), fun(_, a, b) ->
         "the commit folds them too")
 
       Stdlib.Test.equal(value(b, "Me.Synced.c3()"), "13") ]))
+
+
+/// A teammate's branch is yours to work on too: alice switches onto bob's `feature`, commits there,
+/// and the work reaches bob's `feature`, named as hers.
+test aTeammatesBranchTakesYourWork = withHub(("alice", "bob"), fun(_, a, b) ->
+  let _ = Instance.run(b, [ "branch", "create", "feature" ])
+  let _ = defineOn(b, "feature", "let fromBob(): Int64 = 2\n")
+  let _ = on(b, "feature", [ "commit", "bob's feature", "--yes" ])
+  let _ = now(b)
+  let _ = now(a)
+  let switched = Instance.call(a, Instance.command([ "switch", "bob/feature" ]))
+  let _ = define(a, "let fromAlice(): Int64 = 1\n")
+  let committed =
+    Instance.call(a, Instance.command([ "commit", "alice helps", "--yes" ]))
+
+  let _ = now(a)
+  let _ = now(b)
+  Stdlib.Test.all(
+    [ Instance.exitedWith(
+        switched.exitCode,
+        0,
+        "alice switches onto bob's branch")
+
+      Instance.exitedWith(committed.exitCode, 0, "and commits there")
+      Stdlib.Test.equal(valueOn(b, "feature", "Me.Synced.fromAlice()"), "1")
+      Stdlib.Test.equal(valueOn(b, "feature", "Me.Synced.fromBob()"), "2")
+      Instance.says(
+        valueOn(b, "main", "Me.Synced.fromAlice()"),
+        "not found",
+        "main doesn't have it")
+
+      Instance.says(
+        on(b, "feature", [ "commits" ]),
+        "alice helps · alice",
+        "bob sees whose commit it is") ]))

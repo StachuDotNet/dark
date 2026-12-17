@@ -59,6 +59,9 @@ A one-leaf edit carries an op for every caller that followed it. What arrives is
 with its callers counted ("took Me.Shop.rate (6 callers followed)"), "changed under your" lines
 come from edits only, and `dark show <commit>` folds the followed names into one line.
 
+Another person's branch (`bob/feature`) is yours to work on too: switch onto it, commit, and the
+commit reaches bob's `feature`, named as yours. Drafts on it stay on your own stores, as any draft.
+
 ## Versions
 
 `hello` carries what each side speaks: the sync wire, the format ops are written in, a fingerprint
