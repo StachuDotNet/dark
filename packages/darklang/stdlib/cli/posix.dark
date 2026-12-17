@@ -74,6 +74,9 @@ type ErrorKind =
   /// ENOMEM
   | OutOfMemory
 
+  /// A compiled program's grants don't allow the call
+  | NotGranted
+
   /// Any other error number
   | Other
 
@@ -99,6 +102,9 @@ type Error =
   /// The process ran past its timeout and was killed
   | ProcessTimedOut
 
+  /// The grants compiled into this program don't allow the call, so it wasn't made
+  | NotGranted
+
 
 module Error =
   /// What kind of failure <param error> is
@@ -108,6 +114,7 @@ module Error =
     | InvalidUtf8 -> ErrorKind.InvalidData
     | BadKernelReply -> ErrorKind.InvalidData
     | ProcessTimedOut -> ErrorKind.TimedOut
+    | NotGranted -> ErrorKind.NotGranted
 
 
 impl Display for Error =
@@ -118,6 +125,7 @@ impl Display for Error =
     | InvalidUtf8 -> "File contents are not valid UTF-8"
     | BadKernelReply -> "The kernel's reply could not be read"
     | ProcessTimedOut -> "Process timed out"
+    | NotGranted -> "Not granted to this program"
 
 
 /// Result of a stat() call.
@@ -979,8 +987,9 @@ let __os(): Os =
 
 
 /// An error number the host's kernel returned
+/// -1 is no kernel's: a compiled program's gate answers it for a call its grants don't allow.
 let __fromErrno(code: Int64): Error =
-  Error.Os(Errno { os = __os(), code = code })
+  if code == -1 then Error.NotGranted else Error.Os(Errno { os = __os(), code = code })
 
 
 type __ErrnoEntry =

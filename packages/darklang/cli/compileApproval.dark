@@ -1,10 +1,13 @@
-/// The access an executable gets: what was approved for its fn version, asked for the way
-/// `dark run` asks and saved where `dark run` saves it, so each sees what the other remembered.
+/// The grants an executable gets: the exact rules approved for its fn version, baked into it at
+/// `dark compile`. It checks each file, program and environment call against them, as `dark run`
+/// checks the same approval.
 module Darklang.Cli.Compile.Approval
 
 type Effect = LanguageTools.Permissions.Effect
 
 type Policy = LanguageTools.Permissions.Policy
+
+type Rule = LanguageTools.Permissions.Rule
 
 
 type Outcome =
@@ -12,19 +15,18 @@ type Outcome =
   | Refused(message: String)
 
 
-/// Whether <param rule> allows at least some of <param effect>. An executable is limited to
-/// whole effects for now, so a scoped rule counts for its whole effect.
-let ruleCovers(rule: LanguageTools.Permissions.Rule, effect: Effect): Bool =
+/// Whether <param rule> allows at least some of <param effect>.
+let ruleCovers(rule: Rule, effect: Effect): Bool =
   match rule with
   | All -> true
   | Effect(e) -> e == effect
-  | Http(_) -> effect == LanguageTools.Permissions.Effect.Http
-  | HttpServer(_, _) -> effect == LanguageTools.Permissions.Effect.HttpServer
-  | FileRead(_) -> effect == LanguageTools.Permissions.Effect.FileRead
-  | FileWrite(_) -> effect == LanguageTools.Permissions.Effect.FileWrite
-  | EnvRead(_) -> effect == LanguageTools.Permissions.Effect.EnvRead
-  | EnvWrite(_) -> effect == LanguageTools.Permissions.Effect.EnvWrite
-  | Process(_) -> effect == LanguageTools.Permissions.Effect.Process
+  | Http(_) -> effect == Effect.Http
+  | HttpServer(_, _) -> effect == Effect.HttpServer
+  | FileRead(_) -> effect == Effect.FileRead
+  | FileWrite(_) -> effect == Effect.FileWrite
+  | EnvRead(_) -> effect == Effect.EnvRead
+  | EnvWrite(_) -> effect == Effect.EnvWrite
+  | Process(_) -> effect == Effect.Process
 
 
 /// The effects in <param effects> that <param policy> allows none of.
@@ -42,92 +44,105 @@ let saved(accountID: Option<Uuid>, name: String, hash: String): Option<Policy> =
   |> Option.map(Tuple2.second)
 
 
-let rulesText(effects: List<Effect>): String =
-  effects
-  |> List.map(LanguageTools.Permissions.effectName)
-  |> String.join("; ")
+let plain(text: String): Bool =
+  Bool.not(String.contains(text, "\t") || String.contains(text, "\n"))
 
 
-let withEffects(policy: Policy, effects: List<Effect>): Policy =
-  { policy with
-      allow =
-        List.concat(
-          policy.allow,
-          effects |> List.map(fun e -> LanguageTools.Permissions.Rule.Effect(e))) }
+/// The line darkc bakes for <param rule>, when the rule names exactly what it allows: a file
+/// root, a variable, a program. A whole effect or `*` would let later code reach anything.
+let grantLine(rule: Rule): Option<String> =
+  let line =
+    match rule with
+    | All -> Some([ "all" ])
+    | FileRead(Only(root)) -> Some([ "file-read", root ])
+    | FileWrite(Only(root)) -> Some([ "file-write", root ])
+    | EnvRead(Only(name)) -> Some([ "env-read", name ])
+    | Process(p) ->
+      match p.executable, p.args with
+      | Only(program), All -> Some([ "process", program ])
+      | Only(program), Only(args) -> Some(List.append([ "process-exact", program ], args))
+      | _ -> None
+    | _ -> None
+
+  match line with
+  | Some(fields) when List.all(fields, plain) -> Some(String.join(fields, "\t"))
+  | _ -> None
 
 
-/// What to say when there's nobody to ask.
+/// The effect an exact rule grants some of.
+let grantedEffect(rule: Rule): Option<Effect> =
+  match rule, grantLine(rule) with
+  | FileRead(_), Some(_) -> Some(Effect.FileRead)
+  | FileWrite(_), Some(_) -> Some(Effect.FileWrite)
+  | EnvRead(_), Some(_) -> Some(Effect.EnvRead)
+  | Process(_), Some(_) -> Some(Effect.Process)
+  | _ -> None
+
+
+/// What darkc's `--policy` gets for <param policy>: one rule a line.
+let bake(policy: Policy): String =
+  policy.allow
+  |> List.filterMap(grantLine)
+  |> List.map(fun line -> line + "\n")
+  |> String.join("")
+
+
+let example(effect: Effect): String =
+  match effect with
+  | FileRead -> "file read /a/folder"
+  | FileWrite -> "file write /a/folder"
+  | EnvRead -> "env read NAME"
+  | Process -> "process /usr/bin/program"
+  | _ -> LanguageTools.Permissions.effectName(effect)
+
+
+/// What to say when an effect the fn needs has no exact rule approved.
 let unapproved(name: String, missing: List<Effect>): String =
   let names =
     missing
     |> List.map(LanguageTools.Permissions.effectName)
     |> String.join(", ")
 
-  [ $"{name} needs access that isn't approved: {names}."
-    $"Approve it first: dark permissions approve --for {name} '{rulesText(missing)}' --yes" ]
+  let examples = missing |> List.map(example) |> String.join("; ")
+
+  [ $"{name} needs grants to be an executable: {names}."
+    "An executable gets only exact rules: the files, programs and variables it may use."
+    $"Approve them, then compile again: dark permissions approve --for {name} '{examples}' --yes" ]
   |> String.join("\n")
 
 
-let ask(
-  accountID: Option<Uuid>,
-  name: String,
-  hash: String,
-  output: String,
-  reasons: List<Compiler.Access.Reason>,
-  base: Policy,
-  missing: List<Effect>)
-  : Outcome =
-  // taken before the prompt, so a change made meanwhile refuses the save
-  let (expected, _) = Permissions.Command.approvalSnapshot(accountID)
-  let shown = reasons |> List.filter(fun r -> List.contains(missing, r.effect))
-  printErrorLine(
-    $"{name} {Compiler.Access.describeAll(shown)}. {output} gets only the access you approve now.")
-
-  List.iter(shown, fun r ->
-    printErrorLine(
-      $"  {LanguageTools.Permissions.effectName(r.effect)}  via {String.join(r.path, " -> ")}"))
-
-  let policy = withEffects(base, missing)
-  let once = "Allow this build"
-  let remember = "Remember for this code version"
-  match Cli.UI.Prompt.select(
-          "Choose how long to allow this access:",
-          [ once, remember, "Cancel" ]) with
-  | Some(choice) when choice == once -> Outcome.Approved(policy)
-  | Some(choice) when choice == remember ->
-    match Permissions.Command.approveVersionFor(
-            accountID,
-            name,
-            expected,
-            hash,
-            Some(policy),
-            Permissions.Command.Incomplete.Refuse,
-            Permissions.Command.ContractChange.Refuse) with
-    | Ok(_) -> Outcome.Approved(policy)
-    | Error(failure) -> Outcome.Refused(Permissions.Command.approvalFailureText(failure))
-  | _ -> Outcome.Refused("Cancelled. Nothing was compiled, and no permissions were saved.")
-
-
-/// The access the executable of <param name> (version <param hash>) gets, given what its fn may
-/// do: none past stdin, stdout, the clock and randomness unless approved. At a terminal it asks
-/// with `dark run`'s choices; without one it says how to approve first.
+/// The grants the executable of <param name> (version <param hash>) gets, given what its fn may
+/// do: the exact rules approved for this version, and nothing for an effect without one.
+/// Instance rules never count: an executable gets only what its own approval says.
 let decide(
   accountID: Option<Uuid>,
   name: String,
   hash: String,
-  output: String,
+  _output: String,
   reasons: List<Compiler.Access.Reason>)
   : Outcome =
   let needed =
-    Compiler.Access.blocking(reasons, Compiler.Access.Blocker.NotEnforced)
+    reasons
+    |> List.filter(fun r -> Compiler.Access.granted(r.effect))
     |> List.map(fun r -> r.effect)
     |> List.unique
 
   let base = saved(accountID, name, hash) |> Option.withDefault(LanguageTools.Permissions.empty())
-  match uncovered(base, needed) with
-  | [] -> Outcome.Approved(base)
-  | missing ->
-    if Cli.UI.Prompt.canAsk() then
-      ask(accountID, name, hash, output, reasons, base, missing)
-    else
-      Outcome.Refused(unapproved(name, missing))
+  let exact =
+    base.allow
+    |> List.filter(fun rule ->
+      match grantedEffect(rule) with
+      | Some(effect) -> List.contains(needed, effect)
+      | None -> false)
+
+  let missing =
+    needed
+    |> List.filter(fun effect ->
+      Bool.not(List.any(exact, fun rule -> grantedEffect(rule) == Some(effect))))
+
+  match missing with
+  | [] when Bool.not(List.isEmpty(base.deny)) ->
+    Outcome.Refused(
+      $"{name}'s approval has deny rules, which an executable can't carry yet. Remove them, or run it with `dark run {name}`.")
+  | [] -> Outcome.Approved(LanguageTools.Permissions.Policy { allow = exact, deny = [] })
+  | missing -> Outcome.Refused(unapproved(name, missing))

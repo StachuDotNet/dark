@@ -78,14 +78,16 @@ let unsupportedHost(): Option<String> =
   | _ -> Some("this platform")
 
 
-/// Whether the pinned darkc limits a compiled program to the access in its `--policy`. Until
-/// it does, a fn that needs more than stdin, stdout, the clock and randomness isn't compiled.
-val enforcesAccess = false
+/// Whether the pinned darkc checks each file, program and environment call a compiled program
+/// makes against the grants in its `--policy`. HTTP, serving and the rest aren't checked yet, so
+/// a fn that needs them isn't compiled.
+val enforcesAccess = true
 
 
-/// Where the access approved for the fn <param hash> is written for darkc.
+/// Where the grants approved for the fn <param hash> are written for darkc: one rule a line,
+/// fields split by tabs.
 let policyPath(hash: String): String =
-  $"{directory()}/policies/{hash}.json"
+  $"{directory()}/policies/{hash}.grants"
 
 
 type Job =

@@ -264,8 +264,9 @@ let entry(branchId: Uuid, name: String): Result<Run.Entry, String> =
       | None -> Ok(found)
 
 
-/// The access approved for the executable of <param found>, written where darkc reads it: the
-/// file and its text. None when it needs nothing past what every executable has.
+/// The grants baked into the executable of <param found>, written where darkc reads them: the
+/// file and its text. An empty file when it needs none. `dark` itself
+/// gets every grant, as the `dark` running it has them.
 let approvedPolicy(
   accountID: Option<Uuid>,
   name: String,
@@ -276,24 +277,29 @@ let approvedPolicy(
     match found.hash with
     | Hash(h) -> h
 
-  match Approval.decide(
-          accountID,
-          found.name,
-          hash,
-          output,
-          Compiler.Access.gated(found.name, Compiler.Access.reasons(name, found.hash))) with
+  let outcome =
+    if List.contains(Compiler.Access.trustedEntries, found.name) then
+      Approval.Outcome.Approved(
+        LanguageTools.Permissions.Policy
+          { allow = [ LanguageTools.Permissions.Rule.All ], deny = [] })
+    else
+      Approval.decide(
+        accountID,
+        found.name,
+        hash,
+        output,
+        Compiler.Access.gated(found.name, Compiler.Access.reasons(name, found.hash)))
+
+  match outcome with
   | Refused(message) -> Error(message)
-  | Approved(policy) when List.isEmpty(policy.allow) -> Ok(None)
+  // with no grants, an empty file: its gates allow nothing
   | Approved(policy) ->
     let path = Compiler.Darkc.policyPath(hash)
+    let text = Approval.bake(policy)
     let _ = Cli.Dir.createRecursive(Cli.Path.parent(path))
-    Json.checkedSerialize<LanguageTools.Permissions.Policy>(policy)
-    |> Result.mapError(fun e -> display(e))
-    |> Result.andThen(fun text ->
-      Cli.File.writeText(path, text)
-      |> Result.map(fun _ -> Some((path, text)))
-      |> Result.mapError(fun e -> display(e)))
-    |> Result.mapError(fun e -> $"Could not write {path}: {e}")
+    Cli.File.writeText(path, text)
+    |> Result.map(fun _ -> Some((path, text)))
+    |> Result.mapError(fun e -> $"Could not write {path}: {display(e)}")
 
 
 /// What darkc's <param reason> means, as the end of a sentence.
@@ -430,7 +436,11 @@ let executable(
           | Some(dir) -> List.append(executableParts(found.hash, access), "profile " + dir)
           | None -> executableParts(found.hash, access)
 
-        let policyLine = if access == "" then "none" else String.replaceAll(access, "\n", " ")
+        let policyLine =
+          if access == "" then
+            "none"
+          else
+            String.trimEnd(access) |> String.replaceAll("\n", "; ") |> String.replaceAll("\t", " ")
         let what =
           match profiles with
           | Some(dir) -> [ $"entry {name} {hash}", $"policy {policyLine}", $"profile {dir}" ]

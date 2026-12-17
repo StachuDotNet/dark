@@ -19,16 +19,22 @@ let blocker(effect: Effect): Option<Blocker> =
   | PackageRead | PackageWrite | TraceRead | TraceWrite | Runtime -> Some(Blocker.NeedsInstance)
   // every executable has these
   | Stdin | Stdout | Clock | Random | Raise -> None
+  | FileRead | FileWrite | EnvRead | Process ->
+    if Darkc.enforcesAccess then None else Some(Blocker.NotEnforced)
   | Http
   | HttpServer
-  | FileRead
-  | FileWrite
-  | EnvRead
   | EnvWrite
-  | Process
   | Concurrency
   | Native ->
     Some(Blocker.NotEnforced)
+
+
+/// Whether an executable checks <param effect> at each call, against the exact rules approved
+/// for its fn version and baked into it at `dark compile`.
+let granted(effect: Effect): Bool =
+  match effect with
+  | FileRead | FileWrite | EnvRead | Process -> Darkc.enforcesAccess
+  | _ -> false
 
 
 let describe(effect: Effect): String =
@@ -80,7 +86,8 @@ val trustedEntries = [ "Darklang.Cli.executeCliCommand" ]
 /// isn't refused or asked for.
 let gated(name: String, reasons: List<Reason>): List<Reason> =
   if List.contains(trustedEntries, name) then
-    reasons |> List.filter(fun r -> blocker(r.effect) != Some(Blocker.NotEnforced))
+    reasons
+    |> List.filter(fun r -> blocker(r.effect) != Some(Blocker.NotEnforced) && Bool.not(granted(r.effect)))
   else
     reasons
 
@@ -106,8 +113,7 @@ let pathLine(reason: Reason): String =
 /// stands in the way.
 let refusal(name: String, reasons: List<Reason>): Option<String> =
   let instance = blocking(reasons, Blocker.NeedsInstance)
-  // with darkc limiting it, that access is the user's to approve instead
-  let unenforced = if Darkc.enforcesAccess then [] else blocking(reasons, Blocker.NotEnforced)
+  let unenforced = blocking(reasons, Blocker.NotEnforced)
 
   let lines =
     if Bool.not(List.isEmpty(instance)) then
