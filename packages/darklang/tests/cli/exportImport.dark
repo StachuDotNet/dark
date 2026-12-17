@@ -1,0 +1,183 @@
+/// `dark export` writes your own code as source, and `dark import` reads it into another store.
+module Darklang.Cli.Tests.ExportImport
+
+let write(path: String, text: String): Unit =
+  let _ = Cli.Dir.createRecursive(Cli.Path.parent(path)) |> Builtin.unwrap
+  Cli.File.writeAtomic(path, text) |> Builtin.unwrap
+
+
+let read(path: String): String =
+  Cli.File.readText(path) |> Result.withDefault($"(no {path})")
+
+
+let same(a: String, b: String, why: String): Test.Result =
+  if a == b then Test.Result.Pass else Test.fail($"{why}:\n{a}\n---\n{b}")
+
+
+/// Code, a branch, a draft and a setting go through an export and an import unchanged: exporting
+/// the new store writes the same files, hashes included.
+test roundTrip = Instance.withInstance(fun a ->
+  Instance.withInstance(fun b ->
+    let src = Instance.home(a) + "/shapes.dark"
+    write(
+      src,
+      [ "/// A shape to measure."
+        "type Shape ="
+        "  | Square(Int64)"
+        "  | Rect(Int64, Int64)"
+        ""
+        "let area(s: Shape): Int64 ="
+        "  match s with"
+        "  | Square(n) -> n * n"
+        "  | Rect(w, h) -> w * h"
+        ""
+        "test squareArea = Stdlib.Test.equal(area(Shape.Square(3)), 9)"
+        ""
+        "secret mapsKey" ]
+      |> String.join("\n"))
+
+    let _ = Instance.ran(a, [ "import", src, "/Me.Shapes" ])
+
+    let _ =
+      Instance.ran(
+        a,
+        [ "fn"
+          "Me.Shapes.auth"
+          "(): List<Stdlib.Secret.Piece> = Stdlib.Secret.bearer(Me.Shapes.mapsKey)" ])
+
+    let _ = Instance.ran(a, [ "commit", "shapes", "-y" ])
+
+    let _ = Instance.ran(a, [ "switch", "-c", "side" ])
+
+    let _ =
+      Instance.ran(a, [ "fn", "Me.Shapes.double", "(n: Int64): Int64 = n * 2" ])
+
+    let _ = Instance.ran(a, [ "commit", "double", "-y" ])
+
+    let _ = Instance.ran(a, [ "switch", "main" ])
+
+    let _ =
+      Instance.ran(a, [ "fn", "Me.Shapes.half", "(n: Int64): Int64 = n / 2" ])
+
+    let _ = Instance.ran(a, [ "config", "set", "trace.keep", "50" ])
+
+    let _ =
+      Instance.ran(a, [ "secrets", "set", "Me.Shapes.mapsKey", "s3cr3t-value" ])
+
+    let first = Instance.home(a) + "/export"
+    let second = Instance.home(b) + "/export"
+    let (exported, exportOut) = Instance.ran(a, [ "export", first ])
+    let (imported, importOut) = Instance.ran(b, [ "import", first ])
+    let _ = Instance.ran(b, [ "export", second ])
+    Test.all(
+      [ Instance.exitedWith(exported, 0, "the export")
+        Instance.says(exportOut, "2 branches, 1 draft", "the counts")
+        Instance.exitedWith(imported, 0, "the import")
+        Instance.says(importOut, "every hash matches the export", "the hashes")
+        same(
+          read(first + "/manifest.json"),
+          read(second + "/manifest.json"),
+          "the manifests")
+
+        same(
+          read(first + "/branches/main/Me.dark"),
+          read(second + "/branches/main/Me.dark"),
+          "main's source")
+
+        same(
+          read(first + "/branches/side/Me.dark"),
+          read(second + "/branches/side/Me.dark"),
+          "the branch's source")
+
+        Instance.says(
+          Instance.said(b, [ "status" ]),
+          "Me.Shapes.half",
+          "the draft is a draft")
+
+        Instance.says(
+          Instance.said(b, [ "config", "get", "trace.keep" ]),
+          "50",
+          "the setting")
+
+        Instance.says(
+          read(first + "/manifest.json"),
+          "fn Me.Shapes.auth",
+          "a fn using the secret")
+
+        Instance.says(
+          read(first + "/manifest.json"),
+          "\"Me.Shapes.mapsKey\": ",
+          "the secret's key")
+
+        Instance.doesNotSay(
+          read(first + "/manifest.json"),
+          "s3cr3t-value",
+          "never its value")
+
+        Instance.says(
+          Instance.said(b, [ "secrets" ]),
+          "dark secrets set Me.Shapes.mapsKey",
+          "unset on the importing machine") ])))
+
+
+/// An export a past dark wrote still imports. Its hashes are the old build's, so a changed one is
+/// named rather than refused.
+test olderExportImports = Instance.withInstance(fun i ->
+  let dir = Instance.home(i) + "/v1"
+  write(
+    dir + "/branches/main/Me.dark",
+    "module Kept =\n  let triple(n: Int64): Int64 = n * 3\n")
+
+  write(
+    dir + "/manifest.json",
+    [ "{"
+      "  \"format\": 1,"
+      "  \"branches\": ["
+      "    {"
+      "      \"name\": \"main\","
+      "      \"parent\": \"\","
+      "      \"namespaces\": [\"Me\"],"
+      "      \"drafts\": [],"
+      "      \"items\": { \"fn Me.Kept.triple\": \"0000\" },"
+      "      \"secrets\": {}"
+      "    }"
+      "  ],"
+      "  \"settings\": {}"
+      "}" ]
+    |> String.join("\n"))
+
+  let (code, out) = Instance.ran(i, [ "import", dir ])
+  Test.all(
+    [ Instance.exitedWith(code, 0, "the import")
+      Instance.says(out, "1 item got a new hash", "the moved hash")
+
+      Instance.says(
+        Instance.said(i, [ "eval", "Me.Kept.triple(4)" ]),
+        "12",
+        "the code runs")
+
+      Instance.says(Instance.said(i, [ "status" ]), "clean", "committed") ]))
+
+
+/// A newer export format is refused before anything is written.
+test newerFormatRefused = Instance.withInstance(fun i ->
+  let dir = Instance.home(i) + "/v99"
+  write(
+    dir + "/manifest.json",
+    "{\"format\": 99, \"branches\": [], \"settings\": {}}")
+
+  let (code, out) = Instance.ran(i, [ "import", dir ])
+  Test.all(
+    [ Instance.exitedWith(code, 1, "refused")
+      Instance.says(out, "a newer dark wrote this export", "why") ]))
+
+
+/// An export never writes over files already there.
+test exportNeedsAnEmptyDirectory = Instance.withInstance(fun i ->
+  let dir = Instance.home(i) + "/full"
+  write(dir + "/notes.txt", "mine")
+  let (code, out) = Instance.ran(i, [ "export", dir ])
+  Test.all(
+    [ Instance.exitedWith(code, 1, "refused")
+      Instance.says(out, "is not empty", "why")
+      same(read(dir + "/notes.txt"), "mine", "the file is untouched") ]))

@@ -154,7 +154,9 @@ module Registry =
 
   let acceptsImpl(): Accepts.Accepts = Accepts.text(2)
 
-  let acceptsImport(): Accepts.Accepts = Accepts.between(2, 2, [])
+  let acceptsImport(): Accepts.Accepts = Accepts.between(1, 2, [])
+
+  let acceptsExport(): Accepts.Accepts = Accepts.between(1, 1, [])
 
   let acceptsEdit(): Accepts.Accepts = Accepts.between(1, 2, [ "--patch" ])
 
@@ -894,6 +896,15 @@ module Registry =
         (fun(_, args) -> Packages.Deprecate.completeItemTypes(args)))
 
       (
+        "export",
+        "Write your own code to a directory, for `import`",
+        [],
+        acceptsExport,
+        StoreExport.execute,
+        StoreExport.help,
+        StoreExport.complete)
+
+      (
         "backups",
         "Copies of the store: what exists, take one, prune",
         [],
@@ -1285,7 +1296,7 @@ module Registry =
       ("Security", [ "effects", "permissions", "secrets" ])
       (
         "Utilities",
-        [ "clear", "help", "docs", "tour", "quit", "experiment", "backups", "config" ]) ]
+        [ "clear", "help", "docs", "tour", "quit", "experiment", "backups", "export", "config" ]) ]
 
 
   /// The word `dark help <word>` takes for each group. None is a command or an alias, so

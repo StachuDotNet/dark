@@ -1,0 +1,492 @@
+module Darklang.Cli.StoreExport
+
+// `dark export <dir>` and `dark import <dir>`: your own code as `.dark` files and a manifest, so it
+// moves to a fresh store, or to a dark that can't open this one.
+//
+// Each branch's code is written as source, one file per top-level namespace, and read back through
+// the parser, so it doesn't depend on how this build stores ops. History stays behind: each branch
+// arrives as one commit, with its drafts still drafts.
+
+/// The manifest's format. An import refuses a higher one.
+val format = 1
+
+
+type Branch =
+  { name: String
+
+    /// "" for main
+    parent: String
+
+    /// The namespaces written as `branches/<name>/<namespace>.dark`.
+    namespaces: List<String>
+
+    /// Names the draft changes. They arrive as a draft again.
+    drafts: List<String>
+
+    /// `<kind> <name>` to its hash, for checking an import.
+    items: Dict<String, String>
+
+    /// Each secret's name to its key: not its value, which stays in this store's vault. Reused on
+    /// import, so the secret and what uses it keep their hashes.
+    secrets: Dict<String, String> }
+
+
+type Manifest =
+  { format: Int64
+
+    branches: List<Branch>
+
+    /// The `dark config list` settings that were set.
+    settings: Dict<String, String> }
+
+
+let manifestPath(dir: String): String =
+  Cli.Path.join([ dir, "manifest.json" ])
+
+
+let sourcePath(dir: String, branch: String, namespace: String): String =
+  Cli.Path.join([ dir, "branches", branch, namespace + ".dark" ])
+
+
+/// The top-level namespaces of your own on <param branchId>: everything but Darklang's.
+let namespaces(branchId: Uuid): List<String> =
+  let (roots, _, _, _, _, _, _) = Packages.Query.allDirectDescendantNamesAndHashes(branchId, [])
+  roots |> List.filter(fun n -> n != "Darklang")
+
+
+/// What `Packages.View.moduleSource` prints for <param branchId>, as `<kind> <name>` to hash.
+let items(branchId: Uuid): Dict<String, String> =
+  let sets = Packages.Query.loadDeprecationSets(branchId)
+  SCM.PackageOps.liveReferenceSources(branchId)
+  |> List.filter(fun((loc, ref)) ->
+    loc.owner != "Darklang"
+    && Bool.not(
+      Packages.Query.isDeprecatedAtLocation(
+        sets,
+        loc,
+        LanguageTools.ProgramTypes.Reference.hash(ref))))
+  |> List.map(fun((loc, ref)) ->
+    let kind =
+      LanguageTools.ProgramTypes.ItemKind.toString(LanguageTools.ProgramTypes.Reference.kind(ref))
+
+    let hash =
+      LanguageTools.ProgramTypes.hashToString(LanguageTools.ProgramTypes.Reference.hash(ref))
+
+    ($"{kind} {SCM.PartialCommit.fqnOf(loc)}", hash))
+  |> Dict.fromList
+
+
+let secretKeys(branchId: Uuid): Dict<String, String> =
+  LanguageTools.PackageManager.Secret.all(branchId)
+  |> List.filter(fun((loc, _)) -> loc.owner != "Darklang")
+  |> List.filterMap(fun((loc, hash)) ->
+    LanguageTools.PackageManager.Secret.get(hash)
+    |> Option.map(fun s -> (SCM.PartialCommit.fqnOf(loc), $"{s.key}")))
+  |> Dict.fromList
+
+
+let secretsOnly(
+  ops: List<LanguageTools.ProgramTypes.PackageOp>)
+  : List<LanguageTools.ProgramTypes.PackageOp> =
+  ops
+  |> List.filter(fun op ->
+    match op with
+    | AddSecret(_) -> true
+    | SetName(_, PackageSecret(_), _) -> true
+    | _ -> false)
+
+
+/// <param ops> with each secret on the key <param keys> has for its name.
+let withKeys(
+  ops: List<LanguageTools.ProgramTypes.PackageOp>,
+  keys: Dict<String, String>)
+  : List<LanguageTools.ProgramTypes.PackageOp> =
+  let names =
+    ops
+    |> List.filterMap(fun op ->
+      match op with
+      | SetName(loc, PackageSecret(hash), _) -> Some((hash, SCM.PartialCommit.fqnOf(loc)))
+      | _ -> None)
+
+  ops
+  |> List.map(fun op ->
+    match op with
+    | AddSecret(secret) ->
+      match List.findFirst(names, fun((h, _)) -> h == secret.hash)
+            |> Option.andThen(fun((_, name)) -> Dict.get(keys, name))
+            |> Option.andThen(fun k -> Uuid.parse(k) |> Result.toOption) with
+      | Some(key) -> LanguageTools.ProgramTypes.PackageOp.AddSecret({ secret with key = key })
+      | None -> op
+    | _ -> op)
+
+
+let draftNames(branchId: Uuid): List<String> =
+  SCM.PackageOps.draftChangesFor(branchId)
+  |> List.filter(fun b -> b.owner != "Darklang")
+  |> List.map(fun b -> SCM.Branches.fqnOf(b.owner, b.modules, b.name))
+  |> List.unique
+
+
+let settings(): Dict<String, String> =
+  Config.settings()
+  |> List.filterMap(fun s ->
+    let key = s.key
+    LanguageTools.LocalStore.configGet(key) |> Option.map(fun v -> (key, v)))
+  |> Dict.fromList
+
+
+/// Live branches, each after its parent. Merged ones are in their parent already.
+type Live =
+  { id: Uuid
+    name: String
+    parent: String }
+
+
+let liveBranches(): List<Live> =
+  let all = SCM.Branch.list() |> List.filter(fun b -> Bool.not(b.merged))
+  let live =
+    all
+    |> List.map(fun b ->
+      let parent =
+        b.parentBranchId
+        |> Option.andThen(fun p -> List.findFirst(all, fun a -> a.id == p))
+        |> Option.map(fun a -> a.name)
+        |> Option.withDefault("")
+
+      Live { id = b.id, name = b.name, parent = parent })
+
+  List.prepend(
+    parentsFirst([ "" ], live),
+    Live { id = SCM.Branch.mainBranchId, name = "main", parent = "" })
+
+
+let parentsFirst(done: List<String>, left: List<Live>): List<Live> =
+  match List.partition(left, fun b -> List.contains(done, b.parent)) with
+  | [], _ -> []
+  | ready, rest ->
+    List.concat(ready, parentsFirst(List.concat(done, ready |> List.map(fun b -> b.name)), rest))
+
+
+let errors(results: List<Result<'a, String>>): List<String> =
+  results
+  |> List.filterMap(fun r ->
+    match r with
+    | Error(e) -> Some(e)
+    | Ok(_) -> None)
+
+
+let sum(ns: List<Int64>): Int64 =
+  List.fold(ns, 0, fun(a, n) -> a + n)
+
+
+let writeFile(path: String, content: String): Result<Unit, String> =
+  Cli.Dir.createRecursive(Cli.Path.parent(path))
+  |> Result.andThen(fun _ -> Cli.File.writeText(path, content))
+  |> Result.mapError(fun e -> $"couldn't write {path}: {display(e)}")
+
+
+let exportBranch(dir: String, b: Live): Result<Branch, String> =
+  let written =
+    namespaces(b.id)
+    |> List.filterMap(fun ns ->
+      match Packages.View.moduleSource(b.id, [ ns ]) with
+      | Ok(source) -> Some((ns, writeFile(sourcePath(dir, b.name, ns), source + "\n")))
+      | Error(_) -> None)
+
+  match errors(written |> List.map(Tuple2.second)) with
+  | [e, ...] -> Error(e)
+  | [] ->
+    Ok(
+      Branch
+        { name = b.name
+          parent = b.parent
+          namespaces = written |> List.map(Tuple2.first)
+          drafts = draftNames(b.id)
+          items = items(b.id)
+          secrets = secretKeys(b.id) })
+
+
+let countLine(m: Manifest): String =
+  // a branch's items include its parent's; count each version once
+  let items =
+    m.branches
+    |> List.map(fun b -> Dict.toList(b.items))
+    |> List.flatten
+    |> List.unique
+    |> List.length
+
+  let namespaces =
+    m.branches
+    |> List.map(fun b -> b.namespaces)
+    |> List.flatten
+    |> List.unique
+
+  let drafts =
+    m.branches
+    |> List.map(fun b -> List.length(b.drafts))
+    |> sum
+
+  [ Text.plural(items, "item")
+    Text.plural(List.length(namespaces), "namespace")
+    Text.plural(List.length(m.branches), "branch")
+    Text.plural(drafts, "draft")
+    Text.plural(Dict.size(m.settings), "setting") ]
+  |> String.join(", ")
+
+
+/// `dark export <dir>`
+let executeExport(state: AppState, dir: String): AppState =
+  let dir = Cli.Path.resolveToAbsolute(dir) |> Result.withDefault(dir)
+  let empty =
+    if Cli.Dir.exists(dir) then
+      Cli.Dir.list(dir)
+      |> Result.map(List.isEmpty)
+      |> Result.withDefault(false)
+    else
+      Bool.not(Cli.File.exists(dir))
+
+  if Bool.not(empty) then
+    printError($"{dir} is not empty.")
+    printHint("export into a new directory.")
+    failed(state)
+  else
+    let branches = liveBranches() |> List.map(fun b -> exportBranch(dir, b))
+    match errors(branches) with
+    | [e, ...] ->
+      printError(e)
+      failed(state)
+    | [] ->
+      let m =
+        Manifest
+          { format = format
+            branches = branches |> List.filterMap(Result.toOption)
+            settings = settings() }
+
+      match Json.checkedToTree(m)
+            |> Result.mapError(fun e -> $"couldn't write the manifest: {display(e)}")
+            |> Result.andThen(fun tree ->
+              writeFile(manifestPath(dir), AltJson.formatPretty(tree, 2) + "\n")) with
+      | Error(e) ->
+        printError(e)
+        failed(state)
+      | Ok(_) ->
+        printOk($"exported {countLine(m)} to {dir}")
+        printHint($"`dark import {dir}` reads it into a fresh store. Secret values stay here.")
+        state
+
+
+/// Save each namespace's file on <param branchId>. A namespace that uses another waits for it,
+/// until a round saves nothing.
+let saveAll(
+  branchId: Uuid,
+  keys: Dict<String, String>,
+  left: List<(String * String)>)
+  : Result<Unit, String> =
+  let tried =
+    left
+    |> List.map(fun((ns, source)) ->
+      let parse = fun () -> LanguageTools.Parser.Parse.packageSourceToOps(branchId, ns, [], source)
+      // the secrets first, on their keys: the second parse finds them saved and keeps the key, so
+      // what uses them hashes as it did
+      let saved =
+        parse()
+        |> Result.andThen(fun ops ->
+          match secretsOnly(withKeys(ops, keys)) with
+          | [] -> Ok()
+          | secretOps -> SCM.PackageOps.addAuthored(branchId, secretOps) |> Result.map(fun _ -> ()))
+        |> Result.andThen(fun _ -> parse())
+        |> Result.andThen(fun ops ->
+          let updates = Packages.Propagate.updatedItems(branchId, ops)
+          SCM.PackageOps.addAuthored(branchId, ops)
+          |> Result.map(fun _ ->
+            let _ = Packages.ModuleCommand.landDocEdits(branchId, ops, updates)
+            ()))
+        |> Result.mapError(fun e -> $"{ns}: {e}")
+
+      ((ns, source), saved))
+
+  let failing = tried |> List.filter(fun((_, r)) -> Result.isError(r))
+  if List.isEmpty(failing) then
+    Ok()
+  else if List.length(failing) == List.length(left) then
+    Error(String.join(errors(failing |> List.map(Tuple2.second)), "\n  "))
+  else
+    saveAll(branchId, keys, failing |> List.map(Tuple2.first))
+
+
+/// Commit what <param branchId>'s draft holds, except the names the export had as drafts.
+let commitAllBut(branchId: Uuid, drafts: List<String>): Result<Unit, String> =
+  let now = draftNames(branchId)
+  let committing = now |> List.filter(fun n -> Bool.not(List.contains(drafts, n)))
+  let commit(
+    scope: SCM.Actions.CommitScope,
+    namings: SCM.PackageOps.Namings)
+    : Result<Unit, String> =
+    SCM.PackageOps.commitOn(branchId, "imported", scope, namings)
+    |> Result.map(fun _ -> ())
+    |> Result.mapError(SCM.Actions.failureMessage)
+
+  if List.isEmpty(committing) then
+    Ok()
+  else if List.isEmpty(drafts) then
+    commit(SCM.Actions.CommitScope.Whole, SCM.PackageOps.Namings.Collapse)
+  else
+    SCM.PartialCommit.plan(branchId, committing)
+    |> Result.andThen(fun((opIds, _)) ->
+      commit(SCM.Actions.CommitScope.Only(opIds), SCM.PackageOps.Namings.KeepAll))
+
+
+let importBranch(dir: String, b: Branch, ids: Dict<String, Uuid>): Result<Uuid, String> =
+  let branchId =
+    if b.name == "main" then
+      Ok(SCM.Branch.mainBranchId)
+    else
+      let parentId = Dict.get(ids, b.parent) |> Option.withDefault(SCM.Branch.mainBranchId)
+      SCM.PackageOps.ensureBranch(b.name, parentId)
+      |> Result.map(Tuple2.first)
+      |> Result.mapError(SCM.Actions.failureMessage)
+
+  branchId
+  |> Result.andThen(fun id ->
+    if SCM.PackageOps.draftOpCountFor(id) > 0 then
+      Error($"{b.name} has a draft here. `dark commit` or `dark discard` it first.")
+    else
+      let sources =
+        b.namespaces
+        |> List.map(fun ns ->
+          Cli.File.readText(sourcePath(dir, b.name, ns))
+          |> Result.map(fun s -> (ns, s))
+          |> Result.mapError(fun e -> $"couldn't read {sourcePath(dir, b.name, ns)}: {display(e)}"))
+
+      match errors(sources) with
+      | [e, ...] -> Error(e)
+      | [] ->
+        // a branch that fails is put back as it was: it had no draft
+        match saveAll(id, b.secrets, sources |> List.filterMap(Result.toOption))
+              |> Result.andThen(fun _ -> commitAllBut(id, b.drafts)) with
+        | Ok(_) -> Ok(id)
+        | Error(e) ->
+          let _ = SCM.PackageOps.discardDraft(id)
+          Error(e))
+
+
+/// The items whose hash here isn't the export's: an import by a newer dark, whose Stdlib changed.
+let moved(b: Branch, id: Uuid): List<String> =
+  let here = items(id)
+  b.items
+  |> Dict.toList
+  |> List.filterMap(fun((key, hash)) ->
+    if Dict.get(here, key) == Some(hash) then None else Some(key))
+
+
+let readManifest(dir: String): Result<Manifest, String> =
+  match Cli.File.readText(manifestPath(dir)) with
+  | Error(_) -> Error($"{dir} has no manifest.json; `dark export <dir>` writes one.")
+  | Ok(text) ->
+    match Json.parse<AltJson.Json>(text) with
+    | Ok(tree) ->
+      let version =
+        match tree with
+        | Object(fields) ->
+          fields
+          |> List.findFirst(fun((k, _)) -> k == "format")
+          |> Option.map(Tuple2.second)
+        | _ -> None
+
+      match version with
+      | Some(Integer(v)) when v > format ->
+        Error("a newer dark wrote this export. Update dark to import it.")
+      | _ ->
+        Json.fromTree<Manifest>(tree)
+        |> Result.mapError(fun e -> $"manifest.json isn't an export manifest: {display(e)}")
+    | Error(e) -> Error($"manifest.json isn't JSON: {display(e)}")
+
+
+/// `dark import <dir>`
+let executeImport(state: AppState, dir: String): AppState =
+  let dir = Cli.Path.resolveToAbsolute(dir) |> Result.withDefault(dir)
+  match readManifest(dir) with
+  | Error(e) ->
+    printError(e)
+    failed(state)
+  | Ok(m) ->
+    let imported =
+      m.branches
+      |> List.fold(Ok([]), fun(acc, b) ->
+        acc
+        |> Result.andThen(fun done ->
+          let ids =
+            done
+            |> List.map(fun((b, id)) -> (b.name, id))
+            |> Dict.fromList
+
+          importBranch(dir, b, ids)
+          |> Result.mapError(fun e -> $"{b.name}: {e}")
+          |> Result.map(fun id -> List.append(done, (b, id)))))
+
+    match imported with
+    | Error(e) ->
+      printError($"import stopped at {e}")
+      failed(state)
+    | Ok(done) ->
+      let refused =
+        m.settings
+        |> Dict.toList
+        |> List.filter(fun((k, v)) -> Result.isError(LanguageTools.LocalStore.configSet(k, v)))
+
+      printOk($"imported {countLine(m)} from {dir}")
+      match done
+            |> List.map(fun((b, id)) -> moved(b, id))
+            |> List.flatten
+            |> List.unique with
+      | [] -> printNote("  every hash matches the export.")
+      | keys ->
+        printNote(
+          $"  {Text.plural(List.length(keys), "item")} got a new hash here, from Darklang code that changed:")
+
+        keys
+        |> List.take(5)
+        |> List.iter(fun k -> printNote($"    {k}"))
+
+      refused |> List.iter(fun((k, _)) -> printHint($"setting {k} wasn't taken here."))
+      match done
+            |> List.map(fun((_, id)) -> Secrets.unset(id))
+            |> List.flatten
+            |> List.unique with
+      | [] -> ()
+      | [name] -> printHint($"{name} needs a value here: `dark secrets set {name}`")
+      | names ->
+        printHint(
+          $"""{Text.plural(List.length(names), "secret")} need a value here: `dark secrets set <name>`""")
+
+      state
+
+
+let help(_state: AppState): String =
+  [ "Write your own code to a directory, to import into a fresh store"
+    ""
+    "Usage: export <dir>"
+    ""
+    "Each branch's code is written as source, one .dark file per namespace, under"
+    "<dir>/branches/<branch>/. manifest.json lists the branches, their drafts, each"
+    "item's hash and your settings. Secret values, traces and history stay here."
+    ""
+    "`dark import <dir>` reads it back: each branch as one commit, drafts as drafts."
+    ""
+    "Example:"
+    "  dark export ~/dark-export"
+    "  dark import ~/dark-export" ]
+  |> String.join("\n")
+
+
+let execute(state: AppState, args: List<String>): AppState =
+  match args with
+  | [dir] -> executeExport(state, dir)
+  | _ ->
+    printError("`dark export` takes a directory.")
+    Stderr.usage("export <dir>")
+    failed(state)
+
+
+let complete(_state: AppState, _args: List<String>): List<Completion.CompletionItem> =
+  []

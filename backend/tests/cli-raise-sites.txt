@@ -64,6 +64,16 @@
 1 Darklang.Cli.Run.complete Darklang.Stdlib.Cli.Dir.exists
 1 Darklang.Cli.Run.complete Darklang.Stdlib.Cli.Dir.list
 1 Darklang.Cli.Run.executeScript Darklang.Stdlib.Cli.File.readBytes
+1 Darklang.Cli.StoreExport.executeExport Darklang.Stdlib.AltJson.formatPretty
+1 Darklang.Cli.StoreExport.executeExport Darklang.Stdlib.Cli.Dir.exists
+1 Darklang.Cli.StoreExport.executeExport Darklang.Stdlib.Cli.Dir.list
+1 Darklang.Cli.StoreExport.executeExport Darklang.Stdlib.Cli.Path.resolveToAbsolute
+1 Darklang.Cli.StoreExport.executeImport Darklang.Stdlib.Cli.Path.resolveToAbsolute
+1 Darklang.Cli.StoreExport.importBranch Darklang.Stdlib.Cli.File.readText
+1 Darklang.Cli.StoreExport.readManifest Darklang.Stdlib.Cli.File.readText
+1 Darklang.Cli.StoreExport.readManifest Darklang.Stdlib.Json.fromTree
+1 Darklang.Cli.StoreExport.writeFile Darklang.Stdlib.Cli.Dir.createRecursive
+1 Darklang.Cli.StoreExport.writeFile Darklang.Stdlib.Cli.File.writeText
 1 Darklang.Cli.Telemetry.logSessionStart Darklang.Stdlib.Cli.File.appendText
 1 Darklang.Cli.Telemetry.logWithContext Darklang.Stdlib.Cli.File.appendText
 1 Darklang.Cli.Workspace.aiTick Darklang.Stdlib.Cli.File.readText

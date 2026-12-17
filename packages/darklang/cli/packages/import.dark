@@ -21,8 +21,9 @@ let execute(state: AppState, args: List<String>): AppState =
         $"""{Text.plural(List.length(names), "secret")} need a value here: `dark secrets set <name>`""")
 
     saved
+  | [dir] -> StoreExport.executeImport(state, dir)
   | _ ->
-    printError("`dark import` takes a file and a module.")
+    printError("`dark import` takes a file and a module, or a directory `dark export` wrote.")
     Stderr.usage("import <file|-> <module>")
     failed(state)
 
@@ -31,6 +32,7 @@ let help(_state: AppState): String =
   [ "Import a file of declarations into a module"
     ""
     "Usage: import <file|-> <module>"
+    "       import <dir>"
     ""
     "The file may contain functions, types, values, tests, and nested modules."
     "Valid declarations are saved as WIP in one batch; the at-rest"
@@ -44,6 +46,9 @@ let help(_state: AppState): String =
     ""
     "A script's top-level expressions, such as a `main(args)` call, are not saved;"
     "`dark run <file>` runs them."
+    ""
+    "With just a directory, reads back what `dark export` wrote: every"
+    "branch, its drafts and your settings, into this store."
     ""
     "Example:"
     "  dark import - /Me.Example <<'EOF'"

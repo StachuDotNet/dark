@@ -312,7 +312,7 @@ val wordIsAQuery: List<String> = [ "search", "builtins" ]
 /// Where the word names or describes something the command makes (`switch` starts a
 /// branch and moves onto it; `commit`'s words are the message, and it commits the draft). Not run
 /// with a word; their own tests make one on purpose.
-val wordIsWhatItMakes: List<String> = [ "switch", "commit" ]
+val wordIsWhatItMakes: List<String> = [ "switch", "commit", "export" ]
 
 
 test everyCommandRefusesAWordItDoesNotKnow = Instance.withInstance(fun i ->
@@ -384,6 +384,7 @@ val unsafeWithArguments: List<String> =
     "val"  // ditto
     "type"  // ditto
     "import"  // ditto
+    "export"  // writes a directory; exportImport.dark checks it
     "trait"  // ditto
     "impl"  // ditto
     "rename"  // moves an item the table names
