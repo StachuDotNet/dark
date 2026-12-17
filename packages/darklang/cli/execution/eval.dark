@@ -154,7 +154,7 @@ let execute(state: AppState, args: List<String>): AppState =
   let wantStats = List.contains(args, "--stats")
   let args = args |> List.filter(fun a -> a != "--allow-harmful" && a != "--stats")
   let (rules, args) = allowRules([], args)
-  match Permissions.Command.replacePolicy([ String.join(rules, ";") ]) with
+  match Permissions.Command.runGrants([ String.join(rules, ";") ]) with
   | Error(message) ->
     printError(message)
     failed(state)

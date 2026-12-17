@@ -1,0 +1,109 @@
+/// The instance's admin passphrase. Once one is set, nothing that adds access is saved until
+/// someone types it at a terminal, so an agent driving `dark` can't grant itself access. Without
+/// one, grants are saved as before.
+module Darklang.Cli.Permissions.Admin
+
+/// None when there is no admin passphrase; otherwise whether <param passphrase> is it.
+let check(passphrase: Option<String>): Option<Bool> =
+  Builtin.pmPolicyAdmin(passphrase)
+
+
+let isSet(): Bool =
+  Option.isSome(check(None))
+
+
+/// A line typed after <param prompt>, not shown. The terminal stops echoing before the prompt is
+/// written, so nothing typed early lands on the screen.
+let readHidden(prompt: String): String =
+  let _ = Cli.Stdin.terminalMode(true)
+  Cli.Stderr.write(prompt)
+  Cli.Stdin.readSecret()
+
+
+/// The command a person runs to do what <param commandLine> asked. `--yes` is dropped: it
+/// doesn't stand in for the passphrase.
+let command(branchId: Uuid, commandLine: List<String>): String =
+  let words = commandLine |> List.filter(fun word -> word != "--yes" && word != "-y")
+  Tracing.shellWords(List.flatten([ [ "dark" ], Prompt.branchFlag(branchId), words ]))
+
+
+/// The passphrase, typed at a terminal. Anywhere else, a refusal that names <param command>.
+let ask(command: String): Bool =
+  if Bool.not(Cli.UI.Prompt.canAsk()) then
+    printError("Adding access needs the admin passphrase, typed at a terminal.")
+    printErrorLine($"Ask a person to run:\n  {command}")
+    false
+  else
+    match check(Some(readHidden("Admin passphrase: "))) with
+    | Some(true) -> true
+    | _ ->
+      printError("That isn't the admin passphrase. Nothing was saved.")
+      false
+
+
+/// Whether a grant may be saved: always without an admin, and with one once <fn ask> says so.
+/// Every command that adds access calls this before it saves.
+let allows(branchId: Uuid, commandLine: List<String>): Bool =
+  if isSet() then ask(command(branchId, commandLine)) else true
+
+
+let readNew(): Option<String> =
+  let first = readHidden("New admin passphrase: ")
+  let second = readHidden("Again: ")
+  if first == "" then
+    printError("The passphrase can't be empty. Nothing changed.")
+    None
+  else if first != second then
+    printError("Those didn't match. Nothing changed.")
+    None
+  else
+    Some(first)
+
+
+/// The passphrase now, when there is one, then <param next> on it. At a terminal only: a
+/// passphrase never comes from an argument or a pipe.
+let change(next: Unit -> Option<Option<String>>, success: String): Bool =
+  if Bool.not(Cli.UI.Prompt.canAsk()) then
+    printError("The admin passphrase is set and removed only at a terminal.")
+    false
+  else
+    let current = if isSet() then Some(readHidden("Admin passphrase: ")) else None
+    match current, check(current) with
+    | Some(_), Some(false) ->
+      printError("That isn't the admin passphrase. Nothing changed.")
+      false
+    | _ ->
+      match next() with
+      | None -> false
+      | Some(passphrase) ->
+        match Builtin.pmPolicyAdminSet(current, passphrase) with
+        | Ok(_) ->
+          printLine(Cli.UI.Colors.success(success))
+          true
+        | Error(message) ->
+          printError(message)
+          false
+
+
+/// `permissions admin [set | remove]`
+let execute(args: List<String>): Bool =
+  match args with
+  | [] ->
+    if isSet() then
+      printLine("An admin passphrase is set: adding access needs it, typed at a terminal.")
+    else
+      printLine("No admin passphrase: anyone who can run dark can add access.")
+      printHint("set one: dark permissions admin set")
+
+    true
+  | ["set"] ->
+    change((fun _ -> readNew() |> Option.map(fun p -> Some(p))), "✓ admin passphrase set")
+  | ["remove"] ->
+    if isSet() then
+      change((fun _ -> Some(None)), "✓ admin passphrase removed")
+    else
+      printError("There is no admin passphrase to remove.")
+      false
+  | _ ->
+    printError("usage: permissions admin [set | remove]")
+    false

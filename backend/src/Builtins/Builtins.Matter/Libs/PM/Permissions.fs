@@ -243,6 +243,51 @@ let fns () : List<BuiltInFn> =
         | _ -> incorrectArgs ())
 
     hostOnly
+      "pmPolicyAdmin"
+      [ Param.make
+          "passphrase"
+          (TypeReference.option TString)
+          "A passphrase someone typed at a terminal" ]
+      (TypeReference.option TBool)
+      ("None when this instance has no admin passphrase; otherwise whether "
+       + "<param passphrase> is it. Host-only.")
+      (fun state args ->
+        match args with
+        | [| passphrase |] ->
+          PolicyStore.checkAdmin
+            state.host.protectedPaths
+            (CommonToDT.Option.fromDT D.string passphrase)
+          |> Option.map DBool
+          |> Dval.option KTBool
+        | _ -> incorrectArgs ())
+
+    hostOnly
+      "pmPolicyAdminSet"
+      [ Param.make
+          "current"
+          (TypeReference.option TString)
+          "The admin passphrase now, if any"
+        Param.make
+          "next"
+          (TypeReference.option TString)
+          "The new one; None removes it" ]
+      (TypeReference.result TUnit TString)
+      ("Set or remove the admin passphrase. When there is one, <param current> "
+       + "has to match it. Host-only.")
+      (fun state args ->
+        match args with
+        | [| current; next |] ->
+          match
+            PolicyStore.setAdmin
+              state.host.protectedPaths
+              (CommonToDT.Option.fromDT D.string current)
+              (CommonToDT.Option.fromDT D.string next)
+          with
+          | Ok() -> Dval.resultOk KTUnit KTString DUnit
+          | Error message -> Dval.resultError KTUnit KTString (DString message)
+        | _ -> incorrectArgs ())
+
+    hostOnly
       "pmPolicyApprovalsStale"
       [ Param.make "unit" TUnit "" ]
       TBool

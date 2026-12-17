@@ -294,6 +294,68 @@ let seedInstanceIfMissing (paths : ProtectedPaths) (instance : P.Policy) : unit 
         writeFile paths { empty with instance = instance }
         stampInitialized paths)
 
+// ── admin passphrase ──────────────────────────────────────────────────────────
+
+/// Beside the policy file, in the same protected directory. Missing: this
+/// instance has no admin, and grants are saved as they always were.
+let private adminFileName = "admin"
+
+let private adminIterations = 310000
+
+let private adminKeyOf (salt : byte[]) (passphrase : string) : byte[] =
+  Security.Cryptography.Rfc2898DeriveBytes.Pbkdf2(
+    Text.Encoding.UTF8.GetBytes passphrase,
+    salt,
+    adminIterations,
+    Security.Cryptography.HashAlgorithmName.SHA256,
+    32
+  )
+
+/// The admin's salt and key. A file that can't be read or has the wrong size
+/// still counts as an admin no passphrase matches: damage must not open access up.
+let private adminKey (paths : ProtectedPaths) : Option<byte[] * byte[]> =
+  match LocalFile.read paths adminFileName with
+  | LocalFile.Missing -> None
+  | LocalFile.Read bytes when bytes.Length = 48 -> Some(bytes[0..15], bytes[16..])
+  | _ -> Some([||], [||])
+
+/// None when this instance has no admin; otherwise whether <param passphrase> is the admin's.
+let checkAdmin
+  (paths : ProtectedPaths)
+  (passphrase : Option<string>)
+  : Option<bool> =
+  adminKey paths
+  |> Option.map (fun (salt, key) ->
+    match passphrase with
+    | Some typed when key.Length = 32 ->
+      Security.Cryptography.CryptographicOperations.FixedTimeEquals(
+        adminKeyOf salt typed,
+        key
+      )
+    | _ -> false)
+
+/// Set (Some) or remove (None) the admin passphrase. When there is one,
+/// <param current> has to match it.
+let setAdmin
+  (paths : ProtectedPaths)
+  (current : Option<string>)
+  (next : Option<string>)
+  : Result<unit, string> =
+  LocalFile.withExclusiveLock paths (fun () ->
+    match checkAdmin paths current, next, LocalFile.path paths adminFileName with
+    | Some false, _, _ -> Error "That isn't the admin passphrase. Nothing changed."
+    | _, Some passphrase, _ ->
+      let salt = Security.Cryptography.RandomNumberGenerator.GetBytes 16
+      LocalFile.writeAtomic
+        paths
+        adminFileName
+        (Array.append salt (adminKeyOf salt passphrase))
+      Ok()
+    | _, None, Ok path ->
+      File.Delete path
+      Ok()
+    | _, None, Error message -> Error message)
+
 // ── approval metadata fingerprint ─────────────────────────────────────────────
 // The fingerprint records the builtin-effect classification used for each
 // approval. A changed fingerprint requires review before the named grant

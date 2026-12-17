@@ -475,18 +475,104 @@ let parseRuleArgs(args: List<String>): Option<List<LanguageTools.Permissions.Rul
 /// Read-modify-write the instance policy and report. <param edit> returns the
 /// next policy, or the message for input that did not parse.
 let editPolicy(
+  state: AppState,
   edit: LanguageTools.Permissions.Policy -> Result<LanguageTools.Permissions.Policy, String>,
   success: String)
   : Bool =
   let (expected, current) = instanceSnapshot()
   match edit(current) with
   | Ok(next) ->
-    commitInstancePolicy(expected, next)
-    printLine(Cli.UI.Colors.success(success))
-    true
+    if
+      widens(current, next) && Bool.not(Admin.allows(state.currentBranchId, state.commandLine))
+    then
+      false
+    else
+      commitInstancePolicy(expected, next)
+      printLine(Cli.UI.Colors.success(success))
+      true
   | Error(message) ->
     printError(message)
     false
+
+
+/// Whether <param next> allows anything <param current> doesn't: a new allow rule, or a deny
+/// taken away while something is still allowed.
+let widens(
+  current: LanguageTools.Permissions.Policy,
+  next: LanguageTools.Permissions.Policy)
+  : Bool =
+  List.any(next.allow, fun rule -> Bool.not(List.contains(current.allow, rule)))
+  || Bool.not(List.isEmpty(next.allow))
+     && List.any(current.deny, fun rule -> Bool.not(List.contains(next.deny, rule)))
+
+
+/// `permissions allow <rules>`. Rules already allowed add nothing, so they need no passphrase.
+let allowRules(state: AppState, rules: List<LanguageTools.Permissions.Rule>): Bool =
+  let current = currentPolicy()
+  let adds =
+    rules
+    |> List.map(canonicalRule)
+    |> List.any(fun rule -> Bool.not(List.contains(current.allow, rule)))
+
+  if adds && Bool.not(Admin.allows(state.currentBranchId, state.commandLine)) then
+    false
+  else
+    editInstancePolicy(rules, [], [])
+    true
+
+
+/// `permissions deny <rules>`: narrows, so it never needs the passphrase.
+let denyRules(rules: List<LanguageTools.Permissions.Rule>): Bool =
+  editInstancePolicy([], rules, [])
+  true
+
+
+/// Whether <param allowed> already covers <param rule>: the same rule, `all`, or a file or env
+/// rule of the same kind over everything or a folder above it.
+let covers(allowed: LanguageTools.Permissions.Rule, rule: LanguageTools.Permissions.Rule): Bool =
+  let under(
+    scope: LanguageTools.Permissions.Scope<String>,
+    wanted: LanguageTools.Permissions.Scope<String>)
+    : Bool =
+    match scope, wanted with
+    | All, _ -> true
+    | Only(root), Only(path) -> path == root || String.startsWith(path, root + "/")
+    | _ -> false
+
+  match allowed, rule with
+  | All, _ -> true
+  | FileRead(scope), FileRead(wanted) -> under(scope, wanted)
+  | FileWrite(scope), FileWrite(wanted) -> under(scope, wanted)
+  | EnvRead(All), EnvRead(_) -> true
+  | EnvWrite(All), EnvWrite(_) -> true
+  | _ -> allowed == rule
+
+
+/// The rules `--allow <specs>` gives one run. With an admin passphrase, only rules the instance
+/// already allows: a flag can't add access no one approved.
+let runGrants(specs: List<String>): Result<LanguageTools.Permissions.Policy, String> =
+  match replacePolicy(specs) with
+  | Error(message) -> Error(message)
+  | Ok(policy) ->
+    if Bool.not(List.isEmpty(policy.allow)) && Admin.isSet() then
+      let allowed = (currentPolicy()).allow
+      let missing =
+        policy.allow
+        |> List.map(canonicalRule)
+        |> List.filter(fun rule -> Bool.not(List.any(allowed, fun a -> covers(a, rule))))
+
+      match missing with
+      | [] -> Ok(policy)
+      | _ ->
+        let rules =
+          missing
+          |> List.map(LanguageTools.Permissions.renderRule)
+          |> String.join("; ")
+
+        Error(
+          $"--allow only narrows here: this instance has an admin passphrase.\nNot allowed yet: {rules}\nAsk a person to allow it first:\n  {Tracing.shellWords([ "dark", "permissions", "allow", rules ])}")
+    else
+      Ok(policy)
 
 
 /// One rule, or several separated by `;` like `set`. Error is the first rule that did not parse.
@@ -515,7 +601,7 @@ let parseRuleList(args: List<String>): Result<List<LanguageTools.Permissions.Rul
 /// not parse saves none of them.
 let editRules(
   args: List<String>,
-  edit: List<LanguageTools.Permissions.Rule> -> Unit,
+  edit: List<LanguageTools.Permissions.Rule> -> Bool,
   success: String)
   : Bool =
   match parseRuleList(args) with
@@ -523,9 +609,11 @@ let editRules(
     printError(invalidRule([ bad ]))
     false
   | Ok(rules) ->
-    edit(rules)
-    printLine(Cli.UI.Colors.success(success))
-    true
+    if edit(rules) then
+      printLine(Cli.UI.Colors.success(success))
+      true
+    else
+      false
 
 
 /// A Dark call that builds a policy, such as `Stdlib.Grants.httpsGet("api.github.com")`, rather than rule
@@ -627,7 +715,15 @@ let allowGrant(state: AppState, call: String, yes: Bool): Bool =
   | Ok(policy) ->
     printLine("This adds:")
     printLines(LanguageTools.Permissions.render(policy) |> List.map(fun line -> "  " + line))
-    if Bool.not(yes || Cli.UI.Prompt.canAsk()) then
+    if Admin.isSet() then
+      if Admin.allows(state.currentBranchId, state.commandLine) then
+        editInstancePolicy(policy.allow, policy.deny, [])
+        rememberGrant(call, policy.allow |> List.map(LanguageTools.Permissions.renderRule))
+        printLine(Cli.UI.Colors.success("✓ policy updated"))
+        true
+      else
+        false
+    else if Bool.not(yes || Cli.UI.Prompt.canAsk()) then
       Stderr.line(Prompt.refuseWithoutTerminal("Saving", state.currentBranchId, state.commandLine))
       false
     else if yes || Cli.UI.Prompt.confirm("Save?") then
@@ -782,7 +878,7 @@ let takeYesFlag(args: List<String>): (Bool * List<String>) =
 
 /// Show the full replacement before any write. Previewing never prompts or
 /// edits policy; --yes uses the same host-only writer as `permissions set`.
-let profile(args: List<String>): Bool =
+let profile(state: AppState, args: List<String>): Bool =
   match args with
   | [] ->
     printLines(Profiles.listing)
@@ -798,16 +894,21 @@ let profile(args: List<String>): Bool =
         printError(message)
         false
       | Ok(policy) ->
-        let (expected, _) = instanceSnapshot()
+        let (expected, current) = instanceSnapshot()
         printLine($"Profile {name} replaces the entire instance policy, including denies:")
         printLines(indentedPolicyLines(policy))
-        if apply then
+        if Bool.not(apply) then
+          printNote("Preview only. Repeat with --yes to apply.")
+          true
+        else if
+          widens(current, policy)
+          && Bool.not(Admin.allows(state.currentBranchId, state.commandLine))
+        then
+          false
+        else
           commitInstancePolicy(expected, policy)
           printLine(Cli.UI.Colors.success($"✓ applied profile {name}"))
-        else
-          printNote("Preview only. Repeat with --yes to apply.")
-
-        true
+          true
 
 
 /// The rules given after a name on `approve`/`update`, `;`-separated like
@@ -981,10 +1082,14 @@ let reviewAndApprove(
         approvalFailureText(LanguageTools.Permissions.ApprovalFailure.ContractChanged(reasons)))
 
     showApprovalReview(previous, policyForReview(rules, requirements))
-    if Bool.not(acceptWithoutPrompt || Cli.UI.Prompt.canAsk()) then
+    let admin = Admin.isSet()
+    if admin && Bool.not(Admin.ask(Admin.command(branchId, commandLine))) then
+      Stderr.line(kept)
+      false
+    else if Bool.not(admin || acceptWithoutPrompt || Cli.UI.Prompt.canAsk()) then
       Stderr.line(Prompt.refuseWithoutTerminal("Approval", branchId, commandLine))
       false
-    else if acceptWithoutPrompt || Cli.UI.Prompt.confirm("Save these permissions?") then
+    else if admin || acceptWithoutPrompt || Cli.UI.Prompt.confirm("Save these permissions?") then
       match approveVersionFor(
               accountID,
               name,
@@ -1175,7 +1280,8 @@ val subcommands =
     ("requirements", Some("requirements <fn|hash>"))
     ("show", Some("show <fn|hash>"))
     ("approvals", None)
-    ("revoke-package", Some("revoke-package <hash>")) ]
+    ("revoke-package", Some("revoke-package <hash>"))
+    ("admin", None) ]
 
 
 /// The usage line for a subcommand given without its argument, if it needs one.
@@ -1262,10 +1368,13 @@ let removeNamedRules(
     printError($"{name} has no remembered approval.")
     failed(state)
   | Some(policy) ->
+    let liftsDeny = List.any(rules, fun rule -> List.contains(policy.deny, canonicalRule(rule)))
     match removeApprovalRules(policy, List.map(rules, canonicalRule)) with
     | Error(message) ->
       printError(message)
       printHint($"Use `permissions show {name}` to see its rules.")
+      failed(state)
+    | Ok(_) when liftsDeny && Bool.not(Admin.allows(state.currentBranchId, state.commandLine)) ->
       failed(state)
     | Ok(edited) ->
       removeSavedAccess(
@@ -1307,11 +1416,16 @@ let removeRules(state: AppState, args: List<String>): AppState =
         printError("Give a rule to remove, or use --for <fn> --all.")
         failed(state)
       else
+        let denied = (currentPolicy()).deny
+        let liftsDeny = List.any(rules, fun rule -> List.contains(denied, canonicalRule(rule)))
         match target with
         | None ->
-          editInstancePolicy([], [], rules)
-          printLine(Cli.UI.Colors.success("✓ rule removed"))
-          state
+          if liftsDeny && Bool.not(Admin.allows(state.currentBranchId, state.commandLine)) then
+            failed(state)
+          else
+            editInstancePolicy([], [], rules)
+            printLine(Cli.UI.Colors.success("✓ rule removed"))
+            state
         | Some(name) -> removeNamedRules(state, name, rules)
 
 
@@ -1323,7 +1437,8 @@ let execute(state: AppState, args: List<String>): AppState =
   | ["help"] ->
     printLine(help(state))
     state
-  | ["profile", ...args] -> exitWith(state, profile(args))
+  | ["profile", ...args] -> exitWith(state, profile(state, args))
+  | ["admin", ...args] -> exitWith(state, Admin.execute(args))
   // Before the `[<subcommand>, ...args]` arms: a subcommand given with no
   // argument must report usage, not run with an empty argument list (`set`
   // with nothing would replace the policy with deny-all).
@@ -1331,26 +1446,26 @@ let execute(state: AppState, args: List<String>): AppState =
     let usage = Option.withDefault(usageOf(subcommand), "")
     printError($"missing argument; usage: permissions {usage}")
     failed(state)
-  | ["allow", name] when Option.isSome(Sets.find(name)) -> exitWith(state, Sets.allow(name))
+  | ["allow", name] when Option.isSome(Sets.find(name)) ->
+    exitWith(state, Admin.allows(state.currentBranchId, state.commandLine) && Sets.allow(name))
   | ["allow", ...rule] ->
     match grantCall(rule) with
     | Some((yes, call)) -> exitWith(state, allowGrant(state, call, yes))
     | None ->
-      exitWith(
-        state,
-        editRules(rule, (fun rules -> editInstancePolicy(rules, [], [])), "✓ policy updated"))
+      exitWith(state, editRules(rule, (fun rules -> allowRules(state, rules)), "✓ policy updated"))
   | ["deny", ...rule] ->
-    exitWith(
-      state,
-      editRules(rule, (fun rules -> editInstancePolicy([], rules, [])), "✓ policy updated"))
+    exitWith(state, editRules(rule, (fun rules -> denyRules(rules)), "✓ policy updated"))
   | ["remove", name] when Option.isSome(Sets.find(name)) -> exitWith(state, Sets.remove(name))
   | ["remove", ...args] -> removeRules(state, args)
   | ["clear"] ->
     exitWith(
       state,
-      editPolicy((fun _ -> Ok(LanguageTools.Permissions.empty())), "✓ policy is now deny-all"))
+      editPolicy(
+        state,
+        (fun _ -> Ok(LanguageTools.Permissions.empty())),
+        "✓ policy is now deny-all"))
   | ["set", ...specs] ->
-    exitWith(state, editPolicy((fun _ -> replacePolicy(specs)), "✓ policy replaced"))
+    exitWith(state, editPolicy(state, (fun _ -> replacePolicy(specs)), "✓ policy replaced"))
   | ["approve", ...args] ->
     let parsed = permissionArgs(args)
     let yes = FlagParser.hasFlag(parsed, "--yes")
@@ -1436,6 +1551,7 @@ let complete(_state: AppState, args: List<String>): List<Completion.CompletionIt
     [ Completion.simple("--yes") ]
   | ["profile", ...] -> []
   | ["approve", ...] -> [ Completion.simple("--for"), Completion.simple("--yes") ]
+  | ["admin"] -> [ Completion.simple("set"), Completion.simple("remove") ]
   | ["allow"] -> Sets.all |> List.map(fun s -> Completion.simple(s.name))
   | ["remove"] ->
     List.append(
@@ -1453,7 +1569,7 @@ let help(_state: AppState): String =
     "                   | remove --for <name> <rules> | remove --for <name> --all"
     "                   | unapprove <name> | approved"
     "                   | requirements <fn|hash> | show <fn|hash>"
-    "                   | approvals | revoke-package <hash>"
+    "                   | approvals | revoke-package <hash> | admin [set | remove]"
     ""
     "The instance policy is local and deny-by-default. Every actual host operation"
     "needs an instance grant, a named entry approval, or a temporary run grant."
@@ -1477,6 +1593,15 @@ let help(_state: AppState): String =
     "--allow takes set names too, for one run: run --allow web-requests <script>"
     "allow also takes a call that builds rules; it shows them and saves the rules:"
     "  permissions allow 'Stdlib.Grants.both(Stdlib.Grants.httpsGet(\"api.github.com\"), Stdlib.Grants.readFolder(\"/tmp\"))'"
+    ""
+    "Admin passphrase:"
+    "  admin          whether this instance has one"
+    "  admin set      set or change it, at a terminal"
+    "  admin remove   drop it, at a terminal"
+    "  With one, anything that adds access (allow, set, profile, approve, update,"
+    "  removing a deny) asks for it at a terminal and is refused anywhere else, so an"
+    "  agent can't grant itself access. --yes doesn't skip it, and --allow only takes"
+    "  rules the instance already allows."
     ""
     "Profiles:"
     "  profile                         list the available presets"

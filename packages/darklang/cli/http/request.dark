@@ -179,7 +179,7 @@ let execute(state: AppState, args: List<String>): AppState =
       printError($"The path must start with /: {path}")
       failed(state)
     else
-      match Permissions.Command.replacePolicy([ String.join(parsed.allow, ";") ]) with
+      match Permissions.Command.runGrants([ String.join(parsed.allow, ";") ]) with
       | Error(message) ->
         printError(message)
         failed(state)

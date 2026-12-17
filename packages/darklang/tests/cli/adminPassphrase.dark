@@ -1,0 +1,159 @@
+/// The admin passphrase: once set, adding access needs it typed at a terminal, so a caller with no
+/// terminal (an agent) can't grant itself access.
+module Darklang.Cli.Tests.AdminPassphrase
+
+val passphrase = "correct horse"
+
+
+let setPassphrase(i: Instance.T): Result.Result<String, String> =
+  Interactive.drive(
+    i,
+    [ "permissions", "admin", "set" ],
+    [ Interactive.Step.Await("New admin passphrase:")
+      Interactive.Step.Send(passphrase + "\r")
+      Interactive.Step.Await("Again:")
+      Interactive.Step.Send(passphrase + "\r")
+      Interactive.Step.Await("admin passphrase set") ],
+    30)
+
+
+/// <param body> on an instance with the admin passphrase set.
+let withAdmin(body: Instance.T -> Test.Result): Test.Result =
+  GrantSets.interactive(fun () ->
+    Instance.withInstance(fun i ->
+      match setPassphrase(i) with
+      | Ok(_) -> body(i)
+      | Error(transcript) ->
+        Test.fail($"setting the passphrase failed:\n{transcript}")))
+
+
+test withoutAnAdminGrantsSaveAsBefore = Instance.withInstance(fun i ->
+  let (code, _) = Instance.ran(i, [ "permissions", "allow", "clock" ])
+  let shown = Instance.said(i, [ "permissions", "admin" ])
+  Test.all(
+    [ Instance.exitedWith(code, 0, "allow saves without a terminal")
+      Instance.says(
+        shown,
+        "No admin passphrase",
+        "admin says there is none") ]))
+
+
+test aPassphraseIsSetOnlyAtATerminal = Instance.withInstance(fun i ->
+  let (code, out) = Instance.ran(i, [ "permissions", "admin", "set" ])
+  Test.all(
+    [ Instance.exitedWith(code, 1, "refused without a terminal")
+      Instance.says(out, "only at a terminal", "and says why") ]))
+
+
+test withoutATerminalAGrantIsRefusedWithTheCommand = withAdmin(fun i ->
+  let (allowCode, allowOut) =
+    Instance.ran(i, [ "permissions", "allow", "file read /tmp/agent" ])
+
+  let (starterCode, _) = Instance.ran(i, [ "permissions", "allow", "starter" ])
+
+  let (setCode, _) = Instance.ran(i, [ "permissions", "set", "all" ])
+
+  let (profileCode, _) =
+    Instance.ran(i, [ "permissions", "profile", "local-dev", "/tmp", "--yes" ])
+
+  let listed = Instance.said(i, [ "permissions", "list" ])
+  Test.all(
+    [ Instance.exitedWith(allowCode, 1, "allow is refused")
+      Instance.says(allowOut, "needs the admin passphrase", "and says why")
+
+      Instance.says(
+        allowOut,
+        "Ask a person to run:\n  dark permissions allow 'file read /tmp/agent'",
+        "with the command for a person")
+
+      Instance.exitedWith(starterCode, 1, "a grant set is refused")
+      Instance.exitedWith(setCode, 1, "a wider set is refused")
+      Instance.exitedWith(profileCode, 1, "--yes doesn't skip it")
+      Instance.doesNotSay(listed, "/tmp/agent", "nothing was saved") ]))
+
+
+test narrowingNeedsNoPassphrase = withAdmin(fun i ->
+  let (denyCode, _) =
+    Instance.ran(i, [ "permissions", "deny", "file read /tmp/agent" ])
+
+  let (clearCode, _) = Instance.ran(i, [ "permissions", "clear" ])
+  Test.all(
+    [ Instance.exitedWith(denyCode, 0, "deny saves")
+      Instance.exitedWith(clearCode, 0, "clear saves") ]))
+
+
+test liftingADenyNeedsThePassphrase = withAdmin(fun i ->
+  let _ = Instance.ran(i, [ "permissions", "deny", "file read /tmp/agent" ])
+
+  let (code, _) =
+    Instance.ran(i, [ "permissions", "remove", "file read /tmp/agent" ])
+
+  let listed = Instance.said(i, [ "permissions", "list" ])
+  Test.all(
+    [ Instance.exitedWith(code, 1, "removing a deny is refused")
+      Instance.says(listed, "/tmp/agent", "the deny stays") ]))
+
+
+test atATerminalThePassphraseSavesIt = withAdmin(fun i ->
+  let saved =
+    Interactive.drive(
+      i,
+      [ "permissions", "allow", "file read /tmp/person" ],
+      [ Interactive.Step.Await("Admin passphrase:")
+        Interactive.Step.Send(passphrase + "\r")
+        Interactive.Step.Await("policy updated") ],
+      30)
+
+  let listed = Instance.said(i, [ "permissions", "list" ])
+  Test.all(
+    [ GrantSets.driven(saved, "the passphrase saves it")
+      Instance.says(listed, "/tmp/person", "and it is in the policy") ]))
+
+
+test aWrongPassphraseSavesNothing = withAdmin(fun i ->
+  let refused =
+    GrantSets.refusal(
+      i,
+      [ "permissions", "allow", "file read /tmp/guess" ],
+      [ Interactive.Step.Await("Admin passphrase:")
+        Interactive.Step.Send("guess\r")
+        Interactive.Step.Await("That isn't the admin passphrase") ])
+
+  let listed = Instance.said(i, [ "permissions", "list" ])
+  Test.all(
+    [ GrantSets.driven(refused, "a wrong passphrase is refused")
+      Instance.doesNotSay(listed, "/tmp/guess", "and saves nothing") ]))
+
+
+test allowOnlyNarrowsWithAnAdmin = GrantSets.interactive(fun () ->
+  Instance.withInstance(fun i ->
+    let _ = Instance.ran(i, [ "permissions", "allow", "file read /etc" ])
+    match setPassphrase(i) with
+    | Error(transcript) ->
+      Test.fail($"setting the passphrase failed:\n{transcript}")
+    | Ok(_) ->
+      let read = "Stdlib.Cli.File.exists(\"/etc/hostname\")"
+      let (coveredCode, _) =
+        Instance.ran(i, [ "eval", "--allow", "file read /etc/hostname", read ])
+
+      let (widerCode, widerOut) =
+        Instance.ran(
+          i,
+          [ "eval"
+            "--allow"
+            "file read /usr"
+            "Stdlib.Cli.File.exists(\"/usr\")" ])
+
+      Test.all(
+        [ Instance.exitedWith(
+            coveredCode,
+            0,
+            "a rule the instance allows still works")
+
+          Instance.exitedWith(widerCode, 1, "a wider one is refused")
+          Instance.says(widerOut, "--allow only narrows here", "and says why")
+
+          Instance.says(
+            widerOut,
+            "dark permissions allow",
+            "with the command for a person") ])))

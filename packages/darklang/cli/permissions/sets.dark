@@ -199,6 +199,9 @@ let explain(rules: List<String>): Bool =
     let yes = List.contains([ "y", "yes" ], String.toLowercase(String.trim(typed)))
     let _ = LanguageTools.LocalStore.configSet(offerKey, if yes then "yes" else "no")
     match yes, find("starter"), policyOf("starter") with
+    | true, Some(_), Some(_)
+      when Admin.isSet() && Bool.not(Admin.ask("dark permissions allow starter")) ->
+      false
     | true, Some(s), Some(policy) ->
       grant(s, policy)
       true

@@ -722,6 +722,8 @@ let private raisesWithoutRaise : Map<string, string> =
       "pmPolicyReviewVersion"
       "pmPolicyApproveVersion"
       "pmPolicyReviewToken"
+      "pmPolicyAdmin"
+      "pmPolicyAdminSet"
       "storeBackup"
       "secretSet"
       "secretVersions"

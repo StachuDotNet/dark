@@ -133,7 +133,7 @@ let executeOptions(
   | ["--allow-harmful", ...rest] ->
     executeOptions(state, rest, script, { options with allowHarmful = true }, stats)
   | ["--allow", rules, ...rest] ->
-    match Permissions.Command.replacePolicy([ rules ]) with
+    match Permissions.Command.runGrants([ rules ]) with
     | Error(message) ->
       printError(message)
       failed(state)
