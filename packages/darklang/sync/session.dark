@@ -551,11 +551,19 @@ let nothingMoved(): Moved =
       people = [] }
 
 
-/// The names <param c>'s ops bind or unbind, each once: those a person edited, or with
-/// <param followed>, those that only followed an edit.
-let namesIn(c: Store.Changes, followed: Bool): List<String> =
+/// Whether a person edited a name, or propagation only repointed it.
+type Change =
+  | Edited
+  | Followed
+
+
+/// The names <param c>'s ops bind or unbind, each once, that changed the way <param which> says.
+let namesIn(c: Store.Changes, which: Change): List<String> =
   c.ops
-  |> List.filter(fun o -> o.source == "propagation" == followed)
+  |> List.filter(fun o ->
+    match which with
+    | Edited -> o.source != "propagation"
+    | Followed -> o.source == "propagation")
   |> List.map(fun o ->
     o.namings
     |> List.map(fun n ->
@@ -584,12 +592,12 @@ let more(m: Moved, c: Store.Changes, applied: Option<Store.Applied>): Moved =
           if a.ops == 0 then
             m.names
           else
-            List.unique(List.concat(m.names, namesIn(c, false)))
+            List.unique(List.concat(m.names, namesIn(c, Change.Edited)))
         followed =
           if a.ops == 0 then
             m.followed
           else
-            List.unique(List.concat(m.followed, namesIn(c, true)))
+            List.unique(List.concat(m.followed, namesIn(c, Change.Followed)))
         dropped = m.dropped + a.dropped
         commits = m.commits + a.commits
         settled = m.settled + a.settled
@@ -603,8 +611,8 @@ let more(m: Moved, c: Store.Changes, applied: Option<Store.Applied>): Moved =
   | None ->
     Moved
       { ops = m.ops + List.length(c.ops)
-        names = List.unique(List.concat(m.names, namesIn(c, false)))
-        followed = List.unique(List.concat(m.followed, namesIn(c, true)))
+        names = List.unique(List.concat(m.names, namesIn(c, Change.Edited)))
+        followed = List.unique(List.concat(m.followed, namesIn(c, Change.Followed)))
         dropped = m.dropped
         commits = m.commits + List.length(c.commits)
         settled = m.settled
