@@ -18,8 +18,7 @@ let renderFull(state: State, size: Cli.Tui.Size): List<Cli.UI.Layout.Span> =
   // The glance: what is waiting on you, and sync when it can't keep up; or nothing.
   let (glanceColored, glancePlain) =
     let parts =
-      [ if needsYou > 0 then display(needsYou) + " need you" else ""
-        syncTrouble(state.sync) ]
+      [ if needsYou > 0 then display(needsYou) + " need you" else "", syncTrouble(state.sync) ]
       |> List.filter(fun p -> p != "")
 
     match parts with
@@ -99,9 +98,7 @@ let renderFull(state: State, size: Cli.Tui.Size): List<Cli.UI.Layout.Span> =
       if toastPlain == "" then
         []
       else
-        let colored =
-          Cli.UI.Colors.colorize(background + Cli.UI.Colors.black, toastPlain)
-
+        let colored = Cli.UI.Colors.colorize(background + Cli.UI.Colors.black, toastPlain)
         Cli.UI.Layout.at(r, 0, max(0, r.cols - toastWidth - 1), colored)
 
     // Clip the hints to stop short of the toast rather than letting the toast overwrite them. Canvas lets a

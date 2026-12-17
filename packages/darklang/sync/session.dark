@@ -42,8 +42,7 @@ let mismatch(here: Versions, there: Versions): Option<String> =
   if here.wire != there.wire then
     Some($"sync format {there.wire} there, {here.wire} here")
   else if here.ops != there.ops then
-    Some(
-      $"ops written in format {Stdlib.display(there.ops)} there, {Stdlib.display(here.ops)} here")
+    Some($"ops written in format {display(there.ops)} there, {display(here.ops)} here")
   else if here.hashes != there.hashes then
     Some("code hashes differently there")
   else
@@ -171,36 +170,36 @@ type Caller =
 
 
 let now(): Int64 =
-  Stdlib.DateTime.toSeconds(Stdlib.DateTime.now())
+  DateTime.toSeconds(DateTime.now())
 
 
 /// <param text>, which may hold what the other side said, without anything a terminal would act
 /// on.
 let shown(text: String): String =
   text
-  |> Stdlib.String.toCodepoints
-  |> Stdlib.List.filterMap(fun n ->
-    let i = Stdlib.UInt32.toInt64(n)
+  |> String.toCodepoints
+  |> List.filterMap(fun n ->
+    let i = UInt32.toInt64(n)
     if i < 32 || i >= 127 && i < 160 then
       None
     else
-      Stdlib.Char.fromCodepoint(n) |> Stdlib.Option.map(fun c -> Stdlib.display(c)))
-  |> Stdlib.String.join("")
+      Char.fromCodepoint(n) |> Option.map(fun c -> display(c)))
+  |> String.join("")
 
 
 /// This store's instance id.
 let id(): String =
-  LanguageTools.LocalStore.configGet("instance.id") |> Stdlib.Option.withDefault("")
+  LanguageTools.LocalStore.configGet("instance.id") |> Option.withDefault("")
 
 
 /// What this store calls itself to the other side: its `instance.name`, else the machine's name.
 let name(): String =
   match LanguageTools.LocalStore.configGet("instance.name") with
-  | Some(n) when Stdlib.String.trim(n) != "" -> n
+  | Some(n) when String.trim(n) != "" -> n
   | _ ->
-    match Stdlib.Cli.Sys.hostname() with
+    match Cli.Sys.hostname() with
     | Ok(h) -> h
-    | Error(_) -> Stdlib.String.first(id(), 8)
+    | Error(_) -> String.first(id(), 8)
 
 
 let hello(): Hello =
@@ -215,9 +214,9 @@ let receive(
   incomingLabel: String)
   : Result<(Store.Applied * List<Store.Incoming>), Store.Failure> =
   Store.incoming(changes)
-  |> Stdlib.Result.andThen(fun arrived ->
+  |> Result.andThen(fun arrived ->
     let found = Conflicts.find(arrived, localLabel, incomingLabel)
-    Store.apply(changes, found) |> Stdlib.Result.map(fun a -> (a, arrived)))
+    Store.apply(changes, found) |> Result.map(fun a -> (a, arrived)))
 
 
 let dotted(owner: String, modules: String, name: String): String =
@@ -227,15 +226,13 @@ let dotted(owner: String, modules: String, name: String): String =
 /// What this store is working on, per branch it could be standing on: main's draft, and the own
 /// work of each of its own live branches.
 let __yourWork(): List<(Uuid * List<String>)> =
-  let names = fun bindings ->
-    bindings |> Stdlib.List.map(fun b -> dotted(b.owner, b.modules, b.name))
-
+  let names = fun bindings -> bindings |> List.map(fun b -> dotted(b.owner, b.modules, b.name))
   let branches =
     SCM.Branches.list()
-    |> Stdlib.List.filter(fun b -> b.owner == "" && Stdlib.Bool.not(b.merged))
-    |> Stdlib.List.map(fun b -> (b.id, names(SCM.PackageOps.branchBindings(b.id))))
+    |> List.filter(fun b -> b.owner == "" && Bool.not(b.merged))
+    |> List.map(fun b -> (b.id, names(SCM.PackageOps.branchBindings(b.id))))
 
-  Stdlib.List.append(
+  List.append(
     branches,
     (SCM.Branch.mainBranchId, names(SCM.PackageOps.draftBindingsFor(SCM.Branch.mainBranchId))))
 
@@ -245,7 +242,7 @@ let __yourWork(): List<(Uuid * List<String>)> =
 let changedUnder(arrived: List<Store.Incoming>): List<String> =
   let moved =
     arrived
-    |> Stdlib.List.filter(fun i ->
+    |> List.filter(fun i ->
       match i.held with
       | Some(h) -> h.hash != "" && i.naming.hash != "" && h.hash != i.naming.hash
       | None -> false)
@@ -255,39 +252,34 @@ let changedUnder(arrived: List<Store.Incoming>): List<String> =
   | _ ->
     let work = __yourWork()
     moved
-    |> Stdlib.List.filterMap(fun i ->
+    |> List.filterMap(fun i ->
       let n = i.naming
       let target = (SCM.Deps.locationOf(n.owner, n.modules, n.name), SCM.Deps.kindOf(n.kind))
       let reached =
         work
-        |> Stdlib.List.filter(fun((branch, _)) ->
-          i.branch == Stdlib.display(SCM.Branch.mainBranchId) || i.branch == Stdlib.display(branch))
+        |> List.filter(fun((branch, _)) ->
+          i.branch == display(SCM.Branch.mainBranchId) || i.branch == display(branch))
 
       let yours =
         reached
-        |> Stdlib.List.map(fun((branch, mine)) ->
+        |> List.map(fun((branch, mine)) ->
           SCM.Deps.dependents(branch, [ target ])
-          |> Stdlib.Result.withDefault([])
-          |> Stdlib.List.map(fun((_, l, _)) ->
-            dotted(l.owner, Stdlib.String.join(l.modules, "."), l.name))
-          |> Stdlib.List.filter(fun d -> Stdlib.List.contains(mine, d)))
-        |> Stdlib.List.flatten
-        |> Stdlib.List.unique
+          |> Result.withDefault([])
+          |> List.map(fun((_, l, _)) -> dotted(l.owner, String.join(l.modules, "."), l.name))
+          |> List.filter(fun d -> List.contains(mine, d)))
+        |> List.flatten
+        |> List.unique
 
       match yours with
       | [] -> None
       | _ ->
-        Some(
-          $"{dotted(n.owner, n.modules, n.name)} changed under your {Stdlib.String.join(yours, ", ")}"))
-    |> Stdlib.List.unique
+        Some($"{dotted(n.owner, n.modules, n.name)} changed under your {String.join(yours, ", ")}"))
+    |> List.unique
 
 
 /// Changes that carry nothing at all.
 let isEmpty(c: Store.Changes): Bool =
-  Stdlib.List.isEmpty(c.entries)
-  && Stdlib.List.isEmpty(c.ops)
-  && Stdlib.List.isEmpty(c.commits)
-  && Stdlib.List.isEmpty(c.blobs)
+  List.isEmpty(c.entries) && List.isEmpty(c.ops) && List.isEmpty(c.commits) && List.isEmpty(c.blobs)
 
 
 // The hub's side
@@ -296,9 +288,9 @@ let isEmpty(c: Store.Changes): Bool =
 /// now on. <param known> is that record, if the store has synced here before.
 let welcome(h: Hello, caller: Caller, known: Option<Peer>): Result<(Welcome * Peer), Refusal> =
   let here = now()
-  let skew = Stdlib.abs(h.now - here)
+  let skew = abs(h.now - here)
   let mine = versions()
-  if Stdlib.Option.isSome(mismatch(mine, h.versions)) then
+  if Option.isSome(mismatch(mine, h.versions)) then
     Error(Refusal.Versions(mine))
   else if skew > maxSkewSeconds then
     Error(Refusal.Clock(skew))
@@ -367,7 +359,7 @@ let ownedBy(changes: Store.Changes, person: String): Store.Changes =
   { changes with
       branches =
         changes.branches
-        |> Stdlib.List.map(fun b -> if b.owner == "" then { b with owner = person } else b) }
+        |> List.map(fun b -> if b.owner == "" then { b with owner = person } else b) }
 
 
 /// <param changes> as <param person>'s store keeps them: their own branches are owned by no one else.
@@ -375,7 +367,7 @@ let ownedHere(changes: Store.Changes, person: String): Store.Changes =
   { changes with
       branches =
         changes.branches
-        |> Stdlib.List.map(fun b -> if b.owner == person then { b with owner = "" } else b) }
+        |> List.map(fun b -> if b.owner == person then { b with owner = "" } else b) }
 
 
 /// What a store lacks of the hub: one page past where it says it stands, or, the first time,
@@ -395,15 +387,15 @@ let pulled(
     else
       let skip =
         others
-        |> Stdlib.List.filter(fun o -> o.person != caller.person)
-        |> Stdlib.List.map(fun o -> o.id)
+        |> List.filter(fun o -> o.person != caller.person)
+        |> List.map(fun o -> o.id)
 
       match req.since with
       | Some(since) ->
         match Store.changesSince(since, peer.id, skip, pageSize) with
         | Error(e) -> Error(Refusal.Read(e))
         | Ok(changes) ->
-          let acked = Stdlib.max(peer.acked, since.journal)
+          let acked = max(peer.acked, since.journal)
           Ok(
             (
               ownedHere(changes, peer.person),
@@ -411,7 +403,7 @@ let pulled(
       | None ->
         let have =
           req.have
-          |> Stdlib.Option.withDefault(
+          |> Option.withDefault(
             Store.Holdings { ops = [], commits = [], branches = [], blobs = [], entries = [] })
 
         match Store.changesFor(have, skip) with
@@ -425,10 +417,10 @@ let pulled(
 let heldByAll(peers: List<Peer>): Int64 =
   let cutoff = now() - 7 * 86400
   peers
-  |> Stdlib.List.filter(fun p -> p.seenAt >= cutoff)
-  |> Stdlib.List.map(fun p -> p.acked)
-  |> Stdlib.List.min
-  |> Stdlib.Option.withDefault(0)
+  |> List.filter(fun p -> p.seenAt >= cutoff)
+  |> List.map(fun p -> p.acked)
+  |> List.min
+  |> Option.withDefault(0)
 
 
 // The store's side
@@ -522,15 +514,15 @@ let nothingMoved(): Moved =
 /// The names <param c>'s ops bind or unbind, each once.
 let namesIn(c: Store.Changes): List<String> =
   c.ops
-  |> Stdlib.List.map(fun o ->
+  |> List.map(fun o ->
     o.namings
-    |> Stdlib.List.map(fun n ->
+    |> List.map(fun n ->
       if n.modules == "" then
         $"{n.owner}.{n.name}"
       else
         $"{n.owner}.{n.modules}.{n.name}"))
-  |> Stdlib.List.flatten
-  |> Stdlib.List.unique
+  |> List.flatten
+  |> List.unique
 
 
 /// <param m> and one more page of <param c>, of which <param applied> took hold.
@@ -539,11 +531,7 @@ let more(m: Moved, c: Store.Changes, applied: Option<Store.Applied>): Moved =
   | Some(a) ->
     Moved
       { ops = m.ops + a.ops
-        names =
-          if a.ops == 0 then
-            m.names
-          else
-            Stdlib.List.unique(Stdlib.List.concat(m.names, namesIn(c)))
+        names = if a.ops == 0 then m.names else List.unique(List.concat(m.names, namesIn(c)))
         dropped = m.dropped + a.dropped
         commits = m.commits + a.commits
         settled = m.settled + a.settled
@@ -551,10 +539,10 @@ let more(m: Moved, c: Store.Changes, applied: Option<Store.Applied>): Moved =
         changedUnder = m.changedUnder }
   | None ->
     Moved
-      { ops = m.ops + Stdlib.List.length(c.ops)
-        names = Stdlib.List.unique(Stdlib.List.concat(m.names, namesIn(c)))
+      { ops = m.ops + List.length(c.ops)
+        names = List.unique(List.concat(m.names, namesIn(c)))
         dropped = m.dropped
-        commits = m.commits + Stdlib.List.length(c.commits)
+        commits = m.commits + List.length(c.commits)
         settled = m.settled
         waiting = m.waiting
         changedUnder = m.changedUnder }
@@ -595,7 +583,7 @@ let took(answer: Reply, sent: Store.Changes): Result<Pushed, Problem> =
   | Took(p) ->
     Error(
       Problem.Garbled(
-        $"the hub's receipt (up to {Stdlib.display(p.received.journal)}) doesn't match what was sent (up to {Stdlib.display(sent.upTo.journal)})"))
+        $"the hub's receipt (up to {display(p.received.journal)}) doesn't match what was sent (up to {display(sent.upTo.journal)})"))
   | other -> Error(__unexpected(other))
 
 
@@ -627,7 +615,7 @@ let __push(
           | Error(e) -> Error(e)
           | Ok(answer) ->
             took(answer, changes)
-            |> Stdlib.Result.map(fun p -> (p.received, more(nothingMoved(), changes, None)))
+            |> Result.map(fun p -> (p.received, more(nothingMoved(), changes, None)))
       | Ok(other) -> Error(__unexpected(other))
     | Some(since) -> __pushSince(since, w.id, send, nothingMoved())
 
@@ -643,7 +631,7 @@ let __pushSince(
   | Ok(changes) when changes.upTo == since -> Ok((since, sent))
   | Ok(changes) ->
     let req = PushRequest { id = id(), changes = changes }
-    match send(Call.Push(req)) |> Stdlib.Result.andThen(fun a -> took(a, changes)) with
+    match send(Call.Push(req)) |> Result.andThen(fun a -> took(a, changes)) with
     | Error(e) -> Error(e)
     | Ok(p) ->
       let sent = more(sent, changes, None)
@@ -673,7 +661,7 @@ let __pull(
   let start =
     match link.received with
     | Some(_) -> Ok(None)
-    | None -> Store.holdings() |> Stdlib.Result.map(fun h -> Some(h))
+    | None -> Store.holdings() |> Result.map(fun h -> Some(h))
 
   match start with
   | Error(e) -> Error(Problem.NotRead(e))
@@ -694,10 +682,9 @@ let __pull(
         let took = more(took, changes, Some(applied))
         let took =
           { took with
-              changedUnder =
-                Stdlib.List.unique(Stdlib.List.concat(took.changedUnder, changedUnder(arrived))) }
+              changedUnder = List.unique(List.concat(took.changedUnder, changedUnder(arrived))) }
 
-        let conflicts = Stdlib.List.concat(conflicts, applied.conflicts)
+        let conflicts = List.concat(conflicts, applied.conflicts)
         if changes.more then
           __pull(link, send, save, took, conflicts)
         else
@@ -715,7 +702,7 @@ let exchange(
   let link = if link.store == id() then link else newLink(link.hub)
   match send(Call.Hello(hello())) with
   | Error(e) -> Error(e)
-  | Ok(Welcomed(w)) when Stdlib.Option.isSome(mismatch(versions(), w.versions)) ->
+  | Ok(Welcomed(w)) when Option.isSome(mismatch(versions(), w.versions)) ->
     Error(Problem.Refused(Refusal.Versions(w.versions)))
   | Ok(Welcomed(w)) ->
     let sameHub =
@@ -733,12 +720,7 @@ let exchange(
           { link with hubId = w.id, hubName = shown(w.name), received = None },
           { w with received = None })
 
-    let pushed =
-      if w.readOnly then
-        Ok(None)
-      else
-        __push(w, send) |> Stdlib.Result.map(fun r -> Some(r))
-
+    let pushed = if w.readOnly then Ok(None) else __push(w, send) |> Result.map(fun r -> Some(r))
     match pushed with
     | Error(e) -> Error(e)
     | Ok(pushedTo) ->
@@ -755,8 +737,7 @@ let exchange(
         // much; nothing of it goes back.
         let after =
           match pushedTo with
-          | Some((c, sent)) ->
-            __pushSince(c, w.id, send, sent) |> Stdlib.Result.map(fun r -> Some(r))
+          | Some((c, sent)) -> __pushSince(c, w.id, send, sent) |> Result.map(fun r -> Some(r))
           | None -> Ok(None)
 
         match after with

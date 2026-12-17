@@ -26,9 +26,9 @@ let lineKey(i: Store.Incoming): String =
 /// them).
 let lines(arrived: List<Store.Incoming>): List<Line> =
   arrived
-  |> Stdlib.List.groupBy(lineKey)
-  |> Stdlib.List.map(fun((_, versions)) ->
-    let sorted = Stdlib.List.sortBy(versions, fun v -> v.originTs + "\t" + v.naming.hash)
+  |> List.groupBy(lineKey)
+  |> List.map(fun((_, versions)) ->
+    let sorted = List.sortBy(versions, fun v -> v.originTs + "\t" + v.naming.hash)
     let branch =
       match versions with
       | [first, ...] -> first.branch
@@ -40,9 +40,9 @@ let lines(arrived: List<Store.Incoming>): List<Line> =
 /// The kind a line's versions say, else what this store holds there.
 let kindOf(line: Line, held: Store.Held): String =
   line.versions
-  |> Stdlib.List.filterMap(fun v -> if v.naming.kind == "" then None else Some(v.naming.kind))
-  |> Stdlib.List.head
-  |> Stdlib.Option.withDefault(held.kind)
+  |> List.filterMap(fun v -> if v.naming.kind == "" then None else Some(v.naming.kind))
+  |> List.head
+  |> Option.withDefault(held.kind)
 
 
 let binding(
@@ -81,9 +81,9 @@ let swapped(c: SCM.Conflicts.Conflict): SCM.Conflicts.Conflict =
   { c with
       candidates =
         c.candidates
-        |> Stdlib.List.map(fun cand ->
+        |> List.map(fun cand ->
           { cand with side = if cand.side == "local" then "incoming" else "local" })
-        |> Stdlib.List.sortBy(fun cand -> if cand.side == "local" then 0 else 1)
+        |> List.sortBy(fun cand -> if cand.side == "local" then 0 else 1)
       reason = if c.reason == "your edit is newer" then "the edit is newer" else c.reason }
 
 
@@ -95,15 +95,14 @@ let withRename(c: SCM.Conflicts.Conflict, renamedTo: String): SCM.Conflicts.Conf
     { c with
         candidates =
           c.candidates
-          |> Stdlib.List.map(fun cand ->
+          |> List.map(fun cand ->
             if cand.removed then { cand with text = $"renamed to {renamedTo}" } else cand)
         reason = if c.reason == "removal is newer" then "the rename is newer" else c.reason }
 
 
 /// Some version on <param line> is <param hash>, or was built on it.
 let onLine(line: Line, hash: String): Bool =
-  line.versions
-  |> Stdlib.List.any(fun v -> v.naming.hash == hash || v.naming.previous == Some(hash))
+  line.versions |> List.any(fun v -> v.naming.hash == hash || v.naming.previous == Some(hash))
 
 
 /// The divergence one line makes with what this store holds, if any.
@@ -112,7 +111,7 @@ let divergence(
   localLabel: String,
   incomingLabel: String)
   : List<SCM.Conflicts.Conflict> =
-  match Stdlib.List.head(line.versions), Stdlib.List.last(line.versions) with
+  match List.head(line.versions), List.last(line.versions) with
   | Some(first), Some(last) ->
     match last.held with
     | None -> []
@@ -133,16 +132,14 @@ let divergence(
         // arrived is newer.
         match local.previous with
         | Some(removed) ->
-          let builtOnIt =
-            line.versions |> Stdlib.List.any(fun v -> v.naming.previous == Some(removed))
-
+          let builtOnIt = line.versions |> List.any(fun v -> v.naming.previous == Some(removed))
           if removed != n.hash && (builtOnIt || last.originTs < local.originTs) then
             SCM.Conflicts.detectRemovals(
               incomingLabel,
               localLabel,
               [ binding(n, kind, n.hash, last.originTs, first.naming.previous, last.followed) ],
               [ removal(n, local.originTs, Some(removed)) ])
-            |> Stdlib.List.map(swapped)
+            |> List.map(swapped)
           else
             []
         | None -> []
@@ -153,7 +150,7 @@ let divergence(
           incomingLabel,
           [ binding(n, kind, local.hash, local.originTs, local.previous, local.followed) ],
           [ removal(n, last.originTs, n.previous) ])
-        |> Stdlib.List.map(fun c -> withRename(c, n.renamedTo))
+        |> List.map(fun c -> withRename(c, n.renamedTo))
       else
         // Both bound it. The line started from `first.previous`, which this store had already
         // moved on from: that is the base both sides moved.
@@ -165,7 +162,7 @@ let divergence(
                 { owner = n.owner
                   modules = n.modules
                   name = n.name
-                  baseHash = Stdlib.Option.withDefault(start, "") } ]
+                  baseHash = Option.withDefault(start, "") } ]
 
         SCM.Conflicts.detect(
           localLabel,
@@ -183,7 +180,7 @@ let find(
   incomingLabel: String)
   : List<Store.Found> =
   lines(arrived)
-  |> Stdlib.List.map(fun line ->
+  |> List.map(fun line ->
     divergence(line, localLabel, incomingLabel)
-    |> Stdlib.List.map(fun c -> Store.Found { branch = line.branch, conflict = c }))
-  |> Stdlib.List.flatten
+    |> List.map(fun c -> Store.Found { branch = line.branch, conflict = c }))
+  |> List.flatten

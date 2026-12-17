@@ -206,8 +206,7 @@ let executeSwitchTo(state: AppState, branchRef: String, ifMissing: IfMissing): A
             // silently starting an empty impostor lets you edit a branch you believe holds your work.
             let namesake =
               SCM.Branches.list()
-              |> List.any(fun b ->
-                SCM.Branches.handle(b) == handle && b.merged && b.id != branchId)
+              |> List.any(fun b -> SCM.Branches.handle(b) == handle && b.merged && b.id != branchId)
 
             if namesake then
               printNote(

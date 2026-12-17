@@ -731,6 +731,7 @@ let private defines (op : PT.PackageOp) : Option<PT.Reference> =
   | PT.PackageOp.AddTrait t -> Some(PT.Reference.PackageTrait t.hash)
   | PT.PackageOp.AddTraitImpl i -> Some(PT.Reference.PackageTraitImpl i.hash)
   | PT.PackageOp.AddTest t -> Some(PT.Reference.PackageTest t.hash)
+  | PT.PackageOp.AddSecret s -> Some(PT.Reference.PackageSecret s.hash)
   | _ -> None
 
 /// The content <param op> can't apply without: what a name it binds points at, or what a
@@ -763,6 +764,7 @@ let private contentTable (kind : PT.ItemKind) : string =
   | PT.ItemKind.Trait -> "package_traits"
   | PT.ItemKind.TraitImpl -> "package_trait_impls"
   | PT.ItemKind.Test -> "package_tests"
+  | PT.ItemKind.Secret -> "package_secrets"
 
 /// Which of <param ops> wait for content: each needs something neither this store holds nor another
 /// of them that doesn't wait defines. Ops that need each other apply together.

@@ -21,20 +21,20 @@ let pidPath(): String =
 
 
 let link(): Option<Session.Link> =
-  match Stdlib.Cli.File.readText(linkPath()) with
+  match Cli.File.readText(linkPath()) with
   | Error(_) -> None
-  | Ok(text) -> Stdlib.Json.parse<Session.Link>(text) |> Stdlib.Result.toOption
+  | Ok(text) -> Json.parse<Session.Link>(text) |> Result.toOption
 
 
 let saveLink(l: Session.Link): Unit =
-  let _ = Hub.writePrivate(linkPath(), Stdlib.Json.serialize<Session.Link>(l))
+  let _ = Hub.writePrivate(linkPath(), Json.serialize<Session.Link>(l))
   ()
 
 
 let token(): Option<String> =
-  Stdlib.Cli.File.readText(tokenPath())
-  |> Stdlib.Result.toOption
-  |> Stdlib.Option.map(Stdlib.String.trim)
+  Cli.File.readText(tokenPath())
+  |> Result.toOption
+  |> Option.map(String.trim)
 
 
 // Where the hub is
@@ -43,13 +43,13 @@ let token(): Option<String> =
 /// Tailscale's 100.64.0.0/10 and fd7a:115c:a1e0::/48), or this machine.
 let plainHttpAllowed(host: String): Bool =
   let tailnetAddress =
-    match Stdlib.String.split(host, ".") |> Stdlib.List.map(Stdlib.Int64.parse) with
+    match String.split(host, ".") |> List.map(Int64.parse) with
     | [Ok(100), Ok(second), Ok(_), Ok(_)] -> second >= 64 && second <= 127
     | _ -> false
 
-  Stdlib.String.endsWith(host, ".ts.net")
+  String.endsWith(host, ".ts.net")
   || tailnetAddress
-  || Stdlib.String.startsWith(Stdlib.String.toLowercase(host), "fd7a:115c:a1e0:")
+  || String.startsWith(String.toLowercase(host), "fd7a:115c:a1e0:")
   || host == "localhost"
   || host == "127.0.0.1"
   || host == "::1"
@@ -57,28 +57,23 @@ let plainHttpAllowed(host: String): Bool =
 
 /// Why sync won't use <param url>, or the url without a trailing slash.
 let checkUrl(url: String): Result<String, String> =
-  let trimmed = Stdlib.String.trim(url)
-  let base =
-    if Stdlib.String.endsWith(trimmed, "/") then
-      Stdlib.String.dropLast(trimmed, 1)
-    else
-      trimmed
-
-  match Stdlib.String.splitFirst(base, "://") with
+  let trimmed = String.trim(url)
+  let base = if String.endsWith(trimmed, "/") then String.dropLast(trimmed, 1) else trimmed
+  match String.splitFirst(base, "://") with
   | Some(("https", rest)) when rest != "" -> Ok(base)
   | Some(("http", rest)) when rest != "" ->
     let authority =
-      Stdlib.String.split(rest, "/")
-      |> Stdlib.List.head
-      |> Stdlib.Option.withDefault("")
+      String.split(rest, "/")
+      |> List.head
+      |> Option.withDefault("")
 
     let host =
-      match Stdlib.String.splitFirst(authority, "]") with
-      | Some((v6, _)) when Stdlib.String.startsWith(v6, "[") -> Stdlib.String.dropFirst(v6, 1)
+      match String.splitFirst(authority, "]") with
+      | Some((v6, _)) when String.startsWith(v6, "[") -> String.dropFirst(v6, 1)
       | _ ->
-        Stdlib.String.split(authority, ":")
-        |> Stdlib.List.head
-        |> Stdlib.Option.withDefault("")
+        String.split(authority, ":")
+        |> List.head
+        |> Option.withDefault("")
 
     if plainHttpAllowed(host) then
       Ok(base)
@@ -92,10 +87,10 @@ let checkUrl(url: String): Result<String, String> =
 
 let route(c: Session.Call): (String * String) =
   match c with
-  | Hello(h) -> ("hello", Stdlib.Json.serialize<Session.Hello>(h))
+  | Hello(h) -> ("hello", Json.serialize<Session.Hello>(h))
   | Have -> ("have", "{}")
-  | Push(p) -> ("push", Stdlib.Json.serialize<Session.PushRequest>(p))
-  | Pull(p) -> ("pull", Stdlib.Json.serialize<Session.PullRequest>(p))
+  | Push(p) -> ("push", Json.serialize<Session.PushRequest>(p))
+  | Pull(p) -> ("pull", Json.serialize<Session.PullRequest>(p))
 
 
 /// <param text> as the hub's answer to <param c>. What it said is not repeated: it is the hub's to
@@ -113,48 +108,48 @@ let reply(c: Session.Call, text: String): Result<Session.Reply, Session.Problem>
 
   match c with
   | Hello(_) ->
-    Stdlib.Json.parse<Session.Welcome>(text)
-    |> Stdlib.Result.map(fun w -> Session.Reply.Welcomed(w))
-    |> Stdlib.Result.mapError(garbled)
+    Json.parse<Session.Welcome>(text)
+    |> Result.map(fun w -> Session.Reply.Welcomed(w))
+    |> Result.mapError(garbled)
   | Have ->
-    Stdlib.Json.parse<Store.Holdings>(text)
-    |> Stdlib.Result.map(fun h -> Session.Reply.Holding(h))
-    |> Stdlib.Result.mapError(garbled)
+    Json.parse<Store.Holdings>(text)
+    |> Result.map(fun h -> Session.Reply.Holding(h))
+    |> Result.mapError(garbled)
   | Push(_) ->
-    Stdlib.Json.parse<Session.Pushed>(text)
-    |> Stdlib.Result.map(fun p -> Session.Reply.Took(p))
-    |> Stdlib.Result.mapError(garbled)
+    Json.parse<Session.Pushed>(text)
+    |> Result.map(fun p -> Session.Reply.Took(p))
+    |> Result.mapError(garbled)
   | Pull(_) ->
-    Stdlib.Json.parse<Store.Changes>(text)
-    |> Stdlib.Result.map(fun c -> Session.Reply.Sent(c))
-    |> Stdlib.Result.mapError(garbled)
+    Json.parse<Store.Changes>(text)
+    |> Result.map(fun c -> Session.Reply.Sent(c))
+    |> Result.mapError(garbled)
 
 
 /// Why the hub didn't answer, said about the hub: the address is named elsewhere.
-let unreachableText(e: Stdlib.HttpClient.RequestError): String =
+let unreachableText(e: HttpClient.RequestError): String =
   match e with
   | NetworkError(ConnectionFailure(_, Some(reason))) -> reason
   | NetworkError(ConnectionFailure(_, None)) -> "no connection"
   | NetworkError(DnsFailure(_)) -> "its name doesn't resolve"
   | NetworkError(IoFailure(_, _)) -> "the connection broke off midway"
   | Timeout -> "no answer in time"
-  | _ -> Stdlib.HttpClient.toString(e)
+  | _ -> HttpClient.toString(e)
 
 
 /// Deliver <param c> to the hub at <param hub>, with <param secret> as the bearer token.
 let call(hub: String, secret: String, c: Session.Call): Result<Session.Reply, Session.Problem> =
   let (path, body) = route(c)
   let req =
-    Stdlib.HttpClient.Request.make(
+    HttpClient.Request.make(
       "POST",
       $"{hub}/sync/{path}",
       [ ("authorization", $"Bearer {secret}"), ("content-type", "application/json") ],
-      Stdlib.Utf8.encode(body))
+      Utf8.encode(body))
 
-  match Stdlib.HttpClient.sendRaw(req) with
+  match HttpClient.sendRaw(req) with
   | Error(e) -> Error(Session.Problem.Unreachable(unreachableText(e)))
   | Ok(response) ->
-    let text = Stdlib.Utf8.decode(response.body) |> Stdlib.Result.withDefault("")
+    let text = Utf8.decode(response.body) |> Result.withDefault("")
     answer(c, response.statusCode, text)
 
 
@@ -163,9 +158,9 @@ let answer(c: Session.Call, status: Int64, text: String): Result<Session.Reply, 
   if status == 200 then
     reply(c, text)
   else
-    match Stdlib.Json.parse<Session.Refusal>(text) with
+    match Json.parse<Session.Refusal>(text) with
     | Ok(r) -> Error(Session.Problem.Refused(r))
-    | Error(_) -> Error(Session.Problem.Garbled($"the hub answered {Stdlib.display(status)}"))
+    | Error(_) -> Error(Session.Problem.Garbled($"the hub answered {display(status)}"))
 
 
 /// One exchange with the hub this store syncs through.
@@ -225,15 +220,15 @@ type State =
 
 
 let state(): Option<State> =
-  match Stdlib.Cli.File.readText(statePath()) with
+  match Cli.File.readText(statePath()) with
   | Error(_) -> None
-  | Ok(text) -> Stdlib.Json.parse<State>(text) |> Stdlib.Result.toOption
+  | Ok(text) -> Json.parse<State>(text) |> Result.toOption
 
 
 /// Which side has to move for two builds to sync: the older one, where the numbers say which.
 let updateSide(here: Session.Versions, hub: Session.Versions): String =
   let byNumber =
-    match Stdlib.Int64.parse(hub.wire), Stdlib.Int64.parse(here.wire) with
+    match Int64.parse(hub.wire), Int64.parse(here.wire) with
     | Ok(h), Ok(m) when h != m -> Some(h > m)
     | _ -> if hub.ops != here.ops then Some(hub.ops > here.ops) else None
 
@@ -251,9 +246,9 @@ let __refusalText(r: Session.Refusal): String =
   match r with
   | Versions(hub) ->
     let here = Session.versions()
-    let why = Session.mismatch(here, hub) |> Stdlib.Option.withDefault("another build")
+    let why = Session.mismatch(here, hub) |> Option.withDefault("another build")
     $"the hub can't sync with this build ({why}): {updateSide(here, hub)}"
-  | Clock(skew) -> $"this machine's clock is {Stdlib.display(skew)}s off the hub's"
+  | Clock(skew) -> $"this machine's clock is {display(skew)}s off the hub's"
   | Token -> "the hub doesn't take this machine's token"
   | ReadOnly -> "the token only reads"
   | Owner(person) -> $"this store already syncs as {person}"
@@ -291,10 +286,10 @@ let record(result: Result<Session.Outcome, Session.Problem>, seen: Seen): State 
   let before = state()
   let hub =
     link()
-    |> Stdlib.Option.map(fun l -> l.hub)
-    |> Stdlib.Option.withDefault("")
+    |> Option.map(fun l -> l.hub)
+    |> Option.withDefault("")
 
-  let lastContact = before |> Stdlib.Option.andThen(fun s -> s.lastContact)
+  let lastContact = before |> Option.andThen(fun s -> s.lastContact)
   let (name, contact, readOnly, detail, refusal) =
     match result with
     | Ok(o) -> ("up", Some(now), o.readOnly, "", None)
@@ -310,7 +305,7 @@ let record(result: Result<Session.Outcome, Session.Problem>, seen: Seen): State 
 
   let (arrived, changedUnder) =
     match result, seen with
-    | Ok(o), Unseen -> (Stdlib.List.length(o.conflicts), o.took.changedUnder)
+    | Ok(o), Unseen -> (List.length(o.conflicts), o.took.changedUnder)
     | _ -> (0, [])
 
   let _ = logChange(before, name, detail, hub, result)
@@ -325,22 +320,22 @@ let record(result: Result<Session.Outcome, Session.Problem>, seen: Seen): State 
         refusal = refusal
         unseenConflicts =
           (before
-           |> Stdlib.Option.map(fun s -> s.unseenConflicts)
-           |> Stdlib.Option.withDefault(0))
+           |> Option.map(fun s -> s.unseenConflicts)
+           |> Option.withDefault(0))
           + arrived
         unseenChangedUnder =
-          Stdlib.List.concat(
+          List.concat(
             before
-            |> Stdlib.Option.map(fun s -> s.unseenChangedUnder)
-            |> Stdlib.Option.withDefault([]),
+            |> Option.map(fun s -> s.unseenChangedUnder)
+            |> Option.withDefault([]),
             changedUnder)
-          |> Stdlib.List.unique
+          |> List.unique
         noticed =
           before
-          |> Stdlib.Option.map(fun s -> s.noticed)
-          |> Stdlib.Option.withDefault("") }
+          |> Option.map(fun s -> s.noticed)
+          |> Option.withDefault("") }
 
-  let _ = Hub.writePrivate(statePath(), Stdlib.Json.serialize<State>(s))
+  let _ = Hub.writePrivate(statePath(), Json.serialize<State>(s))
   s
 
 
@@ -352,16 +347,16 @@ let logPath(): String =
 
 /// The names that moved, a few by name; or how many changes, when none carries a name.
 let namesText(m: Session.Moved): Option<String> =
-  let n = Stdlib.List.length(m.names)
+  let n = List.length(m.names)
   match m.names with
   | [] -> if m.ops == 0 then None else Some(count(m.ops, "change"))
   | _ ->
-    let shown = Stdlib.String.join(Stdlib.List.take(m.names, 3), ", ")
-    if n > 3 then Some($"{shown} and {Stdlib.display(n - 3)} more") else Some(shown)
+    let shown = String.join(List.take(m.names, 3), ", ")
+    if n > 3 then Some($"{shown} and {display(n - 3)} more") else Some(shown)
 
 
 let count(n: Int64, what: String): String =
-  if n == 1 then $"1 {what}" else $"{Stdlib.display(n)} {what}s"
+  if n == 1 then $"1 {what}" else $"{display(n)} {what}s"
 
 
 /// What went one way, after <param verb>; None when nothing did.
@@ -371,11 +366,11 @@ let movedText(verb: String, m: Session.Moved): Option<String> =
       if m.dropped == 0 then None else Some(count(m.dropped, "removal"))
       if m.commits == 0 then None else Some(count(m.commits, "commit"))
       if m.settled == 0 then None else Some(count(m.settled, "resolution")) ]
-    |> Stdlib.List.filterMap(fun p -> p)
+    |> List.filterMap(fun p -> p)
 
   match parts with
   | [] -> None
-  | _ -> Some($"""{verb} {Stdlib.String.join(parts, ", ")}""")
+  | _ -> Some($"""{verb} {String.join(parts, ", ")}""")
 
 
 /// What one exchange did, or None when nothing went either way.
@@ -387,32 +382,27 @@ let outcomeText(o: Session.Outcome): Option<String> =
       Some($"{count(o.took.waiting, "change")} waiting for definitions not here yet")
 
   let summary =
-    [ movedText("sent", o.sent), movedText("took", o.took), waiting ]
-    |> Stdlib.List.filterMap(fun p -> p)
+    [ movedText("sent", o.sent), movedText("took", o.took), waiting ] |> List.filterMap(fun p -> p)
 
   match summary with
   | [] -> None
-  | parts ->
-    Some(
-      Stdlib.String.join(
-        Stdlib.List.concat([ Stdlib.String.join(parts, "; ") ], o.took.changedUnder),
-        "\n"))
+  | parts -> Some(String.join(List.concat([ String.join(parts, "; ") ], o.took.changedUnder), "\n"))
 
 
 /// The newest <param n> lines of the log, oldest first: when, then what.
 let logLines(n: Int64): List<(Int64 * String)> =
-  match Stdlib.Cli.File.readText(logPath()) with
+  match Cli.File.readText(logPath()) with
   | Error(_) -> []
   | Ok(text) ->
-    let lines = Stdlib.String.split(text, "\n") |> Stdlib.List.filter(fun l -> l != "")
+    let lines = String.split(text, "\n") |> List.filter(fun l -> l != "")
     lines
-    |> Stdlib.List.drop(Stdlib.max(0, Stdlib.List.length(lines) - n))
-    |> Stdlib.List.filterMap(fun line ->
-      match Stdlib.String.splitFirst(line, "\t") with
+    |> List.drop(max(0, List.length(lines) - n))
+    |> List.filterMap(fun line ->
+      match String.splitFirst(line, "\t") with
       | Some((at, what)) ->
-        Stdlib.Int64.parse(at)
-        |> Stdlib.Result.toOption
-        |> Stdlib.Option.map(fun t -> (t, what))
+        Int64.parse(at)
+        |> Result.toOption
+        |> Option.map(fun t -> (t, what))
       | None -> None)
 
 
@@ -420,10 +410,10 @@ let logLines(n: Int64): List<(Int64 * String)> =
 let log(what: String): Unit =
   let kept =
     logLines(999)
-    |> Stdlib.List.map(fun((at, w)) -> $"{Stdlib.display(at)}\t{w}\n")
-    |> Stdlib.String.join("")
+    |> List.map(fun((at, w)) -> $"{display(at)}\t{w}\n")
+    |> String.join("")
 
-  let _ = Hub.writePrivate(logPath(), kept + $"{Stdlib.display(Session.now())}\t{what}\n")
+  let _ = Hub.writePrivate(logPath(), kept + $"{display(Session.now())}\t{what}\n")
   ()
 
 
@@ -437,8 +427,8 @@ let logChange(
   : Unit =
   let was =
     before
-    |> Stdlib.Option.map(fun s -> s.state)
-    |> Stdlib.Option.withDefault("")
+    |> Option.map(fun s -> s.state)
+    |> Option.withDefault("")
 
   match result with
   | Ok(o) ->
@@ -453,8 +443,8 @@ let logChange(
     | cs ->
       let names =
         cs
-        |> Stdlib.List.map(fun c -> SCM.Conflicts.fqn(c.owner, c.modules, c.name))
-        |> Stdlib.String.join(", ")
+        |> List.map(fun c -> SCM.Conflicts.fqn(c.owner, c.modules, c.name))
+        |> String.join(", ")
 
       log($"changed here and there, kept the newer: {names}")
   | Error(_) ->
@@ -484,8 +474,8 @@ type Notice =
 /// The notice due in <param s>, and the state that remembers it was told; None when there is
 /// nothing new. A long outage is told after ten minutes.
 let noticeFor(s: State, now: Int64): Option<(State * Notice)> =
-  let refusedKey = $"refused {Stdlib.display(s.since)}"
-  let offlineKey = $"offline {Stdlib.display(s.since)}"
+  let refusedKey = $"refused {display(s.since)}"
+  let offlineKey = $"offline {display(s.since)}"
   if s.unseenConflicts > 0 then
     Some(({ s with unseenConflicts = 0 }, Notice.Conflicts(s.unseenConflicts)))
   else if s.unseenChangedUnder != [] then
@@ -505,8 +495,8 @@ let noticeText(what: Notice): String =
     $"sync: {count(n, "name")} changed here and on another machine; `dark conflicts` shows both sides."
   | ChangedUnder(lines) ->
     lines
-    |> Stdlib.List.map(fun line -> $"sync: {line}")
-    |> Stdlib.String.join("\n")
+    |> List.map(fun line -> $"sync: {line}")
+    |> String.join("\n")
   | TurnedAway(hub, detail) -> $"sync: {hub} turned this store away: {detail}."
   | OutOfReach(hub, seconds) ->
     $"sync: {hub} has been out of reach for {span(seconds)}; what you change waits here."
@@ -518,7 +508,7 @@ let notice(): Option<Notice> =
   | Some(_), Some(s) ->
     match noticeFor(s, Session.now()) with
     | Some((told, n)) ->
-      let _ = Hub.writePrivate(statePath(), Stdlib.Json.serialize<State>(told))
+      let _ = Hub.writePrivate(statePath(), Json.serialize<State>(told))
       Some(n)
     | None -> None
   | _ -> None
@@ -529,19 +519,18 @@ let behind(): Int64 =
   match link() with
   | Some(l) ->
     match Store.cursor() with
-    | Ok(c) -> Stdlib.max(0, c.journal - l.acked)
+    | Ok(c) -> max(0, c.journal - l.acked)
     | Error(_) -> 0
   | None -> 0
 
 
 /// The running watcher's process id, if one runs.
-let watcherPid(): Option<Stdlib.Cli.Posix.Pid> =
-  Stdlib.Cli.File.readText(pidPath())
-  |> Stdlib.Result.toOption
-  |> Stdlib.Option.andThen(fun t ->
-    Stdlib.Int64.parse(Stdlib.String.trim(t)) |> Stdlib.Result.toOption)
-  |> Stdlib.Option.andThen(fun n -> Stdlib.Cli.Posix.Pid.fromInt64(n) |> Stdlib.Result.toOption)
-  |> Stdlib.Option.andThen(fun pid -> if Stdlib.Cli.Process.isRunning(pid) then Some(pid) else None)
+let watcherPid(): Option<Cli.Posix.Pid> =
+  Cli.File.readText(pidPath())
+  |> Result.toOption
+  |> Option.andThen(fun t -> Int64.parse(String.trim(t)) |> Result.toOption)
+  |> Option.andThen(fun n -> Cli.Posix.Pid.fromInt64(n) |> Result.toOption)
+  |> Option.andThen(fun pid -> if Cli.Process.isRunning(pid) then Some(pid) else None)
 
 
 /// How often the watcher looks, in milliseconds.
@@ -558,21 +547,21 @@ let watchLoop(): Unit =
     if s.state == "refused" then
       ()
     else
-      let _ = Stdlib.Cli.Posix.sleep(Stdlib.Int64.toFloat64(pollMs))
+      let _ = Cli.Posix.sleep(Int64.toFloat64(pollMs))
       watchLoop()
 
 
 /// Run the watcher here, unless another already runs. One per store: the lock is held for as long
 /// as it runs, and a second that starts at the same moment waits behind it.
 let watch(): Result<Unit, String> =
-  let me = Stdlib.Cli.Sys.currentPid()
+  let me = Cli.Sys.currentPid()
   match watcherPid() with
-  | Some(pid) when Stdlib.Cli.Posix.Pid.toInt64(pid) != me -> Ok()
+  | Some(pid) when Cli.Posix.Pid.toInt64(pid) != me -> Ok()
   | _ ->
-    Stdlib.Cli.File.withLock(Hub.dir() + "/watch.lock", fun () ->
-      let _ = Hub.writePrivate(pidPath(), Stdlib.display(me))
+    Cli.File.withLock(Hub.dir() + "/watch.lock", fun () ->
+      let _ = Hub.writePrivate(pidPath(), display(me))
       watchLoop())
-    |> Stdlib.Result.mapError(fun e -> Stdlib.display(e))
+    |> Result.mapError(fun e -> display(e))
 
 
 /// Start the watcher in the background, detached from this terminal, and note its process id.
@@ -580,26 +569,25 @@ let startWatcher(): Result<Unit, String> =
   match watcherPid() with
   | Some(_) -> Ok()
   | None ->
-    let exe = Stdlib.Cli.Process.shellQuote(Stdlib.Cli.Sys.currentExecutablePath())
-    let log = Stdlib.Cli.Process.shellQuote(Hub.dir() + "/watch.log")
-    match Stdlib.Cli.Process.run(
+    let exe = Cli.Process.shellQuote(Cli.Sys.currentExecutablePath())
+    let log = Cli.Process.shellQuote(Hub.dir() + "/watch.log")
+    match Cli.Process.run(
             "/bin/sh",
             [ "-c", $"nohup {exe} sync watch < /dev/null >> {log} 2>&1 & echo $!" ]) with
-    | Ok(out) when out.exitCode == 0 -> Hub.writePrivate(pidPath(), Stdlib.String.trim(out.stdout))
+    | Ok(out) when out.exitCode == 0 -> Hub.writePrivate(pidPath(), String.trim(out.stdout))
     | Ok(out) -> Error(out.stderr)
-    | Error(e) -> Error(Stdlib.display(e))
+    | Error(e) -> Error(display(e))
 
 
 /// Stop the watcher and forget the hub. What was synced stays.
 let off(): Unit =
   let _ =
     match watcherPid() with
-    | Some(pid) -> Stdlib.Cli.Process.kill(pid)
+    | Some(pid) -> Cli.Process.kill(pid)
     | None -> Ok()
 
   let _ =
-    [ linkPath(), tokenPath(), statePath(), pidPath() ]
-    |> Stdlib.List.map(fun p -> Stdlib.Cli.File.delete(p))
+    [ linkPath(), tokenPath(), statePath(), pidPath() ] |> List.map(fun p -> Cli.File.delete(p))
 
   ()
 
@@ -609,11 +597,11 @@ let off(): Unit =
 /// A span of <param seconds>, the way a person says it.
 let span(seconds: Int64): String =
   if seconds < 3600 then
-    $"{Stdlib.display(seconds / 60)} min"
+    $"{display(seconds / 60)} min"
   else if seconds < 86400 then
-    $"{Stdlib.display(seconds / 3600)} h"
+    $"{display(seconds / 3600)} h"
   else
-    $"{Stdlib.display(seconds / 86400)} days"
+    $"{display(seconds / 86400)} days"
 
 
 /// The one line `dark status` prints about sync, or None when sync is off.
@@ -623,7 +611,7 @@ let line(): Option<String> =
   | Some(l) ->
     let now = Session.now()
     let n = behind()
-    let running = Stdlib.Option.isSome(watcherPid())
+    let running = Option.isSome(watcherPid())
     match state() with
     | None -> Some($"sync: connecting to {l.hub}.")
     | Some(s) ->

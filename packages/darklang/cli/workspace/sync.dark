@@ -69,12 +69,12 @@ let syncNoticed(state: State, n: Sync.Client.Notice): State =
         MessageKind.Noted,
         $"""sync: {plural(count, "name")} changed here and on another machine · ^r to settle""")
     | ChangedUnder(lines) ->
-      let more = Stdlib.List.length(lines) - 1
-      let first = Stdlib.List.head(lines) |> Stdlib.Option.withDefault("")
+      let more = List.length(lines) - 1
+      let first = List.head(lines) |> Option.withDefault("")
       (
         MessageKind.Noted,
         if more > 0 then
-          $"sync: {first}, and {Stdlib.display(more)} more"
+          $"sync: {first}, and {display(more)} more"
         else
           $"sync: {first}")
     | TurnedAway(_, detail) ->
@@ -90,7 +90,7 @@ let syncNoticed(state: State, n: Sync.Client.Notice): State =
 /// Look at sync again, while it is on: the header's glance, and a notice the background sync
 /// left, if any.
 let syncLooked(state: State): State =
-  if Stdlib.Bool.not(syncOn(state)) then
+  if Bool.not(syncOn(state)) then
     state
   else
     let told =

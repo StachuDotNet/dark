@@ -76,8 +76,6 @@
 1 Darklang.Cli.Run.complete Darklang.Stdlib.Cli.Dir.exists
 1 Darklang.Cli.Run.complete Darklang.Stdlib.Cli.Dir.list
 1 Darklang.Cli.Run.executeScript Darklang.Stdlib.Cli.File.readBytes
-1 Darklang.Cli.Sync.executeAdd Darklang.Stdlib.Cli.Stdin.readLineOrEnd
-1 Darklang.Cli.Sync.executeAdd Darklang.Stdlib.Cli.Stdin.readSecret
 1 Darklang.Cli.Sync.executeExport Darklang.Stdlib.Json.serialize
 1 Darklang.Cli.Sync.executeHave Darklang.Stdlib.Json.serialize
 1 Darklang.Cli.Sync.executeLog Darklang.Stdlib.DateTime.fromSeconds
@@ -127,7 +125,6 @@
 1 Darklang.Sync.Client.logLines Darklang.Stdlib.Cli.File.readText
 1 Darklang.Sync.Client.notice Darklang.Stdlib.Json.serialize
 1 Darklang.Sync.Client.off Darklang.Stdlib.Cli.File.delete
-1 Darklang.Sync.Client.off Darklang.Stdlib.Cli.Process.kill
 1 Darklang.Sync.Client.record Darklang.Stdlib.Json.serialize
 1 Darklang.Sync.Client.saveLink Darklang.Stdlib.Json.serialize
 1 Darklang.Sync.Client.startWatcher Darklang.Stdlib.Cli.Process.run
@@ -135,7 +132,6 @@
 1 Darklang.Sync.Client.token Darklang.Stdlib.Cli.File.readText
 1 Darklang.Sync.Client.watch Darklang.Stdlib.Cli.File.withLock
 1 Darklang.Sync.Client.watcherPid Darklang.Stdlib.Cli.File.readText
-1 Darklang.Sync.Client.watcherPid Darklang.Stdlib.Cli.Process.isRunning
 1 Darklang.Sync.Hub.answer Darklang.Stdlib.Cli.File.withLock
 1 Darklang.Sync.Hub.backupIfDue Darklang.Stdlib.Cli.File.readText
 1 Darklang.Sync.Hub.log Darklang.Stdlib.Json.serialize

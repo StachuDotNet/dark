@@ -41,12 +41,12 @@ let executeCliCommand(args: List<String>): UInt8 =
 
     // What background sync did that a person should hear once, after whatever they ran.
     let _ =
-      if commandName != "sync" && Stdlib.Cli.Sys.isTerminal(2) then
+      if commandName != "sync" && Cli.Sys.isTerminal(2) then
         match Sync.Client.notice() with
         // `status` already said how sync stands.
         | Some(TurnedAway(_, _)) when commandName == "status" -> ()
         | Some(OutOfReach(_, _)) when commandName == "status" -> ()
-        | Some(n) -> Stderr.line(Stdlib.Cli.UI.Colors.hint(Sync.Client.noticeText(n)))
+        | Some(n) -> Stderr.line(Cli.UI.Colors.hint(Sync.Client.noticeText(n)))
         | None -> ()
       else
         ()
