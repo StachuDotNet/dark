@@ -213,8 +213,15 @@ let rebaseBranch(branchId: Uuid): Result<RebaseOutcome, String> =
   else
     match Branches.rebaseDetailed(branchId) with
     | Ok(reconciled) ->
+      // only names with a recorded conflict are yours to settle: a name the branch merely followed,
+      // or whose edit beat the parent's followed copy, needs nothing and would point at an empty list
+      let recorded =
+        List.map(reconciled.conflicts, fun c -> Conflicts.fqn(c.owner, c.modules, c.name))
+
       let rebased =
-        Branches.Rebased { diverged = reconciled.diverged, repointed = reconciled.repointed }
+        Branches.Rebased
+          { diverged = List.filter(reconciled.diverged, fun n -> List.contains(recorded, n))
+            repointed = reconciled.repointed }
 
       let msg = rebaseMessage(branchParentOf(branchId), rebased)
       RebaseOutcome { message = msg, conflicts = reconciled.conflicts } |> Result.Ok
