@@ -381,19 +381,8 @@ let inspectPage(page: ItemPage, item: BodyItem): List<PanelLine> =
     else
       []
 
-  let next =
-    match item.kind, results.fns with
-    | "fn", [fn, ...] ->
-      let name = PrettyPrinter.ProgramTypes.ItemLocation.itemLocation(fn.location)
-      Packages.View.nextSteps(page.branchId, fn.location, name, ":")
-      |> List.map(Cli.UI.Colors.dimText)
-      |> List.prepend(sectionHeading("next"))
-      |> List.prepend("")
-      |> panelLines
-    | _ -> []
-
   let header = panelLines([ itemMeta(page.branchId, item, results), "" ])
-  List.flatten([ header, src, panelLines([ "" ]), refs, tests, next ])
+  List.flatten([ header, src, panelLines([ "" ]), refs, tests ])
 
 
 /// The rendered page for callers that only need its text.

@@ -605,19 +605,14 @@ let runTests(state: AppState, args: List<String>): AppState =
       failed(state)
   | Ok(options) ->
     let seed = Option.withDefault(options.seed, freshSeed())
-    match fnFilter(state, options.filters) with
-    | Some(loc) when Bool.not(options.json) ->
-      runFnTests(state, { options with filters = [] }, seed, loc)
-    | Some(loc) ->
-      LanguageTools.PackageManager.Test.withStoreSnapshot(state.currentBranchId, seed, fun run ->
-        runTestsInRun(
-          run,
-          state,
-          { options with filters = [] },
-          callingTests(state.currentBranchId, loc)))
-    | None ->
-      LanguageTools.PackageManager.Test.withStoreSnapshot(state.currentBranchId, seed, fun run ->
-        runTestsInRun(run, state, options, selectedTests(state.currentBranchId, options.filters)))
+    // a fn's name runs the tests that call it
+    let (options, selected) =
+      match fnFilter(state, options.filters) with
+      | Some(loc) -> ({ options with filters = [] }, callingTests(state.currentBranchId, loc))
+      | None -> (options, selectedTests(state.currentBranchId, options.filters))
+
+    LanguageTools.PackageManager.Test.withStoreSnapshot(state.currentBranchId, seed, fun run ->
+      runTestsInRun(run, state, options, selected))
 
 
 /// The fn <param filters> name, when they are one name and it is a fn's: `dark test <fn>` runs
@@ -634,8 +629,7 @@ let fnFilter(
   | _ -> None
 
 
-/// The live tests that call the fn at <param loc> directly: those under its module first, then
-/// described ones (UX points), then by name.
+/// The live tests that call the fn at <param loc> directly: those under its module first.
 let callingTests(
   branchId: Uuid,
   loc: LanguageTools.ProgramTypes.ItemLocation)
@@ -658,76 +652,7 @@ let callingTests(
   |> List.uniqueBy(fullPath)
   |> List.sortBy(fun item ->
     let nearby = List.take(List.prepend(item.location.modules, item.location.owner), depth) == home
-    (if nearby then "0" else "1")
-    + (if item.entity.description == "" then "1 " else "0 ")
-    + fullPath(item))
-
-
-/// `dark test <fn>`: run the tests that call it, then one row each, points first, read as their
-/// sentence.
-let runFnTests(
-  state: AppState,
-  options: RunOptions,
-  seed: Int64,
-  loc: LanguageTools.ProgramTypes.ItemLocation)
-  : AppState =
-  let branchId = state.currentBranchId
-  let name = PrettyPrinter.ProgramTypes.ItemLocation.itemLocation(loc)
-  match callingTests(branchId, loc) with
-  | [] ->
-    printError($"No test calls {name}.")
-    printHint($"dark test add <Module>.Tests.{loc.name} '<check>'   adds one")
-    failed(state)
-  | tests ->
-    let quiet = { options with json = true, brief = true }
-    let (counts, couldCache) =
-      LanguageTools.PackageManager.Test.withStoreSnapshot(branchId, seed, fun run ->
-        runCounted(run, branchId, quiet, tests))
-
-    tests
-    |> List.iter(fun item ->
-      let shown = shownName(item)
-      let mine =
-        counts.results
-        |> List.filter(fun r -> r.name == shown || String.startsWith(r.name, shown + " › "))
-
-      let failing = mine |> List.filter(fun r -> r.status != "passed")
-      let mark =
-        if List.isEmpty(failing) then
-          Cli.UI.Colors.success("✓")
-        else
-          Cli.UI.Colors.error("✗")
-
-      let label =
-        if item.entity.description == "" then
-          let at = String.join(List.prepend(item.location.modules, item.location.owner), ".")
-          item.location.name + "  " + Cli.UI.Colors.dimText(at)
-        else
-          Text.oneLineAt(72, item.entity.description)
-          + "  "
-          + Cli.UI.Colors.dimText(item.location.name)
-
-      printLine($"  {mark} {label}")
-      failing
-      |> List.iter(fun r ->
-        let row =
-          if r.name == shown then
-            ""
-          else
-            String.dropFirst(r.name, String.length(shown) + 3) + ": "
-
-        r.messages
-        |> List.take(3)
-        |> List.iter(fun m -> printLine(Cli.UI.Colors.dimText($"      {row}{m}")))))
-
-    if counts.failed > 0 then
-      let shownSeed = display(seed)
-      printLine($"Seed {shownSeed}: rerun with --seed {shownSeed} for the same random values")
-    else
-      ()
-
-    printLine(summaryLine(counts, couldCache))
-    if counts.failed > 0 then failed(state) else state
+    (if nearby then "0 " else "1 ") + fullPath(item))
 
 
 /// How `test run` runs with no options given.
@@ -1555,7 +1480,7 @@ let help(_state: AppState): String =
     "A filter selects tests whose full name contains its segments, whole and"
     "in order: a module (`Stdlib.Float64`), a test name, or both. Several filters"
     "select the union."
-    "A function's name runs the tests that call it, described ones first."
+    "A function's name runs the tests that call it."
     "Deprecated (deleted) tests are skipped."
     "Tests run in parallel, one per core, up to 16 at once. A test that analysis"
     "shows is pure (no effect, only pure builtins) runs inside this process;"

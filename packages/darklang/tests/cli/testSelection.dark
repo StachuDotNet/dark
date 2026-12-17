@@ -138,3 +138,17 @@ test aFilterWithArgumentsPicksOneRow =
 
       Cli.Packages.Test.selects("Tests.lengths(\"a.b\", 1)", path)
       |> Test.equal(true) ])
+
+
+/// A fn's name selects the tests that call it, its own module's first.
+test aFnNameSelectsTheTestsThatCallIt =
+  let loc =
+    LanguageTools.ProgramTypes.ItemLocation
+      { owner = "Darklang", modules = [ "Stdlib", "List" ], name = "last" }
+
+  match Cli.Packages.Test.callingTests(SCM.Branch.mainBranchId, loc) with
+  | [first, ...] ->
+    Test.expect(
+      List.take(first.location.modules, 2) == [ "Stdlib", "List" ],
+      $"first is {Cli.Packages.Test.fullPath(first)}")
+  | [] -> Test.fail("List.last has tests")

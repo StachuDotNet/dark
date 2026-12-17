@@ -77,8 +77,6 @@ module Registry =
 
   let acceptsCompile(): Accepts.Accepts = Accepts.text(1)
 
-  let acceptsTry(): Accepts.Accepts = Accepts.text(0)
-
   let acceptsProfile(): Accepts.Accepts = Accepts.text(0)
 
 
@@ -567,15 +565,6 @@ module Registry =
         Eval.execute,
         Eval.help,
         Eval.complete)
-
-      (
-        "try",
-        "Run a function on its examples, or on your own arguments",
-        [],
-        acceptsTry,
-        Try.execute,
-        Try.help,
-        Try.complete)
 
       (
         "profile",
@@ -1273,7 +1262,7 @@ module Registry =
           "undeprecate" ])
 
       ("Checking", [ "typecheck", "test" ])
-      ("Running code", [ "eval", "try", "run", "compile", "profile", "alias", "ps", "traces" ])
+      ("Running code", [ "eval", "run", "compile", "profile", "alias", "ps", "traces" ])
       ("Serving HTTP", [ "serve", "request" ])
       (
         "Changes",
