@@ -17,4 +17,96 @@ let decode(bytes: Bytes): Result<String, String> =
 /// {{U+FFFD}}. Like every String, the result is normalized (NFC);
 /// keep the Bytes when the exact bytes matter.
 let decodeWithReplacement(bytes: Bytes): String =
-  Builtin.utf8DecodeWithReplacement(bytes)
+  match decode(bytes) with
+  | Ok(text) -> text
+  | Error(_) -> String.join(__pieces(bytes, 0, []), "")
+
+
+/// <param bytes> from <param start> as text, a line or a word at a time from every 4 KB, so
+/// only a piece with bad bytes in it is walked byte by byte. A piece starts at a space or a line
+/// break, so no character is split, and none joins one in the piece before.
+let __pieces(bytes: Bytes, start: Int64, pieces: List<String>): List<String> =
+  let length = Bytes.length(bytes)
+  if start >= length then
+    List.reverse(pieces)
+  else
+    let from = start + 4096
+    let end =
+      [ Bytes.indexOfFrom(bytes, 10, from), Bytes.indexOfFrom(bytes, 32, from) ]
+      |> List.filterMap(fun found -> found)
+      |> List.min
+      |> Option.withDefault(length)
+
+    let piece = Bytes.slice(bytes, start, end) |> Result.withDefault(Bytes.empty)
+    let text =
+      match decode(piece) with
+      | Ok(text) -> text
+      | Error(_) -> String.join(__replaced(piece, 0, 0, []), "")
+
+    __pieces(bytes, end, List.prepend(pieces, text))
+
+
+/// The text of <param bytes> from <param start>, in pieces; <param start> up to <param at> is
+/// valid.
+let __replaced(bytes: Bytes, start: Int64, at: Int64, pieces: List<String>): List<String> =
+  if at >= Bytes.length(bytes) then
+    List.reverse(List.prepend(pieces, __valid(bytes, start, at)))
+  else
+    match __sequence(bytes, at) with
+    | length, true -> __replaced(bytes, start, at + length, pieces)
+    | length, false ->
+      let pieces = List.prepend(List.prepend(pieces, __valid(bytes, start, at)), "\u{FFFD}")
+      __replaced(bytes, at + length, at + length, pieces)
+
+
+let __valid(bytes: Bytes, start: Int64, end: Int64): String =
+  match Bytes.slice(bytes, start, end) with
+  | Ok(valid) -> Result.withDefault(decode(valid), "")
+  | Error(_) -> ""
+
+
+/// The length of the sequence at <param at>, and whether it is valid. An invalid one runs as far
+/// as it could still have been valid, and is replaced as one U+FFFD, as Unicode recommends.
+let __sequence(bytes: Bytes, at: Int64): (Int64 * Bool) =
+  let lead = __byte(bytes, at)
+  let (length, low, high) =
+    if lead < 128 then
+      (1, 0, 0)
+    else if lead >= 194 && lead <= 223 then
+      (2, 128, 191)
+    else if lead == 224 then
+      (3, 160, 191)
+    else if lead == 237 then
+      (3, 128, 159)
+    else if lead >= 225 && lead <= 239 then
+      (3, 128, 191)
+    else if lead == 240 then
+      (4, 144, 191)
+    else if lead >= 241 && lead <= 243 then
+      (4, 128, 191)
+    else if lead == 244 then
+      (4, 128, 143)
+    else
+      (0, 0, 0)
+
+  if length == 0 then
+    (1, false)
+  else
+    let following = __following(bytes, at + 1, length - 1, low, high)
+    (following + 1, following == length - 1)
+
+
+/// How many of the <param wanted> bytes from <param at> continue a sequence: the first in
+/// <param low>..<param high>, the rest in 128..191.
+let __following(bytes: Bytes, at: Int64, wanted: Int64, low: Int64, high: Int64): Int64 =
+  let b = __byte(bytes, at)
+  if wanted > 0 && b >= low && b <= high then
+    1 + __following(bytes, at + 1, wanted - 1, 128, 191)
+  else
+    0
+
+
+let __byte(bytes: Bytes, at: Int64): Int64 =
+  match Bytes.getAt(bytes, at) with
+  | Ok(b) -> UInt8.toInt64(b)
+  | Error(_) -> -1

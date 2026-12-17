@@ -115,3 +115,38 @@ test decodeWithReplacement =
       Stdlib.Base64.decode("aMM=")
       |> Stdlib.Result.map(Stdlib.Utf8.decodeWithReplacement)
       |> Stdlib.Test.equal(Ok("h�")) ])
+
+
+// One U+FFFD for each run that could still have been a character, one for each other bad byte.
+test decodeWithReplacementPerSequence =
+  Stdlib.Test.all(
+    [ Stdlib.Bytes.fromList([ 104, 226, 130, 65 ])
+      |> Stdlib.Utf8.decodeWithReplacement
+      |> Stdlib.Test.equal("h�A")
+
+      Stdlib.Bytes.fromList([ 240, 128, 128 ])
+      |> Stdlib.Utf8.decodeWithReplacement
+      |> Stdlib.Test.equal("���")
+
+      Stdlib.Bytes.fromList([ 128, 191, 99, 97, 102, 101, 204, 129, 255 ])
+      |> Stdlib.Utf8.decodeWithReplacement
+      |> Stdlib.Test.equal("��café�")
+
+      Stdlib.Bytes.fromList(
+        [ 244, 143, 191, 191, 244, 144, 128, 128, 192, 175 ])
+      |> Stdlib.Utf8.decodeWithReplacement
+      |> Stdlib.Test.equal("\u{10FFFF}������")
+
+      Stdlib.Bytes.concat(
+        Stdlib.Utf8.encode(Stdlib.String.repeat("abcdefgh", 10000)),
+        Stdlib.Bytes.fromList([ 192 ]))
+      |> Stdlib.Utf8.decodeWithReplacement
+      |> Stdlib.Test.equal(Stdlib.String.repeat("abcdefgh", 10000) + "�")
+
+      // pieces start at a space, never between a letter and its combining mark
+      Stdlib.Bytes.concatAll(
+        [ Stdlib.Utf8.encode(Stdlib.String.repeat("e", 5000))
+          Stdlib.Bytes.fromList(
+            [ 32, 101, 204, 129, 255, 32, 101, 204, 129 ]) ])
+      |> Stdlib.Utf8.decodeWithReplacement
+      |> Stdlib.Test.equal(Stdlib.String.repeat("e", 5000) + " é� é") ])

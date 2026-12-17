@@ -58,26 +58,6 @@ let fns () : List<BuiltInFn> =
         | _ -> incorrectArgs ())
       previewable = Pure
       callEffects = Set.empty
-      deprecated = NotDeprecated }
-
-
-    { name = fn "utf8DecodeWithReplacement" 0
-      typeParams = []
-      parameters = [ Param.make "bytes" TBytes "" ]
-      returnType = TString
-      description =
-        "Decodes <param bytes> as UTF-8, replacing invalid sequences with "
-        + "{{U+FFFD}}. "
-        + "Like every String, the result is normalized (NFC); "
-        + "keep the Bytes when the exact bytes matter."
-      fn =
-        (function
-        | state, _, _, [| DBytes ref |] ->
-          Bytes.withBytes state ref (fun bs ->
-            (DString(String.normalizeOutside (Encoding.UTF8.GetString bs))))
-        | _ -> incorrectArgs ())
-      previewable = Pure
-      callEffects = Set.empty
       deprecated = NotDeprecated } ]
 
 let builtins () = LibExecution.Builtin.make [] (fns ())
