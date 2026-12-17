@@ -445,7 +445,7 @@ let pattern(
     | _ -> ([ b.patEquals(path, lit) ], [])
   | None ->
     match p with
-    | MPVariable(_, name) -> ([], [ (b.ident(name), path) ])
+    | MPVariable(_, name) -> if name == "_" then ([], []) else ([], [ (b.ident(name), path) ])
     | MPList(_, ps) ->
       let (cs, bs) = many(List.indexedMap(ps, fun(i, p) -> (b.patIndex(path, i), p)))
       (List.prepend(cs, b.patLength(path, List.length(ps), true)), bs)
