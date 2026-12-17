@@ -42,6 +42,8 @@ type Commit =
     parent : string
     /// A commit that records what happened to a branch rather than work (an archive).
     housekeeping : bool
+    /// Whose it is, when it came through sync from another person's store; "" for this store's own.
+    author : string
   }
 
 /// `total` is the number of matching commits when the limit was 0 (and `commits` is then empty);
@@ -102,7 +104,9 @@ let query (f : Filter) (limit : int64) : Page =
   else
     let rows =
       Sql.query (
-        "SELECT c.hash, c.message, c.origin_ts, c.created_at, c.parent, c.housekeeping "
+        "SELECT c.hash, c.message, c.origin_ts, c.created_at, c.parent, c.housekeeping,
+                COALESCE((SELECT person FROM sync_authors WHERE key = 'commit ' || c.hash), '')
+                  AS author "
         + s.from
         + " "
         + s.order
@@ -118,6 +122,7 @@ let query (f : Filter) (limit : int64) : Page =
             originTs = orEmpty "origin_ts"
             createdAt = orEmpty "created_at"
             parent = orEmpty "parent"
-            housekeeping = read.int64 "housekeeping" <> 0L }))
+            housekeeping = read.int64 "housekeeping" <> 0L
+            author = orEmpty "author" }))
     let commits = List.choose identity rows
     { total = int64 (List.length commits); commits = commits }

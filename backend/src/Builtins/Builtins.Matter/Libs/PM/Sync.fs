@@ -124,7 +124,8 @@ let private opToDT (o : S.Op) : Dval =
       "commitHash", optStr o.commitHash
       "source", DString o.source
       "originTs", DString o.originTs
-      "namings", o.namings |> List.map namingToDT |> dlist Refs.naming ]
+      "namings", o.namings |> List.map namingToDT |> dlist Refs.naming
+      "author", DString o.author ]
 
 let private commitToDT (c : S.Commit) : Dval =
   record
@@ -135,7 +136,8 @@ let private commitToDT (c : S.Commit) : Dval =
       "originTs", DString c.originTs
       "createdAt", DString c.createdAt
       "parent", DString c.parent
-      "housekeeping", DBool c.housekeeping ]
+      "housekeeping", DBool c.housekeeping
+      "author", DString c.author ]
 
 let private branchToDT (b : S.Branch) : Dval =
   record
@@ -210,7 +212,8 @@ let private heldToDT (h : S.Held) : Dval =
       "originTs", DString h.originTs
       "previous", optStr h.previous
       "kind", DString h.kind
-      "followed", DBool h.followed ]
+      "followed", DBool h.followed
+      "author", DString h.author ]
 
 let private incomingToDT (i : S.Incoming) : Dval =
   record
@@ -219,6 +222,7 @@ let private incomingToDT (i : S.Incoming) : Dval =
       "naming", namingToDT i.naming
       "originTs", DString i.originTs
       "followed", DBool i.followed
+      "author", DString i.author
       "held", Dval.option (kt Refs.held) (Option.map heldToDT i.held) ]
 
 let private candidateToDT (c : Detect.Candidate) : Dval =
@@ -333,7 +337,8 @@ let private opFromDT (d : Dval) : S.Op =
     commitHash = strOpt f "commitHash"
     source = str f "source"
     originTs = str f "originTs"
-    namings = listIn f "namings" namingFromDT }
+    namings = listIn f "namings" namingFromDT
+    author = str f "author" }
 
 let private commitFromDT (d : Dval) : S.Commit =
   let f = fieldsOf "Commit" d
@@ -343,7 +348,8 @@ let private commitFromDT (d : Dval) : S.Commit =
     originTs = str f "originTs"
     createdAt = str f "createdAt"
     parent = str f "parent"
-    housekeeping = bool f "housekeeping" }
+    housekeeping = bool f "housekeeping"
+    author = str f "author" }
 
 let private branchFromDT (d : Dval) : S.Branch =
   let f = fieldsOf "Branch" d

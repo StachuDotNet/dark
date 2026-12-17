@@ -6,10 +6,17 @@ module Darklang.Cli.Commits
 // a set of ops rather than a snapshot. That's why `show` takes either: a commit hash prints the ops it
 // committed, an op id prints that one op.
 
-/// One display row: [short hash, ops committed, message].
-let commitRow(c: SCM.Commits.Commit): List<String> =
+/// One display row: [short hash, ops committed, message], the message followed by whose it is when
+/// it is someone other than <param me>.
+let commitRow(c: SCM.Commits.Commit, me: Option<String>): List<String> =
   let ops = display(SCM.PackageOps.opCountIn(c.hash))
-  [ SCM.Conflicts.shortHash(c.hash), ops, c.message ]
+  let message =
+    if c.author == "" || Some(c.author) == me then
+      c.message
+    else
+      $"{c.message} · {c.author}"
+
+  [ SCM.Conflicts.shortHash(c.hash), ops, message ]
 
 
 /// Whether a commit listing shows housekeeping commits: archive markers with no authored work.
@@ -58,7 +65,11 @@ let executeList(state: AppState, limit: Int64, housekeeping: Housekeeping): AppS
         $"{counted} - showing the {display(shown)} most recent"
 
     printOk(header)
-    Cli.UI.Table.print([ "commit", "ops", "message" ], commits |> List.map(commitRow))
+    let me = Sync.Client.person()
+    Cli.UI.Table.print(
+      [ "commit", "ops", "message" ],
+      commits |> List.map(fun c -> commitRow(c, me)))
+
     if hidden > 0 then
       printNote(
         $"  {display(hidden)} housekeeping commit(s) (branch archives) hidden -- `dark commits --all` shows them")

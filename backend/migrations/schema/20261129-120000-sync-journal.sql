@@ -49,6 +49,13 @@ CREATE TABLE IF NOT EXISTS sync_replaying (
 -- branches of one name stay two branches: `alice/feature` names the other one.
 ALTER TABLE branches ADD COLUMN owner TEXT NOT NULL DEFAULT '';
 
+-- Whose an op or a commit is (`key` is the op's id, or `commit <hash>`): the person whose store
+-- first pushed it to a hub, as the hub names them. Nothing for this store's own work.
+CREATE TABLE IF NOT EXISTS sync_authors (
+  key TEXT PRIMARY KEY,
+  person TEXT NOT NULL
+);
+
 -- Ops that arrived before the content they need: a name bound to a definition that hasn't come
 -- yet, or a definition calling one. Held in the log, unfolded, until it comes; the fold of the
 -- next arrival takes them. `seq` is the op's row in `package_ops`.

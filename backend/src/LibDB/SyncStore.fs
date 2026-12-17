@@ -52,7 +52,8 @@ type Naming =
 
 /// One `package_ops` row. `blob` is the stored op, base64, exactly as stored.
 type Op =
-  { id : string
+  {
+    id : string
     branch : string
     authoredOn : string
     blob : string
@@ -60,16 +61,23 @@ type Op =
     commitHash : Option<string>
     source : string
     originTs : string
-    namings : List<Naming> }
+    namings : List<Naming>
+    /// Whose it is: the person whose store first pushed it to a hub; "" for this store's own.
+    author : string
+  }
 
 type Commit =
-  { hash : string
+  {
+    hash : string
     branch : string
     message : string
     originTs : string
     createdAt : string
     parent : string
-    housekeeping : bool }
+    housekeeping : bool
+    /// As `Op.author`.
+    author : string
+  }
 
 /// `owner` is the person whose branch it is, as the hub names them; "" for this store's own.
 type Branch =
@@ -125,6 +133,8 @@ type Held =
     kind : string
     /// Propagation wrote it: it followed a change, nobody edited it.
     followed : bool
+    /// Whose op wrote it; "" for this store's own.
+    author : string
   }
 
 /// One incoming change to a name that is new here, on the branch it lands on here.
@@ -135,6 +145,7 @@ type Incoming =
     originTs : string
     /// Propagation wrote the incoming op.
     followed : bool
+    author : string
     held : Option<Held>
   }
 
@@ -263,7 +274,8 @@ let private namingsOf (op : PT.PackageOp) : List<Naming> =
 let private namingKinds = [ "set-name"; "unbind" ]
 
 let private opColumns =
-  "p.id, p.branch_id, p.authored_on, p.op_blob, p.op_kind, p.commit_hash, p.source, p.origin_ts"
+  "p.id, p.branch_id, p.authored_on, p.op_blob, p.op_kind, p.commit_hash, p.source, p.origin_ts,
+   COALESCE((SELECT person FROM sync_authors WHERE key = p.id), '')"
 
 let private readOp (r : SqliteDataReader) : Op =
   let id = r.GetString 0
@@ -288,7 +300,8 @@ let private readOp (r : SqliteDataReader) : Op =
     commitHash = textOpt r 5
     source = r.GetString 6
     originTs = r.GetString 7
-    namings = namings }
+    namings = namings
+    author = r.GetString 8 }
 
 let private entryColumns =
   "j.id, j.at, j.kind, j.key, j.branch, j.op, j.commit_hash, j.name, j.merged_at, j.archived_at"
@@ -306,7 +319,8 @@ let private readEntry (r : SqliteDataReader) : Entry =
     archivedAt = textOpt r 9 }
 
 let private commitColumns =
-  "c.hash, c.branch_id, c.message, c.origin_ts, c.created_at, c.parent, c.housekeeping"
+  "c.hash, c.branch_id, c.message, c.origin_ts, c.created_at, c.parent, c.housekeeping,
+   COALESCE((SELECT person FROM sync_authors WHERE key = 'commit ' || c.hash), '')"
 
 let private readCommit (r : SqliteDataReader) : Commit =
   { Commit.hash = r.GetString 0
@@ -315,7 +329,8 @@ let private readCommit (r : SqliteDataReader) : Commit =
     originTs = r.GetString 3
     createdAt = text r 4
     parent = r.GetString 5
-    housekeeping = r.GetInt64 6 <> 0L }
+    housekeeping = r.GetInt64 6 <> 0L
+    author = r.GetString 7 }
 
 let private readBranches (conn : SqliteConnection) : List<Branch> =
   rows
@@ -676,7 +691,8 @@ let incoming (store : string) (changes : Changes) : List<Incoming> =
   use held =
     command
       conn
-      "SELECT item_hash, COALESCE(origin_ts, ''), previous, item_type, source = 'propagation'
+      "SELECT item_hash, COALESCE(origin_ts, ''), previous, item_type, source = 'propagation',
+              COALESCE((SELECT person FROM sync_authors WHERE key = locations.op_id), '')
        FROM locations
        WHERE owner = $owner AND modules = $modules AND name = $name
          AND ($kind = '' OR item_type = $kind) AND branch_id = $branch AND live = 1
@@ -701,7 +717,8 @@ let incoming (store : string) (changes : Changes) : List<Incoming> =
           originTs = reader.GetString 1
           previous = textOpt reader 2
           kind = reader.GetString 3
-          followed = reader.GetInt64 4 = 1L }
+          followed = reader.GetInt64 4 = 1L
+          author = reader.GetString 5 }
     else
       None
   let found =
@@ -713,6 +730,7 @@ let incoming (store : string) (changes : Changes) : List<Incoming> =
           naming = n
           originTs = o.originTs
           followed = o.source = "propagation"
+          author = o.author
           held = heldAt o.branch n }))
   tx.Commit()
   found
@@ -1153,6 +1171,19 @@ let private applyOn
 
   // Before the ops land, while this store's bindings are still its own.
   let recorded = record conn found
+
+  // the first person a hub heard it from stays its author
+  let authored =
+    List.append
+      (changes.ops |> List.map (fun o -> o.id, o.author))
+      (changes.commits |> List.map (fun c -> $"commit {c.hash}", c.author))
+  for (key, person) in authored do
+    if person <> "" then
+      exec
+        conn
+        "INSERT OR IGNORE INTO sync_authors (key, person) VALUES ($key, $person)"
+        [ "$key", box key; "$person", box person ]
+      |> ignore<int64>
 
   let added =
     ops

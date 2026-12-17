@@ -774,6 +774,7 @@ let welcome(
       name = "hostile"
       now = Sync.Session.now()
       readOnly = readOnly
+      person = "me"
       received =
         received
         |> Stdlib.Option.map(fun j -> Sync.Store.Cursor { journal = j })
@@ -1254,6 +1255,11 @@ test twoCommitsMadeAtOnceReadInOneOrder = withHub(
       |> Stdlib.String.split("\n")
       |> Stdlib.List.filter(fun line ->
         Stdlib.String.contains(line, " at once"))
+      // whose it is differs by where it's read
+      |> Stdlib.List.map(fun line ->
+        Stdlib.String.split(line, " · ")
+        |> Stdlib.List.head
+        |> Stdlib.Option.withDefault(line))
 
     Stdlib.Test.all(
       [ Stdlib.Test.equal(Stdlib.List.length(recent(a)), 2)
@@ -1336,3 +1342,38 @@ test aChangeUnderYourWorkIsSaid = withHub(("alice", "bob"), fun(_, a, b) ->
     took,
     "Me.Synced.rate changed under your Me.Synced.price",
     "b hears what moved under its work"))
+
+
+/// What arrives names whose it is: both sides of a conflict, the log and the commits.
+test whatArrivesNamesItsPerson = withHub(("alice", "bob"), fun(_, a, b) ->
+  let _ = define(a, "let f(): Int64 = 1\n")
+  let _ = Instance.run(a, [ "commit", "alice's f", "--yes" ])
+  let _ = now(a)
+  let took = now(b)
+  let _ = edit(a, "f", "let f(): Int64 = 2\n")
+  let _ = edit(b, "f", "let f(): Int64 = 3\n")
+  let _ = Instance.run(a, [ "commit", "alice again", "--yes" ])
+  let _ = Instance.run(b, [ "commit", "bob's f", "--yes" ])
+  let _ = now(a)
+  let _ = now(b)
+  let _ = now(a)
+  let shownB = Instance.said(b, [ "conflicts", "show", "f" ])
+  let shownA = Instance.said(a, [ "conflicts", "show", "f" ])
+  Stdlib.Test.all(
+    [ Instance.says(took, "took from alice:", "the pull names whose work came")
+
+      Instance.says(shownB, "alice", "bob sees alice's side as hers")
+
+      Instance.says(shownB, "yours", "and his own as his")
+
+      Instance.says(shownA, "bob", "alice sees bob's side as his")
+
+      Instance.says(
+        Instance.said(b, [ "commits" ]),
+        "alice's f · alice",
+        "a commit names whose it is")
+
+      Instance.doesNotSay(
+        Instance.said(a, [ "commits" ]),
+        "· alice",
+        "not on her own store") ]))

@@ -131,6 +131,7 @@ let exportFrom (sourcePath : string) (outputPath : string) (cutAt : string) : un
       -- Sync's record of the builder's changes. Last, because the deletes above are journalled too.
       DELETE FROM sync_journal;
       DELETE FROM sync_waiting;
+      DELETE FROM sync_authors;
       """
     + AppliedOps.reset
   Telemetry.count "sql.seed"

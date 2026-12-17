@@ -195,7 +195,8 @@ let private commitToDT (c : Commits.Commit) : Dval =
         "originTs", DString c.originTs
         "createdAt", DString c.createdAt
         "parent", DString c.parent
-        "housekeeping", DBool c.housekeeping ]
+        "housekeeping", DBool c.housekeeping
+        "author", DString c.author ]
   )
 
 let private commitPageToDT (p : Commits.Page) : Dval =

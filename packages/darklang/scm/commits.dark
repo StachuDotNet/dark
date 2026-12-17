@@ -28,7 +28,10 @@ type Commit =
     parent: String
 
     /// A commit that records what happened to a branch rather than work: archiving one.
-    housekeeping: Bool }
+    housekeeping: Bool
+
+    /// The person whose store first sent it to the hub; "" for this store's own.
+    author: String }
 
 
 /// Which commits `query` is asked for.

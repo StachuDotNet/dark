@@ -116,6 +116,9 @@ let divergence(
     match last.held with
     | None -> []
     | Some(local) ->
+      // each side is named by its person, where sync knows whose it is
+      let localLabel = if local.author == "" then localLabel else local.author
+      let incomingLabel = if last.author == "" then incomingLabel else last.author
       let n = last.naming
       let kind = kindOf(line, local)
       if local.hash == n.hash then

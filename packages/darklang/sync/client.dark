@@ -31,6 +31,13 @@ let saveLink(l: Session.Link): Unit =
   ()
 
 
+/// Whose store this is, as the hub names them; None when sync is off or the hub hasn't said.
+let person(): Option<String> =
+  link()
+  |> Option.map(fun l -> l.person)
+  |> Option.andThen(fun p -> if p == "" then None else Some(p))
+
+
 let token(): Option<String> =
   Cli.File.readText(tokenPath())
   |> Result.toOption
@@ -359,8 +366,9 @@ let count(n: Int64, what: String): String =
   if n == 1 then $"1 {what}" else $"{display(n)} {what}s"
 
 
-/// What went one way, after <param verb>; None when nothing did.
-let movedText(verb: String, m: Session.Moved): Option<String> =
+/// What went one way, after <param verb>; None when nothing did. Whose it was, when it was
+/// someone other than <param me>.
+let movedText(verb: String, m: Session.Moved, me: String): Option<String> =
   let parts =
     [ namesText(m)
       if m.dropped == 0 then None else Some(count(m.dropped, "removal"))
@@ -368,9 +376,14 @@ let movedText(verb: String, m: Session.Moved): Option<String> =
       if m.settled == 0 then None else Some(count(m.settled, "resolution")) ]
     |> List.filterMap(fun p -> p)
 
+  let from =
+    match m.people |> List.filter(fun p -> p != me) with
+    | [] -> ""
+    | people -> $" from {String.join(people, ", ")}:"
+
   match parts with
   | [] -> None
-  | _ -> Some($"""{verb} {String.join(parts, ", ")}""")
+  | _ -> Some($"""{verb}{from} {String.join(parts, ", ")}""")
 
 
 /// What one exchange did, or None when nothing went either way.
@@ -382,7 +395,8 @@ let outcomeText(o: Session.Outcome): Option<String> =
       Some($"{count(o.took.waiting, "change")} waiting for definitions not here yet")
 
   let summary =
-    [ movedText("sent", o.sent), movedText("took", o.took), waiting ] |> List.filterMap(fun p -> p)
+    [ movedText("sent", o.sent, o.link.person), movedText("took", o.took, o.link.person), waiting ]
+    |> List.filterMap(fun p -> p)
 
   match summary with
   | [] -> None

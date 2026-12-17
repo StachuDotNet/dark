@@ -45,6 +45,11 @@ arrives (`Darklang.Sync.Conflicts`), records it under the same id with the same 
 stamp), and keeps both versions. `dark conflicts` shows both; settling one (override, ack) settles
 the same record on every store.
 
+Work is named by its person. The hub stamps each op and commit a store pushes with the person its
+token names, the first time it hears of it, and every store keeps that (`sync_authors`). Both
+sides of a conflict, `dark sync log` ("took from alice: ...") and `dark commits` ("· alice") name
+whose work it is; your own reads as yours.
+
 ## Versions
 
 `hello` carries what each side speaks: the sync wire, the format ops are written in, a fingerprint

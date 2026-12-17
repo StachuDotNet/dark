@@ -162,14 +162,26 @@ let firstDivergence(a: String, b: String): Int64 =
 ///
 /// Off `side` and the recorded author, never off the candidate's position, so it stays true if the
 /// candidate order ever stops being local-first. A side that named itself keeps its name (a merge
-/// names the BRANCH there); one that did not is "theirs".
+/// names the BRANCH there, sync the person); one that did not is "theirs".
 let whoseCandidate(cand: SCM.Conflicts.Candidate): String =
+  let me = Sync.Client.person()
   if cand.side == "local" then
-    "yours"
+    if someoneElse(cand.author, me) then cand.author else "yours"
   else if cand.author == "" then
     "theirs"
+  else if Some(cand.author) == me then
+    "yours, from another machine"
   else
     cand.author
+
+
+/// <param author> names a person other than <param me>, not one of this store's branches (a merge
+/// names its local side by the branch it lives on).
+let someoneElse(author: String, me: Option<String>): Bool =
+  match me with
+  | Some(p) when author != "" && author != p && author != SCM.Branch.mainBranchName ->
+    SCM.Branches.list() |> List.all(fun b -> SCM.Branches.handle(b) != author)
+  | _ -> false
 
 
 /// The labels for a whole conflict's candidates. A MERGE conflict's incoming side carries the branch
