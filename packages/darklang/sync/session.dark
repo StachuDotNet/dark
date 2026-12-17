@@ -243,12 +243,18 @@ let __yourWork(): List<(Uuid * List<String>)> =
 /// Each name that arrived changed while work here calls it: "Me.g changed under your Me.f". A
 /// change on main reaches every branch; one on a branch reaches that branch.
 let changedUnder(arrived: List<Store.Incoming>): List<String> =
-  let moved =
+  let changed =
     arrived
     |> List.filter(fun i ->
       match i.held with
       | Some(h) -> h.hash != "" && i.naming.hash != "" && h.hash != i.naming.hash
       | None -> false)
+
+  // the edit says it; what only followed it would say it again, once per caller
+  let moved =
+    match changed |> List.filter(fun i -> Bool.not(i.followed)) with
+    | [] -> changed
+    | edits -> edits
 
   match moved with
   | [] -> []
@@ -509,8 +515,11 @@ type Problem =
 type Moved =
   { ops: Int64
 
-    /// The names those ops bind or unbind, each once.
+    /// The names those ops bind or unbind, each once: the ones a person edited.
     names: List<String>
+
+    /// The names that only followed an edit (propagation repointed them), each once.
+    followed: List<String>
 
     /// Ops that went away (discards), commits, and conflicts settled.
     dropped: Int64
@@ -533,6 +542,7 @@ let nothingMoved(): Moved =
   Moved
     { ops = 0
       names = []
+      followed = []
       dropped = 0
       commits = 0
       settled = 0
@@ -541,9 +551,11 @@ let nothingMoved(): Moved =
       people = [] }
 
 
-/// The names <param c>'s ops bind or unbind, each once.
-let namesIn(c: Store.Changes): List<String> =
+/// The names <param c>'s ops bind or unbind, each once: those a person edited, or with
+/// <param followed>, those that only followed an edit.
+let namesIn(c: Store.Changes, followed: Bool): List<String> =
   c.ops
+  |> List.filter(fun o -> o.source == "propagation" == followed)
   |> List.map(fun o ->
     o.namings
     |> List.map(fun n ->
@@ -568,7 +580,16 @@ let more(m: Moved, c: Store.Changes, applied: Option<Store.Applied>): Moved =
   | Some(a) ->
     Moved
       { ops = m.ops + a.ops
-        names = if a.ops == 0 then m.names else List.unique(List.concat(m.names, namesIn(c)))
+        names =
+          if a.ops == 0 then
+            m.names
+          else
+            List.unique(List.concat(m.names, namesIn(c, false)))
+        followed =
+          if a.ops == 0 then
+            m.followed
+          else
+            List.unique(List.concat(m.followed, namesIn(c, true)))
         dropped = m.dropped + a.dropped
         commits = m.commits + a.commits
         settled = m.settled + a.settled
@@ -582,7 +603,8 @@ let more(m: Moved, c: Store.Changes, applied: Option<Store.Applied>): Moved =
   | None ->
     Moved
       { ops = m.ops + List.length(c.ops)
-        names = List.unique(List.concat(m.names, namesIn(c)))
+        names = List.unique(List.concat(m.names, namesIn(c, false)))
+        followed = List.unique(List.concat(m.followed, namesIn(c, true)))
         dropped = m.dropped
         commits = m.commits + List.length(c.commits)
         settled = m.settled

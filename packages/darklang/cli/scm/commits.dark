@@ -185,10 +185,17 @@ let showCommit(state: AppState, c: SCM.Commits.Commit): Unit =
     |> (fun rows -> Changes.sortedBy(rows, fun((line, _)) -> line))
 
   let lines = rows |> List.map(fun((line, _)) -> line)
-  List.zipShortest(Changes.render(state.output, lines), rows)
+
+  // what only followed an edit is one line, not one per caller
+  let (followed, own) = List.partition(rows, fun((line, _)) -> line.mark == Changes.Mark.Followed)
+  List.zipShortest(Changes.render(state.output, own |> List.map(fun((line, _)) -> line)), own)
   |> List.iter(fun((text, (_, block))) ->
     printLine(text)
     List.iter(block, fun l -> printLine("    " + l)))
+
+  match followed with
+  | [] -> ()
+  | _ -> printLine(Changes.folded(state.output, followed |> List.map(fun((line, _)) -> line.name)))
 
   // the rest (deprecations, docs, decisions) as the ops they are
   shown

@@ -55,6 +55,10 @@ under your work, the hub turning the store away, a long outage) is kept as data 
 The next command says each one once on stderr, terminal or not, and `dark sync inbox` lists them
 (`--json` for a program), unread until listed; `dark sync` counts the unread ones.
 
+A one-leaf edit carries an op for every caller that followed it. What arrives is told by the edit,
+with its callers counted ("took Me.Shop.rate (6 callers followed)"), "changed under your" lines
+come from edits only, and `dark show <commit>` folds the followed names into one line.
+
 ## Versions
 
 `hello` carries what each side speaks: the sync wire, the format ops are written in, a fingerprint

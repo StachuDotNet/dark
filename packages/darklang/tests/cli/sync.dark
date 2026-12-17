@@ -1444,3 +1444,38 @@ test aBackgroundConflictWaitsInTheInbox = withHub(
         Instance.says(first, "\"unread\":true", "unread until listed")
 
         Instance.says(second, "\"unread\":false", "and read once listed") ]))
+
+
+/// A one-leaf edit reads as one change, its callers counted under it: when it arrives, and in the
+/// commit.
+test aLeafEditFoldsItsCallers = withHub(("alice", "bob"), fun(_, a, b) ->
+  let _ =
+    define(
+      a,
+      "let leaf(): Int64 = 1\nlet c1(): Int64 = Me.Synced.leaf() + 1\nlet c2(): Int64 = Me.Synced.leaf() + 2\nlet c3(): Int64 = Me.Synced.leaf() + 3\n")
+
+  let _ = Instance.run(a, [ "commit", "leaf and callers", "--yes" ])
+  let _ = now(a)
+  let _ = now(b)
+  let _ = edit(a, "leaf", "let leaf(): Int64 = 10\n")
+  let _ = Instance.run(a, [ "commit", "a new leaf", "--yes" ])
+  let _ = now(a)
+  let took = now(b)
+  let shown = Instance.said(a, [ "show", commitNamed(a, "a new leaf") ])
+  Stdlib.Test.all(
+    [ Instance.says(
+        took,
+        "Me.Synced.leaf (3 callers followed)",
+        "the pull names the edit and counts its callers")
+
+      Instance.doesNotSay(
+        took,
+        "Me.Synced.c1",
+        "the callers aren't listed one by one")
+
+      Instance.says(
+        shown,
+        "3 followed: Me.Synced.c1",
+        "the commit folds them too")
+
+      Stdlib.Test.equal(value(b, "Me.Synced.c3()"), "13") ]))

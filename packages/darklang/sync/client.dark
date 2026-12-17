@@ -402,14 +402,28 @@ let logPath(): String =
   Hub.dir() + "/log"
 
 
-/// The names that moved, a few by name; or how many changes, when none carries a name.
+/// The names that moved, a few by name, with how many callers only followed them; or how many
+/// changes, when none carries a name.
 let namesText(m: Session.Moved): Option<String> =
   let n = List.length(m.names)
+  let followed =
+    m.followed
+    |> List.filter(fun f -> Bool.not(List.contains(m.names, f)))
+    |> List.length
+
+  let callers = count(followed, "caller")
   match m.names with
-  | [] -> if m.ops == 0 then None else Some(count(m.ops, "change"))
+  | [] ->
+    if followed > 0 then
+      Some($"{callers} followed")
+    else if m.ops == 0 then
+      None
+    else
+      Some(count(m.ops, "change"))
   | _ ->
     let shown = String.join(List.take(m.names, 3), ", ")
-    if n > 3 then Some($"{shown} and {display(n - 3)} more") else Some(shown)
+    let named = if n > 3 then $"{shown} and {display(n - 3)} more" else shown
+    if followed > 0 then Some($"{named} ({callers} followed)") else Some(named)
 
 
 let count(n: Int64, what: String): String =

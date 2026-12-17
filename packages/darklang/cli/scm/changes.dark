@@ -163,6 +163,16 @@ let render(mode: Output.Mode, lines: List<Line>): List<String> =
       |> (fun fields -> String.join(fields, "\t")))
 
 
+/// Names that only followed an edit, as one line: `> 6 followed: a, b, ...`.
+let folded(mode: Output.Mode, names: List<String>): String =
+  let n = List.length(names)
+  let shown = String.join(List.take(names, 8), ", ")
+  let more = if n > 8 then $", +{display(n - 8)} more" else ""
+  match mode with
+  | Pretty -> $"{colored(Mark.Followed)} {display(n)} followed: {shown}{more}"
+  | _ -> String.join([ ">", $"{display(n)} followed", shown + more ], "\t")
+
+
 /// <param lines> then <param verdict> as a UI tree: a page or a printout draws the same lines the
 /// terminal prints, with the marks styled by what they mean.
 let node(lines: List<Line>, verdict: String): Cli.UI.Node.Node<'msg> =
