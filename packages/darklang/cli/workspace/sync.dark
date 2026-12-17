@@ -64,10 +64,10 @@ let syncTrouble(g: SyncGlance): String =
 let syncNoticed(state: State, n: Sync.Client.Notice): State =
   let (kind, text) =
     match n with
-    | Conflicts(count) ->
+    | Conflicts(names) ->
       (
         MessageKind.Noted,
-        $"""sync: {plural(count, "name")} changed here and on another machine · ^r to settle""")
+        $"""sync: {plural(List.length(names), "name")} changed here and on another machine · ^r to settle""")
     | ChangedUnder(lines) ->
       let more = List.length(lines) - 1
       let first = List.head(lines) |> Option.withDefault("")

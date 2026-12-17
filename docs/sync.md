@@ -50,6 +50,11 @@ token names, the first time it hears of it, and every store keeps that (`sync_au
 sides of a conflict, `dark sync log` ("took from alice: ...") and `dark commits` ("· alice") name
 whose work it is; your own reads as yours.
 
+What the background sync did that someone should hear (conflicts it recorded, a name that changed
+under your work, the hub turning the store away, a long outage) is kept as data in `state.json`.
+The next command says each one once on stderr, terminal or not, and `dark sync inbox` lists them
+(`--json` for a program), unread until listed; `dark sync` counts the unread ones.
+
 ## Versions
 
 `hello` carries what each side speaks: the sync wire, the format ops are written in, a fingerprint

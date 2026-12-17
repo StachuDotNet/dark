@@ -460,23 +460,32 @@ test whatSyncDidIsLogged = withHub(("me", "me"), fun(hub, a, b) ->
         "the hub logs whose store asked") ]))
 
 
-/// A name that changed under work here while the watcher pulled is told at the next command, once.
+/// A state whose inbox holds <param notices>, none told or read yet.
+let withInbox(notices: List<Sync.Client.Notice>): Sync.Client.State =
+  Sync.Client.State
+    { state = "up"
+      hub = "h"
+      since = 0
+      lastContact = None
+      readOnly = false
+      detail = ""
+      refusal = None
+      inbox =
+        notices
+        |> Stdlib.List.map(fun n ->
+          Sync.Client.Item { at = 0, notice = n, told = false, read = false })
+      noticed = "" }
+
+
+/// A name that changed under work here while the watcher pulled is told at the next command, once,
+/// and stays unread in the inbox.
 test aChangeUnderYourWorkIsToldOnce =
   let s =
-    Sync.Client.State
-      { state = "up"
-        hub = "h"
-        since = 0
-        lastContact = None
-        readOnly = false
-        detail = ""
-        refusal = None
-        unseenConflicts = 0
-        unseenChangedUnder =
-          [ "Me.Synced.rate changed under your Me.Synced.price" ]
-        noticed = "" }
+    withInbox(
+      [ Sync.Client.Notice.ChangedUnder(
+          [ "Me.Synced.rate changed under your Me.Synced.price" ]) ])
 
-  let told = Sync.Client.noticeFor(s, 100)
+  let told = Sync.Client.noticeFor(s)
   let after =
     told
     |> Stdlib.Option.map(fun((t, _)) -> t)
@@ -487,54 +496,62 @@ test aChangeUnderYourWorkIsToldOnce =
         told |> Stdlib.Option.map(fun((_, n)) -> Sync.Client.noticeText(n)),
         Some("sync: Me.Synced.rate changed under your Me.Synced.price"))
 
-      Stdlib.Test.equal(Sync.Client.noticeFor(after, 200), None) ])
+      Stdlib.Test.equal(Sync.Client.noticeFor(after), None)
+
+      Stdlib.Test.equal(
+        after.inbox |> Stdlib.List.map(fun i -> i.read),
+        [ false ]) ])
 
 
-/// Background conflicts, a refusal and a long outage are each told once.
+/// Background conflicts are told with their names; a refusal goes in once, and an outage once it
+/// has lasted ten minutes.
 test aNoticeIsToldOnce =
-  let s =
-    Sync.Client.State
-      { state = "up"
-        hub = "h"
-        since = 0
-        lastContact = None
-        readOnly = false
-        detail = ""
-        refusal = None
-        unseenConflicts = 2
-        unseenChangedUnder = []
-        noticed = "" }
+  let conflicts =
+    withInbox(
+      [ Sync.Client.Notice.Conflicts([ "Me.Synced.f", "Me.Synced.g" ]) ])
 
-  let told = Sync.Client.noticeFor(s, 100)
-  let afterConflicts =
-    told
-    |> Stdlib.Option.map(fun((t, _)) -> t)
-    |> Stdlib.Option.withDefault(s)
-
-  let offline = { afterConflicts with state = "offline", since = 0 }
-  let early = Sync.Client.noticeFor(offline, 300)
-  let late = Sync.Client.noticeFor(offline, 700)
-  let again =
-    late |> Stdlib.Option.andThen(fun((t, _)) -> Sync.Client.noticeFor(t, 900))
-
+  let away = Error(Sync.Session.Problem.Unreachable("no answer"))
+  let refused = Error(Sync.Session.Problem.Refused(Sync.Session.Refusal.Token))
+  let early = Sync.Client.noticesOf(away, "offline", 0, 300, "h", "", "")
+  let late = Sync.Client.noticesOf(away, "offline", 0, 700, "h", "", "")
+  let (_, lateKey) = late
+  let again = Sync.Client.noticesOf(away, "offline", 0, 900, "h", "", lateKey)
+  let turned = Sync.Client.noticesOf(refused, "refused", 5, 5, "h", "no", "")
+  let (_, turnedKey) = turned
   Stdlib.Test.all(
     [ Instance.says(
-        told
+        Sync.Client.noticeFor(conflicts)
         |> Stdlib.Option.map(fun((_, n)) -> Sync.Client.noticeText(n))
         |> Stdlib.Option.withDefault(""),
         "2 names changed",
         "conflicts are told")
 
-      Stdlib.Test.equal(Sync.Client.noticeFor(afterConflicts, 100), None)
-      Stdlib.Test.equal(early, None)
       Instance.says(
-        late
-        |> Stdlib.Option.map(fun((_, n)) -> Sync.Client.noticeText(n))
-        |> Stdlib.Option.withDefault(""),
-        "out of reach",
-        "ten minutes away is told")
+        Sync.Client.noticeLines(
+          Sync.Client.Notice.Conflicts([ "Me.Synced.f", "Me.Synced.g" ]))
+        |> Stdlib.String.join(""),
+        "Me.Synced.f, Me.Synced.g",
+        "the inbox names them")
 
-      Stdlib.Test.equal(again, None) ])
+      Stdlib.Test.equal(Stdlib.Tuple2.first(early), [])
+
+      Stdlib.Test.equal(Stdlib.List.length(Stdlib.Tuple2.first(late)), 1)
+
+      Stdlib.Test.equal(Stdlib.Tuple2.first(again), [])
+
+      Stdlib.Test.equal(Stdlib.List.length(Stdlib.Tuple2.first(turned)), 1)
+
+      Stdlib.Test.equal(
+        Stdlib.Tuple2.first(
+          Sync.Client.noticesOf(
+            refused,
+            "refused",
+            5,
+            9,
+            "h",
+            "no",
+            turnedKey)),
+        []) ])
 
 
 let hubRequests(hub: Hub): Int64 =
@@ -1377,3 +1394,53 @@ test whatArrivesNamesItsPerson = withHub(("alice", "bob"), fun(_, a, b) ->
         Instance.said(a, [ "commits" ]),
         "· alice",
         "not on her own store") ]))
+
+
+/// What the background sync said after a command, once it has: polls <param args> on <param i>.
+let toldAfter(
+  i: Instance.T,
+  args: List<String>,
+  what: String,
+  tries: Int64)
+  : String =
+  let out = said(client(i, args, None))
+  if Stdlib.String.contains(out, what) || tries <= 0 then
+    out
+  else
+    let _ = Stdlib.Cli.Posix.sleep(500.0)
+    toldAfter(i, args, what, tries - 1)
+
+
+/// A conflict the background sync recorded is said after the next command, even off a terminal,
+/// and waits in the inbox, unread, until listed.
+test aBackgroundConflictWaitsInTheInbox = withHub(
+  ("alice", "bob"),
+  fun(hub, a, b) ->
+    let _ = define(a, "let f(): Int64 = 1\n")
+    let _ = Instance.run(a, [ "commit", "f", "--yes" ])
+    let _ = now(a)
+    let _ = now(b)
+    let _ = client(b, [ "sync", "add", hub.url ], Some(token(hub, "bob", [])))
+    let _ = edit(b, "f", "let f(): Int64 = 3\n")
+    let _ = edit(a, "f", "let f(): Int64 = 2\n")
+    let _ = Instance.run(a, [ "commit", "f again", "--yes" ])
+    let _ = now(a)
+    let told =
+      toldAfter(b, [ "status" ], "changed here and on another machine", 60)
+
+    let first = said(client(b, [ "sync", "inbox", "--json" ], None))
+    let second = said(client(b, [ "sync", "inbox", "--json" ], None))
+    let _ = Instance.run(b, [ "sync", "off" ])
+    Stdlib.Test.all(
+      [ Instance.says(
+          told,
+          "sync: 1 name changed here and on another machine",
+          "the next command says it")
+
+        Instance.says(first, "\"kind\":\"conflicts\"", "the inbox has it")
+
+        Instance.says(first, "Me.Synced.f", "with the name")
+
+        Instance.says(first, "\"unread\":true", "unread until listed")
+
+        Instance.says(second, "\"unread\":false", "and read once listed") ]))

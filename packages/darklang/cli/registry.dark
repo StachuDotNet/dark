@@ -259,6 +259,7 @@ module Registry =
         ("off", Accepts.nothing())
         ("watch", Accepts.nothing())
         ("log", Accepts.nothing())
+        ("inbox", Accepts.flagsOnly([ "--json" ]))
         ("stores", Accepts.nothing())
         ("have", Accepts.between(1, 1, []))
         ("export", Accepts.between(2, 2, []))

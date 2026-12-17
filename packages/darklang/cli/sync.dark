@@ -300,6 +300,68 @@ let executeLog(state: AppState): AppState =
     state
 
 
+/// One notice of the inbox, for a program: `kind` is "conflicts", "changed-under", "turned-away"
+/// or "out-of-reach", and `names` what it is about.
+type InboxRow =
+  { at: Int64
+    kind: String
+    text: String
+    names: List<String>
+    unread: Bool }
+
+
+let inboxRow(i: Sync.Client.Item): InboxRow =
+  let (kind, names) =
+    match i.notice with
+    | Conflicts(names) -> ("conflicts", names)
+    | ChangedUnder(lines) ->
+      (
+        "changed-under",
+        lines
+        |> List.filterMap(fun l -> String.split(l, " ") |> List.head)
+        |> List.unique)
+    | TurnedAway(_, _) -> ("turned-away", [])
+    | OutOfReach(_, _) -> ("out-of-reach", [])
+
+  InboxRow
+    { at = i.at
+      kind = kind
+      text = String.join(Sync.Client.noticeLines(i.notice), "\n")
+      names = names
+      unread = Bool.not(i.read) }
+
+
+/// `dark sync inbox [--json]`: what the background sync did that you should hear, oldest first,
+/// the unread ones marked. Listing it marks it read.
+let executeInbox(state: AppState): AppState =
+  let items = Sync.Client.inbox()
+  let rows = items |> List.map(inboxRow)
+  let _ = Sync.Client.markRead()
+  let pretty = fun () ->
+    match rows with
+    | [] ->
+      Stderr.ok("nothing here: what the background sync does that you should hear lands here.")
+      state
+    | _ ->
+      let now = Sync.Session.now()
+      let fresh =
+        rows
+        |> List.filter(fun r -> r.unread)
+        |> List.length
+
+      if fresh > 0 then printOk($"{display(fresh)} new") else ()
+      rows
+      |> List.iter(fun r ->
+        let ago = if now - r.at < 60 then "just now" else $"{Sync.Client.span(now - r.at)} ago"
+        let mark = if r.unread then "new " else "    "
+        String.split(r.text, "\n")
+        |> List.iter(fun line -> printLine($"  {mark} {String.padEnd(ago, ' ', 10)} {line}")))
+
+      state
+
+  Output.answer(state, pretty, fun () -> rows)
+
+
 /// `dark sync stores`, on the hub: each store that syncs here, how far behind it is and when it
 /// was last heard from.
 let executeStores(state: AppState): AppState =
@@ -374,6 +436,8 @@ let execute(state: AppState, args: List<String>): AppState =
   | ["off"] -> executeOff(state)
   | ["watch"] -> executeWatch(state)
   | ["log"] -> executeLog(state)
+  | ["inbox"] -> executeInbox(state)
+  | ["inbox", "--json"] -> executeInbox(state)
   | ["stores"] -> executeStores(state)
   | ["have", path] -> executeHave(state, path)
   | ["export", have, path] -> executeExport(state, have, path)
@@ -398,6 +462,7 @@ let help(_state: AppState): String =
     "  dark sync off                stop; what was synced stays"
     "  dark sync watch              what `add` starts in the background"
     "  dark sync log                what sync did lately"
+    "  dark sync inbox [--json]     what the background sync did that you should hear"
     ""
     "  Every machine syncs through one hub, never with each other. Your drafts go"
     "  only to your own machines; what you commit goes to everyone. A name changed"
@@ -432,6 +497,7 @@ let complete(_state: AppState, args: List<String>): List<Completion.CompletionIt
       "off"
       "watch"
       "log"
+      "inbox"
       "have"
       "export"
       "import"

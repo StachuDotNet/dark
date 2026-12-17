@@ -39,9 +39,10 @@ let executeCliCommand(args: List<String>): UInt8 =
     let nonInteractiveState = { initialState with nonInteractive = true }
     let resultState = Registry.executeCommand(commandName, nonInteractiveState, commandArgs)
 
-    // What background sync did that a person should hear once, after whatever they ran.
+    // What background sync did that a person or an agent should hear once, after whatever they
+    // ran. It stays in `dark sync inbox` until listed.
     let _ =
-      if commandName != "sync" && Cli.Sys.isTerminal(2) then
+      if commandName != "sync" then
         match Sync.Client.notice() with
         // `status` already said how sync stands.
         | Some(TurnedAway(_, _)) when commandName == "status" -> ()

@@ -216,14 +216,28 @@ type State =
     /// Why the hub turned this store away, when it did.
     refusal: Option<Session.Refusal>
 
-    /// Conflicts the background sync recorded that no one has been told of.
-    unseenConflicts: Int64
+    /// What the background sync did that a person should hear, oldest first.
+    inbox: List<Item>
 
-    /// "Me.g changed under your Me.f" lines the background sync took that no one has been told of.
-    unseenChangedUnder: List<String>
-
-    /// The last thing `notice` told, so it is told once.
+    /// The last outage or refusal put in the inbox, so each goes in once.
     noticed: String }
+
+
+/// One notice in the inbox.
+type Item =
+  { at: Int64
+
+    notice: Notice
+
+    /// The line after a command said it.
+    told: Bool
+
+    /// `dark sync inbox` listed it.
+    read: Bool }
+
+
+/// How many notices the inbox keeps.
+val inboxSize = 100
 
 
 let state(): Option<State> =
@@ -310,11 +324,24 @@ let record(result: Result<Session.Outcome, Session.Problem>, seen: Seen): State 
     | Some(s) when s.state == name -> s.since
     | _ -> now
 
-  let (arrived, changedUnder) =
-    match result, seen with
-    | Ok(o), Unseen -> (List.length(o.conflicts), o.took.changedUnder)
-    | _ -> (0, [])
+  let noticed =
+    before
+    |> Option.map(fun s -> s.noticed)
+    |> Option.withDefault("")
 
+  // a person who ran it saw what it did; the background sync keeps it for later
+  let (fresh, noticed) =
+    match seen with
+    | Shown -> ([], noticed)
+    | Unseen -> noticesOf(result, name, since, now, hub, detail, noticed)
+
+  let kept =
+    before
+    |> Option.map(fun s -> s.inbox)
+    |> Option.withDefault([])
+
+  let added = fresh |> List.map(fun n -> Item { at = now, notice = n, told = false, read = false })
+  let inbox = List.concat(kept, added)
   let _ = logChange(before, name, detail, hub, result)
   let s =
     State
@@ -325,25 +352,48 @@ let record(result: Result<Session.Outcome, Session.Problem>, seen: Seen): State 
         readOnly = readOnly
         detail = detail
         refusal = refusal
-        unseenConflicts =
-          (before
-           |> Option.map(fun s -> s.unseenConflicts)
-           |> Option.withDefault(0))
-          + arrived
-        unseenChangedUnder =
-          List.concat(
-            before
-            |> Option.map(fun s -> s.unseenChangedUnder)
-            |> Option.withDefault([]),
-            changedUnder)
-          |> List.unique
-        noticed =
-          before
-          |> Option.map(fun s -> s.noticed)
-          |> Option.withDefault("") }
+        inbox = List.drop(inbox, max(0, List.length(inbox) - inboxSize))
+        noticed = noticed }
 
   let _ = Hub.writePrivate(statePath(), Json.serialize<State>(s))
   s
+
+
+/// What a background exchange ending in <param result> leaves for a person to hear, and the
+/// outage or refusal that is now told. A refusal goes in once, and an outage once it has lasted
+/// ten minutes.
+let noticesOf(
+  result: Result<Session.Outcome, Session.Problem>,
+  name: String,
+  since: Int64,
+  now: Int64,
+  hub: String,
+  detail: String,
+  noticed: String)
+  : (List<Notice> * String) =
+  let refusedKey = $"refused {display(since)}"
+  let offlineKey = $"offline {display(since)}"
+  match result with
+  | Ok(o) ->
+    let conflicts =
+      match o.conflicts with
+      | [] -> []
+      | cs ->
+        [ Notice.Conflicts(cs |> List.map(fun c -> SCM.Conflicts.fqn(c.owner, c.modules, c.name))) ]
+
+    let changedUnder =
+      match o.took.changedUnder with
+      | [] -> []
+      | lines -> [ Notice.ChangedUnder(lines) ]
+
+    (List.concat(conflicts, changedUnder), noticed)
+  | Error(_) ->
+    if name == "refused" && noticed != refusedKey then
+      ([ Notice.TurnedAway(hub, detail) ], refusedKey)
+    else if name == "offline" && now - since >= 600 && noticed != offlineKey then
+      ([ Notice.OutOfReach(hub, now - since) ], offlineKey)
+    else
+      ([], noticed)
 
 
 // What happened, for `dark sync log`
@@ -473,7 +523,7 @@ let logChange(
 /// Something sync did in the background that a person should hear once.
 type Notice =
   /// Names changed here and on another machine; the newer of each was kept.
-  | Conflicts(count: Int64)
+  | Conflicts(names: List<String>)
 
   /// "Me.g changed under your Me.f" lines.
   | ChangedUnder(lines: List<String>)
@@ -485,47 +535,77 @@ type Notice =
   | OutOfReach(hub: String, seconds: Int64)
 
 
-/// The notice due in <param s>, and the state that remembers it was told; None when there is
-/// nothing new. A long outage is told after ten minutes.
-let noticeFor(s: State, now: Int64): Option<(State * Notice)> =
-  let refusedKey = $"refused {display(s.since)}"
-  let offlineKey = $"offline {display(s.since)}"
-  if s.unseenConflicts > 0 then
-    Some(({ s with unseenConflicts = 0 }, Notice.Conflicts(s.unseenConflicts)))
-  else if s.unseenChangedUnder != [] then
-    Some(({ s with unseenChangedUnder = [] }, Notice.ChangedUnder(s.unseenChangedUnder)))
-  else if s.state == "refused" && s.noticed != refusedKey then
-    Some(({ s with noticed = refusedKey }, Notice.TurnedAway(s.hub, s.detail)))
-  else if s.state == "offline" && now - s.since >= 600 && s.noticed != offlineKey then
-    Some(({ s with noticed = offlineKey }, Notice.OutOfReach(s.hub, now - s.since)))
-  else
-    None
+/// The oldest notice in <param s> no command has told yet, and the state that remembers it was
+/// told; None when there is nothing new. Told isn't read: it stays in the inbox, unread.
+let noticeFor(s: State): Option<(State * Notice)> =
+  match List.findFirst(s.inbox, fun i -> Bool.not(i.told)) with
+  | None -> None
+  | Some(due) ->
+    let inbox = s.inbox |> List.map(fun i -> if i == due then { i with told = true } else i)
+    Some(({ s with inbox = inbox }, due.notice))
 
 
-/// <param what> as a terminal prints it, after a command.
-let noticeText(what: Notice): String =
+/// What <param what> says, a line each, as the inbox lists it.
+let noticeLines(what: Notice): List<String> =
   match what with
-  | Conflicts(n) ->
-    $"sync: {count(n, "name")} changed here and on another machine; `dark conflicts` shows both sides."
-  | ChangedUnder(lines) ->
-    lines
-    |> List.map(fun line -> $"sync: {line}")
-    |> String.join("\n")
-  | TurnedAway(hub, detail) -> $"sync: {hub} turned this store away: {detail}."
+  | Conflicts(names) ->
+    [ $"{count(List.length(names), "name")} changed here and on another machine: {String.join(names, ", ")}; `dark conflicts` shows both sides." ]
+  | ChangedUnder(lines) -> lines
+  | TurnedAway(hub, detail) -> [ $"{hub} turned this store away: {detail}." ]
   | OutOfReach(hub, seconds) ->
-    $"sync: {hub} has been out of reach for {span(seconds)}; what you change waits here."
+    [ $"{hub} has been out of reach for {span(seconds)}; what you change waits here." ]
+
+
+/// <param what> as a command prints it, after it ran.
+let noticeText(what: Notice): String =
+  let lines =
+    match what with
+    | Conflicts(names) ->
+      [ $"{count(List.length(names), "name")} changed here and on another machine; `dark conflicts` shows both sides." ]
+    | other -> noticeLines(other)
+
+  lines
+  |> List.map(fun line -> $"sync: {line}")
+  |> String.join("\n")
+
+
+let saveState(s: State): Unit =
+  let _ = Hub.writePrivate(statePath(), Json.serialize<State>(s))
+  ()
 
 
 /// The notice due now, if any, remembered as told.
 let notice(): Option<Notice> =
   match link(), state() with
   | Some(_), Some(s) ->
-    match noticeFor(s, Session.now()) with
+    match noticeFor(s) with
     | Some((told, n)) ->
-      let _ = Hub.writePrivate(statePath(), Json.serialize<State>(told))
+      let _ = saveState(told)
       Some(n)
     | None -> None
   | _ -> None
+
+
+/// Everything in the inbox, oldest first.
+let inbox(): List<Item> =
+  match state() with
+  | Some(s) -> s.inbox
+  | None -> []
+
+
+/// Mark everything in the inbox read: a person or an agent has seen it.
+let markRead(): Unit =
+  match state() with
+  | Some(s) ->
+    saveState({ s with inbox = s.inbox |> List.map(fun i -> { i with read = true, told = true }) })
+  | None -> ()
+
+
+/// How many notices no one has listed yet.
+let unread(): Int64 =
+  inbox()
+  |> List.filter(fun i -> Bool.not(i.read))
+  |> List.length
 
 
 /// Changes made here the hub hasn't said it holds yet.
@@ -661,4 +741,9 @@ let line(): Option<String> =
           let lasting = if now - s.since < 60 then "" else $" for {span(now - s.since)}"
           $"sync: can't reach {l.hub}{lasting} ({s.detail}); {held} ({contact})."
 
-      Some(text + stopped)
+      let waiting =
+        match unread() with
+        | 0 -> ""
+        | n -> $" {count(n, "notice")} unread: `dark sync inbox`."
+
+      Some(text + stopped + waiting)
