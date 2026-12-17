@@ -1,0 +1,838 @@
+module Darklang.LanguageTools.PortOut
+
+// Writes Dark package code out as source in another language. The walk over ProgramTypes is the
+// same for every target; a target is a `Backend`, a record of small emitters that spell each
+// construct. A target also ships a small runtime for the builtins and Dark's equality.
+
+/// A piece of an interpolated string: text as written, or code whose value is shown.
+type Piece =
+  | Text(String)
+  | Code(String)
+
+
+/// One case of a match, already in target code: the checks on the matched value, the names
+/// it binds (target name, how to reach it), an optional guard and the result.
+type Arm =
+  { conds: List<String>
+    binds: List<(String * String)>
+    guard: Option<String>
+    rhs: String }
+
+
+/// A let or a statement inside a block. An empty name is a statement whose value is dropped.
+type Binding =
+  { name: String
+    code: String }
+
+
+/// A fn, ready for a backend to declare.
+type FnCode =
+  { name: String
+    typeParams: List<String>
+    params: List<(String * ProgramTypes.TypeReference)>
+    returnType: ProgramTypes.TypeReference
+    body: List<Binding>
+    result: String
+    description: String }
+
+
+type TestCode =
+  { name: String
+    code: String
+    expectsError: Bool }
+
+
+type ModuleCode =
+  { items: List<String>
+    tests: List<TestCode>
+    passedFn: String }
+
+
+type Backend =
+  { name: String
+
+    ident: String -> String
+
+    itemName: ProgramTypes.ItemLocation -> String
+
+    /// a builtin, given what the walk knows of its arguments' types (none when unknown)
+    builtinName: (String, Int32, List<Option<ProgramTypes.TypeReference>>) -> String
+
+    unsupported: String -> String
+
+    unit: String
+
+    bool: Bool -> String
+
+    int: String -> String
+
+    float: String -> String
+
+    decimal: String -> String
+
+    string: List<Piece> -> String
+
+    list: List<String> -> String
+
+    tuple: List<String> -> String
+
+    dict: List<(String * String)> -> String
+
+    record: List<(String * String)> -> String
+
+    enumCase: (String, List<String>) -> String
+
+    field: (String, String) -> String
+
+    recordUpdate: (String, List<(String * String)>) -> String
+
+    call: (String, List<String>) -> String
+
+    lambda: (List<String>, List<Binding>, String) -> String
+
+    block: (List<Binding>, String) -> String
+
+    ifElse: (String, String, String) -> String
+
+    and_: (String, String) -> String
+
+    or_: (String, String) -> String
+
+    operator: (ProgramTypes.InfixFnName, String, String) -> String
+
+    traitMethod: String -> String
+
+    match_: (String, String, List<Arm>) -> String
+
+    unwrap: String -> String
+
+    valueRef: String -> String
+
+    patIndex: (String, Int64) -> String
+
+    patField: (String, String) -> String
+
+    patCaseField: (String, Int64) -> String
+
+    patTail: (String, Int64) -> String
+
+    patIsCase: (String, String) -> String
+
+    patLength: (String, Int64, Bool) -> String
+
+    patEquals: (String, String) -> String
+
+    typeDecl: (String, List<String>, ProgramTypes.TypeDeclaration.Definition) -> String
+
+    fnDecl: FnCode -> String
+
+    valueDecl: (String, String) -> String
+
+    module_: ModuleCode -> String }
+
+
+/// A package item the walk reached.
+type Ref =
+  | RFn(ProgramTypes.Hash)
+  | RValue(ProgramTypes.Hash)
+  | RType(ProgramTypes.Hash)
+
+
+type Item =
+  | IFn(ProgramTypes.ItemLocation, ProgramTypes.PackageFn.PackageFn)
+  | IValue(ProgramTypes.ItemLocation, ProgramTypes.PackageValue.PackageValue)
+  | IType(ProgramTypes.ItemLocation, ProgramTypes.PackageType.PackageType)
+
+
+let refKey(r: Ref): String =
+  match r with
+  | RFn(h) -> "fn:" + ProgramTypes.hashToString(h)
+  | RValue(h) -> "value:" + ProgramTypes.hashToString(h)
+  | RType(h) -> "type:" + ProgramTypes.hashToString(h)
+
+
+// -- what an item uses ------------------------------------------------------------------------
+
+let typeRefs(t: ProgramTypes.TypeReference): List<Ref> =
+  match t with
+  | TStream(a) | TList(a) -> typeRefs(a)
+  | TTuple(a, b, rest) -> List.flatten(List.map(List.prepend(List.prepend(rest, b), a), typeRefs))
+  | TDict(k, v) -> List.concat(typeRefs(k), typeRefs(v))
+  | TFn(args, r) -> List.flatten(List.map(List.append(args, r), typeRefs))
+  | TCustomType(nr, args) ->
+    let own =
+      match nr.resolved with
+      | Ok(rn) ->
+        match rn.name with
+        | Package(h) -> [ Ref.RType(h) ]
+      | Error(_) -> []
+
+    List.concat(own, List.flatten(List.map(args, typeRefs)))
+  | _ -> []
+
+
+let implRefs(c: ProgramTypes.FQFnName.ImplChoice): List<Ref> =
+  match c with
+  | Chosen(rn) -> [ Ref.RFn(rn.name) ]
+  | _ -> []
+
+
+let fnNameRefs(nr: ProgramTypes.NameResolution<ProgramTypes.FQFnName.FQFnName>): List<Ref> =
+  match nr.resolved with
+  | Ok(rn) ->
+    match rn.name with
+    | Package(h) -> [ Ref.RFn(h) ]
+    | TraitMethod(m) -> implRefs(m.implFn)
+    | Builtin(_) -> []
+  | Error(_) -> []
+
+
+let typeNameRefs(nr: ProgramTypes.NameResolution<ProgramTypes.FQTypeName.FQTypeName>): List<Ref> =
+  match nr.resolved with
+  | Ok(rn) ->
+    match rn.name with
+    | Package(h) -> [ Ref.RType(h) ]
+  | Error(_) -> []
+
+
+let exprRefs(e: ProgramTypes.Expr): List<Ref> =
+  let all = fun es -> List.flatten(List.map(es, exprRefs))
+  match e with
+  | EString(_, segs) ->
+    segs
+    |> List.map(fun s ->
+      match s with
+      | StringText(_) -> []
+      | StringInterpolation(e) -> exprRefs(e))
+    |> List.flatten
+  | EList(_, es) -> all(es)
+  | EDict(_, pairs) ->
+    pairs
+    |> List.map(fun((k, v)) -> all([ k, v ]))
+    |> List.flatten
+  | ETuple(_, a, b, rest) -> all(List.prepend(List.prepend(rest, b), a))
+  | ERecord(_, tn, _, fields) ->
+    List.concat(typeNameRefs(tn), all(List.map(fields, fun((_, v)) -> v)))
+  | EEnum(_, tn, _, _, fields) -> List.concat(typeNameRefs(tn), all(fields))
+  | ELet(_, _, _, rhs, body) -> all([ rhs, body ])
+  | ERecordFieldAccess(_, e, _) -> exprRefs(e)
+  | EValue(_, nr) ->
+    match nr.resolved with
+    | Ok(rn) ->
+      match rn.name with
+      | Package(h) -> [ Ref.RValue(h) ]
+      | _ -> []
+    | Error(_) -> []
+  | EUnwrap(_, e) -> exprRefs(e)
+  | EIf(_, c, t, el) ->
+    match el with
+    | Some(el) -> all([ c, t, el ])
+    | None -> all([ c, t ])
+  | EMatch(_, arg, cases) ->
+    cases
+    |> List.map(fun c ->
+      match c.whenCondition with
+      | Some(g) -> all([ g, c.rhs ])
+      | None -> exprRefs(c.rhs))
+    |> List.flatten
+    |> (fun rs -> List.concat(exprRefs(arg), rs))
+  | EPipe(_, first, pipes) ->
+    pipes
+    |> List.map(fun p ->
+      match p with
+      | EPipeVariable(_, _, args) -> all(args)
+      | EPipeLambda(_, _, body) -> exprRefs(body)
+      | EPipeInfix(_, _, e, choice) -> List.concat(exprRefs(e), implRefs(choice))
+      | EPipeFnCall(_, nr, _, args, _) -> List.concat(fnNameRefs(nr), all(args))
+      | EPipeEnum(_, tn, _, fields) -> List.concat(typeNameRefs(tn), all(fields)))
+    |> List.flatten
+    |> (fun rs -> List.concat(exprRefs(first), rs))
+  | EInfix(_, _, a, b, choice) -> List.concat(all([ a, b ]), implRefs(choice))
+  | ELambda(_, _, body) -> exprRefs(body)
+  | EApply(_, f, _, args) -> all(List.prepend(args, f))
+  | EFnName(_, nr, _, _) -> fnNameRefs(nr)
+  | ERecordUpdate(_, r, updates) -> all(List.prepend(List.map(updates, fun((_, v)) -> v), r))
+  | EStatement(_, a, b) -> all([ a, b ])
+  | _ -> []
+
+
+let declRefs(d: ProgramTypes.TypeDeclaration.TypeDeclaration): List<Ref> =
+  match d.definition with
+  | Alias(t) -> typeRefs(t)
+  | Record(fields) ->
+    fields
+    |> List.map(fun f -> typeRefs(f.typ))
+    |> List.flatten
+  | Enum(cases) ->
+    cases
+    |> List.map(fun c ->
+      c.fields
+      |> List.map(fun f -> typeRefs(f.typ))
+      |> List.flatten)
+    |> List.flatten
+
+
+let itemRefs(item: Item): List<Ref> =
+  match item with
+  | IFn(_, f) ->
+    [ exprRefs(f.body)
+      typeRefs(f.returnType)
+      f.parameters
+      |> List.map(fun p -> typeRefs(p.typ))
+      |> List.flatten ]
+    |> List.flatten
+  | IValue(_, v) -> exprRefs(v.body)
+  | IType(_, t) -> declRefs(t.declaration)
+
+
+let fetch(branch: Uuid, r: Ref): Option<Item> =
+  match r with
+  | RFn(h) ->
+    PackageManager.Function.getWithLocation(branch, h)
+    |> Option.map(fun li -> Item.IFn(li.location, li.entity))
+  | RValue(h) ->
+    PackageManager.Value.getWithLocation(branch, h)
+    |> Option.map(fun li -> Item.IValue(li.location, li.entity))
+  | RType(h) ->
+    PackageManager.Type.getWithLocation(branch, h)
+    |> Option.map(fun li -> Item.IType(li.location, li.entity))
+
+
+/// Every item reachable from <param todo>, keyed by `refKey`.
+let closure(branch: Uuid, todo: List<Ref>, seen: Dict<String, Item>): Dict<String, Item> =
+  match todo with
+  | [] -> seen
+  | [r, ...rest] ->
+    let key = refKey(r)
+    match Dict.get(seen, key) with
+    | Some(_) -> closure(branch, rest, seen)
+    | None ->
+      match fetch(branch, r) with
+      | Some(item) -> closure(branch, List.concat(itemRefs(item), rest), Dict.set(seen, key, item))
+      | None -> closure(branch, rest, seen)
+
+
+let itemLocation(item: Item): ProgramTypes.ItemLocation =
+  match item with
+  | IFn(l, _) | IValue(l, _) | IType(l, _) -> l
+
+
+/// One target name per item; a second item that would get the same name gets its hash too.
+let itemNames(b: Backend, items: List<(String * Item)>): Dict<String, String> =
+  let (named, _) =
+    items
+    |> List.fold((Dict {}, []), fun((acc, used), (key, item)) ->
+      let base = b.itemName(itemLocation(item))
+      let name =
+        if List.contains(used, base) then
+          base + "_" + String.first(String.dropFirst(key, String.length(key) - 64), 8)
+        else
+          base
+
+      (Dict.set(acc, key, name), List.prepend(used, name)))
+
+  named
+
+
+// -- emitting ---------------------------------------------------------------------------------
+
+type Ctx =
+  { params: List<String>
+
+    env: Dict<String, String>
+
+    depth: Int64
+
+    names: Dict<String, String>
+
+    /// the fn being written, which its body calls as `ESelf`
+    self: String
+
+    /// the declared types of the fn's parameters still in scope, by target name
+    types: Dict<String, ProgramTypes.TypeReference> }
+
+
+let local(b: Backend, ctx: Ctx, name: String): String =
+  match Dict.get(ctx.env, name) with
+  | Some(n) -> n
+  | None -> b.ident(name)
+
+
+let bindLocal(b: Backend, ctx: Ctx, name: String): Ctx =
+  { ctx with
+      env = Dict.set(ctx.env, name, b.ident(name))
+      types = Dict.remove(ctx.types, b.ident(name)) }
+
+
+let itemRef(
+  b: Backend,
+  ctx: Ctx,
+  key: String,
+  fallback: Option<ProgramTypes.ItemLocation>)
+  : String =
+  match Dict.get(ctx.names, key) with
+  | Some(n) -> n
+  | None ->
+    match fallback with
+    | Some(l) -> b.itemName(l)
+    | None -> b.unsupported("item " + key)
+
+
+let fnRef(
+  b: Backend,
+  ctx: Ctx,
+  nr: ProgramTypes.NameResolution<ProgramTypes.FQFnName.FQFnName>)
+  : String =
+  match nr.resolved with
+  | Ok(rn) ->
+    match rn.name with
+    | Package(h) -> itemRef(b, ctx, refKey(Ref.RFn(h)), rn.location)
+    | Builtin(bi) -> b.builtinName(bi.name, bi.version, [])
+    | TraitMethod(m) ->
+      match m.implFn with
+      | Chosen(c) -> itemRef(b, ctx, refKey(Ref.RFn(c.name)), c.location)
+      | _ -> b.traitMethod(m.method_)
+  | Error(_) -> b.unsupported("unresolved " + String.join(nr.originalName, "."))
+
+
+let floatText(sign: Sign, whole: String, fraction: String): String =
+  let s =
+    match sign with
+    | Positive -> ""
+    | Negative -> "-"
+
+  s + whole + "." + fraction
+
+
+let patternLiteral(b: Backend, p: ProgramTypes.MatchPattern): Option<String> =
+  match p with
+  | MPUnit(_) -> Some(b.unit)
+  | MPBool(_, v) -> Some(b.bool(v))
+  | MPInt8(_, v) -> Some(b.int($"{v}"))
+  | MPUInt8(_, v) -> Some(b.int($"{v}"))
+  | MPInt16(_, v) -> Some(b.int($"{v}"))
+  | MPUInt16(_, v) -> Some(b.int($"{v}"))
+  | MPInt32(_, v) -> Some(b.int($"{v}"))
+  | MPUInt32(_, v) -> Some(b.int($"{v}"))
+  | MPInt64(_, v) | MPInt64Suffixed(_, v) -> Some(b.int($"{v}"))
+  | MPUInt64(_, v) -> Some(b.int($"{v}"))
+  | MPInt128(_, v) -> Some(b.int($"{v}"))
+  | MPUInt128(_, v) -> Some(b.int($"{v}"))
+  | MPBigInt(_, v) -> Some(b.int($"{v}"))
+  | MPFloat64(_, s, w, f) | MPFloat64Suffixed(_, s, w, f) | MPFloat32(_, s, w, f) ->
+    Some(b.float(floatText(s, w, f)))
+  | MPDecimal(_, v) -> Some(b.decimal($"{v}"))
+  | MPChar(_, v) | MPString(_, v) -> Some(b.string([ Piece.Text(v) ]))
+  | _ -> None
+
+
+/// The checks a pattern makes on the value at <param path>, and the names it binds.
+let pattern(
+  b: Backend,
+  path: String,
+  p: ProgramTypes.MatchPattern)
+  : (List<String> * List<(String * String)>) =
+  let many = fun pairs ->
+    pairs
+    |> List.fold(([], []), fun((cs, bs), (path, p)) ->
+      let (c, bnd) = pattern(b, path, p)
+      (List.concat(cs, c), List.concat(bs, bnd)))
+
+  match patternLiteral(b, p) with
+  | Some(lit) ->
+    match p with
+    | MPUnit(_) -> ([], [])
+    | _ -> ([ b.patEquals(path, lit) ], [])
+  | None ->
+    match p with
+    | MPVariable(_, name) -> ([], [ (b.ident(name), path) ])
+    | MPList(_, ps) ->
+      let (cs, bs) = many(List.indexedMap(ps, fun(i, p) -> (b.patIndex(path, i), p)))
+      (List.prepend(cs, b.patLength(path, List.length(ps), true)), bs)
+    | MPListCons(_, head, tail) ->
+      let (cs, bs) = many([ (b.patIndex(path, 0), head), (b.patTail(path, 1), tail) ])
+      (List.prepend(cs, b.patLength(path, 1, false)), bs)
+    | MPTuple(_, x, y, rest) ->
+      many(
+        List.indexedMap(List.prepend(List.prepend(rest, y), x), fun(i, p) ->
+          (b.patIndex(path, i), p)))
+    | MPEnum(_, caseName, fields) ->
+      let (cs, bs) = many(List.indexedMap(fields, fun(i, p) -> (b.patCaseField(path, i), p)))
+      (List.prepend(cs, b.patIsCase(path, caseName)), bs)
+    | MPRecord(_, fields) -> many(List.map(fields, fun((f, p)) -> (b.patField(path, f), p)))
+    | MPAs(_, inner, name) ->
+      let (cs, bs) = pattern(b, path, inner)
+      (cs, List.prepend(bs, (b.ident(name), path)))
+    | MPOr(_, alts) ->
+      let compiled = List.map(alts, fun a -> pattern(b, path, a))
+      let condOf = fun((cs, _)) ->
+        if List.isEmpty(cs) then
+          b.bool(true)
+        else
+          List.fold(List.drop(cs, 1), Option.withDefault(List.head(cs), ""), fun(acc, c) ->
+            b.and_(acc, c))
+
+      let cond =
+        compiled
+        |> List.map(condOf)
+        |> (fun cs ->
+              List.fold(List.drop(cs, 1), Option.withDefault(List.head(cs), ""), fun(acc, c) ->
+                b.or_(acc, c)))
+
+      // a name bound in every alternative takes its value from the first one that matched
+      let firstBinds =
+        match List.head(compiled) with
+        | Some((_, bs)) -> bs
+        | None -> []
+
+      let binds =
+        firstBinds
+        |> List.map(fun((name, _)) ->
+          let value =
+            compiled
+            |> List.reverse
+            |> List.fold(b.unsupported("or-pattern"), fun(acc, (cs, bs)) ->
+              let mine =
+                bs
+                |> List.findFirst(fun((n, _)) -> n == name)
+                |> Option.map(fun((_, v)) -> v)
+                |> Option.withDefault(acc)
+
+              b.ifElse(condOf((cs, bs)), mine, acc))
+
+          (name, value))
+
+      ([ cond ], binds)
+    | _ -> ([ b.unsupported("pattern") ], [])
+
+
+let letPattern(b: Backend, path: String, p: ProgramTypes.LetPattern): List<(String * String)> =
+  match p with
+  | LPUnit(_) | LPWildcard(_) -> []
+  | LPVariable(_, name) -> [ (b.ident(name), path) ]
+  | LPTuple(_, x, y, rest) ->
+    List.prepend(List.prepend(rest, y), x)
+    |> List.indexedMap(fun(i, p) -> letPattern(b, b.patIndex(path, i), p))
+    |> List.flatten
+
+
+let withBinds(b: Backend, ctx: Ctx, binds: List<(String * String)>): Ctx =
+  binds |> List.fold(ctx, fun(c, (name, _)) -> { c with env = Dict.set(c.env, name, name) })
+
+
+let expr(b: Backend, ctx: Ctx, e: ProgramTypes.Expr): String =
+  let go = fun x -> expr(b, ctx, x)
+  match e with
+  | EUnit(_) -> b.unit
+  | EBool(_, v) -> b.bool(v)
+  | EInt8(_, v) -> b.int($"{v}")
+  | EUInt8(_, v) -> b.int($"{v}")
+  | EInt16(_, v) -> b.int($"{v}")
+  | EUInt16(_, v) -> b.int($"{v}")
+  | EInt32(_, v) -> b.int($"{v}")
+  | EUInt32(_, v) -> b.int($"{v}")
+  | EInt64(_, v) | EInt64Suffixed(_, v) -> b.int($"{v}")
+  | EUInt64(_, v) -> b.int($"{v}")
+  | EInt128(_, v) -> b.int($"{v}")
+  | EUInt128(_, v) -> b.int($"{v}")
+  | EBigInt(_, v) -> b.int($"{v}")
+  | EFloat64(_, s, w, f) | EFloat64Suffixed(_, s, w, f) | EFloat32(_, s, w, f) ->
+    b.float(floatText(s, w, f))
+  | EDecimal(_, v) -> b.decimal($"{v}")
+  | EChar(_, v) -> b.string([ Piece.Text(v) ])
+  | EString(_, segs) ->
+    segs
+    |> List.map(fun s ->
+      match s with
+      | StringText(t) -> Piece.Text(t)
+      | StringInterpolation(e) -> Piece.Code(go(e)))
+    |> (fun ps -> b.string(ps))
+  | EList(_, es) -> b.list(List.map(es, go))
+  | EDict(_, pairs) -> b.dict(List.map(pairs, fun((k, v)) -> (go(k), go(v))))
+  | ETuple(_, x, y, rest) -> b.tuple(List.map(List.prepend(List.prepend(rest, y), x), go))
+  | ERecord(_, _, _, fields) -> b.record(List.map(fields, fun((f, v)) -> (f, go(v))))
+  | EEnum(_, _, _, caseName, fields) -> b.enumCase(caseName, List.map(fields, go))
+  | ELet(_, _, _, _, _) | EStatement(_, _, _) ->
+    let (binds, result) = block(b, ctx, e, [], [])
+    b.block(binds, result)
+  | ERecordFieldAccess(_, r, f) -> b.field(go(r), f)
+  | EVariable(_, name) -> local(b, ctx, name)
+  | EArg(_, i) ->
+    match List.getAt(ctx.params, i) with
+    | Some(p) -> p
+    | None -> b.unsupported($"arg {i}")
+  | EValue(_, nr) ->
+    match nr.resolved with
+    | Ok(rn) ->
+      match rn.name with
+      | Package(h) -> b.valueRef(itemRef(b, ctx, refKey(Ref.RValue(h)), rn.location))
+      | Builtin(bi) -> b.builtinName(bi.name, bi.version, [])
+      | Secret(_) -> b.unsupported("secret")
+    | Error(_) -> b.unsupported("unresolved value")
+  | EUnwrap(_, x) -> b.unwrap(go(x))
+  | EIf(_, c, t, el) ->
+    let elseCode =
+      match el with
+      | Some(x) -> go(x)
+      | None -> b.unit
+
+    b.ifElse(go(c), go(t), elseCode)
+  | EMatch(_, arg, cases) ->
+    let scrut = $"$m{ctx.depth}"
+    let inner = { ctx with depth = ctx.depth + 1 }
+    let arms =
+      cases
+      |> List.map(fun c ->
+        let (conds, binds) = pattern(b, scrut, c.pat)
+        let armCtx = withBinds(b, inner, binds)
+        Arm
+          { conds = conds
+            binds = binds
+            guard = c.whenCondition |> Option.map(fun g -> expr(b, armCtx, g))
+            rhs = expr(b, armCtx, c.rhs) })
+
+    b.match_(scrut, go(arg), arms)
+  | EPipe(_, first, pipes) ->
+    pipes
+    |> List.fold(go(first), fun(acc, p) ->
+      match p with
+      | EPipeVariable(_, name, args) ->
+        b.call(local(b, ctx, name), List.prepend(List.map(args, go), acc))
+      | EPipeLambda(_, pats, body) -> b.call(lambda(b, ctx, pats, body), [ acc ])
+      | EPipeInfix(_, infix, x, choice) -> infixCode(b, ctx, infix, acc, go(x), choice)
+      | EPipeFnCall(_, nr, _, args, _) ->
+        b.call(fnRef(b, ctx, nr), List.prepend(List.map(args, go), acc))
+      | EPipeEnum(_, _, caseName, fields) ->
+        b.enumCase(caseName, List.prepend(List.map(fields, go), acc)))
+  | EInfix(_, infix, x, y, choice) -> infixCode(b, ctx, infix, go(x), go(y), choice)
+  | ELambda(_, pats, body) -> lambda(b, ctx, pats, body)
+  | EApply(_, f, _, args) ->
+    let callee =
+      match f with
+      | EFnName(_, nr, _, _) ->
+        match nr.resolved with
+        | Ok(rn) ->
+          match rn.name with
+          | Builtin(bi) ->
+            b.builtinName(bi.name, bi.version, List.map(args, fun a -> knownType(b, ctx, a)))
+          | _ -> go(f)
+        | Error(_) -> go(f)
+      | _ -> go(f)
+
+    b.call(callee, List.map(args, go))
+  | EFnName(_, nr, _, _) -> fnRef(b, ctx, nr)
+  | ERecordUpdate(_, r, updates) ->
+    b.recordUpdate(go(r), List.map(updates, fun((f, v)) -> (f, go(v))))
+  | ESelf(_) -> if ctx.self == "" then b.unsupported("self") else ctx.self
+
+
+/// The type of a parameter used as is; the walk knows no other types.
+let knownType(b: Backend, ctx: Ctx, e: ProgramTypes.Expr): Option<ProgramTypes.TypeReference> =
+  match e with
+  | EVariable(_, name) -> Dict.get(ctx.types, local(b, ctx, name))
+  | EArg(_, i) -> List.getAt(ctx.params, i) |> Option.andThen(fun p -> Dict.get(ctx.types, p))
+  | _ -> None
+
+
+let infixCode(
+  b: Backend,
+  ctx: Ctx,
+  infix: ProgramTypes.Infix,
+  x: String,
+  y: String,
+  choice: ProgramTypes.FQFnName.ImplChoice)
+  : String =
+  match infix with
+  | BinOp(BinOpAnd) -> b.and_(x, y)
+  | BinOp(BinOpOr) -> b.or_(x, y)
+  | InfixFnCall(op) ->
+    match choice with
+    | Chosen(c) -> b.call(itemRef(b, ctx, refKey(Ref.RFn(c.name)), c.location), [ x, y ])
+    | _ -> b.operator(op, x, y)
+
+
+let lambda(
+  b: Backend,
+  ctx: Ctx,
+  pats: List<ProgramTypes.LetPattern>,
+  body: ProgramTypes.Expr)
+  : String =
+  let inner = { ctx with depth = ctx.depth + 1 }
+  let (params, binds) =
+    pats
+    |> List.indexedMap(fun(i, p) ->
+      match p with
+      | LPVariable(_, name) -> (b.ident(name), [])
+      | _ ->
+        let tmp = $"$p{ctx.depth}_{i}"
+        (tmp, letPattern(b, tmp, p)))
+    |> List.fold(([], []), fun((ps, bs), (p, bnd)) -> (List.append(ps, p), List.concat(bs, bnd)))
+
+  let inner =
+    pats
+    |> List.fold(inner, fun(c, p) ->
+      match p with
+      | LPVariable(_, name) -> bindLocal(b, c, name)
+      | _ -> c)
+    |> (fun c -> withBinds(b, c, binds))
+
+  let (bodyBinds, result) = block(b, inner, body, [], [])
+  let destructure = List.map(binds, fun((n, v)) -> Binding { name = n, code = v })
+  b.lambda(params, List.concat(destructure, bodyBinds), result)
+
+
+/// A chain of lets and statements as bindings plus a result. A name bound twice in one block
+/// gets a fresh target name, since a target may not allow redeclaring it.
+let block(
+  b: Backend,
+  ctx: Ctx,
+  e: ProgramTypes.Expr,
+  acc: List<Binding>,
+  declared: List<String>)
+  : (List<Binding> * String) =
+  match e with
+  | ELet(_, pat, _, rhs, body) ->
+    let rhsCode = expr(b, ctx, rhs)
+    match pat with
+    | LPVariable(_, name) ->
+      let target = fresh(b.ident(name), declared, 1)
+      let ctx =
+        { ctx with env = Dict.set(ctx.env, name, target), types = Dict.remove(ctx.types, target) }
+
+      block(
+        b,
+        ctx,
+        body,
+        List.append(acc, Binding { name = target, code = rhsCode }),
+        List.append(declared, target))
+    | LPWildcard(_) | LPUnit(_) ->
+      block(b, ctx, body, List.append(acc, Binding { name = "", code = rhsCode }), declared)
+    | _ ->
+      let tmp = fresh($"$l{ctx.depth}", declared, 1)
+      let binds = letPattern(b, tmp, pat)
+      let (ctx, acc, declared) =
+        binds
+        |> List.fold(
+          (
+            { ctx with depth = ctx.depth + 1 },
+            List.append(acc, Binding { name = tmp, code = rhsCode }),
+            List.append(declared, tmp)),
+          fun((c, a, d), (name, path)) ->
+            let target = fresh(name, d, 1)
+            (
+              { c with env = Dict.set(c.env, name, target) },
+              List.append(a, Binding { name = target, code = path }),
+              List.append(d, target)))
+
+      block(b, ctx, body, acc, declared)
+  | EStatement(_, first, next) ->
+    block(
+      b,
+      ctx,
+      next,
+      List.append(acc, Binding { name = "", code = expr(b, ctx, first) }),
+      declared)
+  | _ -> (acc, expr(b, ctx, e))
+
+
+let fresh(name: String, declared: List<String>, n: Int64): String =
+  let candidate = if n == 1 then name else $"{name}${n}"
+  if List.contains(declared, candidate) then
+    fresh(name, declared, n + 1)
+  else
+    candidate
+
+
+let fnCode(
+  b: Backend,
+  names: Dict<String, String>,
+  name: String,
+  f: ProgramTypes.PackageFn.PackageFn)
+  : FnCode =
+  let params = List.map(f.parameters, fun p -> b.ident(p.name))
+  let types = f.parameters |> List.fold(Dict {}, fun(d, p) -> Dict.set(d, b.ident(p.name), p.typ))
+  let ctx =
+    Ctx { params = params, env = Dict {}, depth = 0, names = names, self = name, types = types }
+
+  let ctx =
+    f.parameters
+    |> List.fold(ctx, fun(c, p) -> { c with env = Dict.set(c.env, p.name, b.ident(p.name)) })
+
+  let (binds, result) = block(b, ctx, f.body, [], params)
+  FnCode
+    { name = name
+      typeParams = f.typeParams
+      params = List.map(f.parameters, fun p -> (b.ident(p.name), p.typ))
+      returnType = f.returnType
+      body = binds
+      result = result
+      description = f.description }
+
+
+let emitItem(b: Backend, names: Dict<String, String>, key: String, item: Item): String =
+  let name = Dict.get(names, key) |> Option.withDefault(b.itemName(itemLocation(item)))
+  match item with
+  | IFn(_, f) -> b.fnDecl(fnCode(b, names, name, f))
+  | IValue(_, v) ->
+    let ctx =
+      Ctx { params = [], env = Dict {}, depth = 0, names = names, self = "", types = Dict {} }
+
+    b.valueDecl(name, expr(b, ctx, v.body))
+  | IType(_, t) -> b.typeDecl(name, t.declaration.typeParams, t.declaration.definition)
+
+
+/// Every test in <param modulePath> and its submodules, by full name.
+let testsIn(
+  branch: Uuid,
+  modulePath: List<String>)
+  : List<(String * ProgramTypes.PackageTest.PackageTest)> =
+  let q =
+    ProgramTypes.Search.SearchQuery
+      { currentModule = modulePath
+        text = ""
+        searchDepth = ProgramTypes.Search.SearchDepth.AllDescendants
+        entityTypes = [ ProgramTypes.Search.EntityType.Test ]
+        exactMatch = false }
+
+  (PackageManager.Search.search(branch, q)).tests
+  |> List.map(fun t ->
+    (String.join(ProgramTypes.ItemLocation.toNamePath(t.location), "."), t.entity))
+
+
+/// The tests in <param modulePath>, and everything they reach, as one target module.
+let exportTests(b: Backend, modulePath: List<String>): String =
+  let branch = SCM.PackageOps.currentBranch()
+  let tests = testsIn(branch, modulePath)
+  let passed =
+    PackageManager.Function.find(
+      branch,
+      ProgramTypes.ItemLocation
+        { owner = "Darklang", modules = [ "Stdlib", "Test" ], name = "passed" })
+    |> Option.map(fun h -> [ Ref.RFn(h) ])
+    |> Option.withDefault([])
+
+  let roots =
+    tests
+    |> List.map(fun((_, t)) -> exprRefs(t.body))
+    |> List.flatten
+    |> (fun rs -> List.concat(passed, rs))
+
+  let items = closure(branch, roots, Dict {}) |> Dict.toList
+  let names = itemNames(b, items)
+  let ctx = Ctx { params = [], env = Dict {}, depth = 0, names = names, self = "", types = Dict {} }
+  let passedName =
+    match passed with
+    | [r] -> Dict.get(names, refKey(r)) |> Option.withDefault("")
+    | _ -> ""
+
+  b.module_(
+    ModuleCode
+      { items = List.map(items, fun((k, item)) -> emitItem(b, names, k, item))
+        tests =
+          tests
+          |> List.map(fun((name, t)) ->
+            TestCode
+              { name = name
+                code = expr(b, ctx, t.body)
+                expectsError = Option.isSome(t.expectedError) })
+        passedFn = passedName })

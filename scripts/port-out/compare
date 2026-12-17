@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Ports a module's package tests (and all they use) out to TypeScript, runs them under node, and
+# compares each outcome with Dark's own run.  usage: scripts/port-out/compare Stdlib.List
+set -euo pipefail
+module="$1"
+out=rundir/port-out
+mkdir -p "$out"
+name=$(echo "$module" | tr '.' '-')
+path=$(echo "Darklang.$module.Tests" | sed 's/\./", "/g')
+cp packages/darklang/languageTools/portOut/runtime.ts "$out/runtime.ts"
+cp scripts/port-out/compare.ts "$out/compare.ts"
+cat > "$out/$name.export.dark" <<DARK
+print(Darklang.LanguageTools.PortOut.TypeScript.exportTests([ "$path" ]))
+0
+DARK
+./scripts/run-cli run "$out/$name.export.dark" < /dev/null > "$out/$name.ts"
+./scripts/run-cli test run --force --json "$module.Tests" < /dev/null > "$out/$name.dark.json" || true
+scripts/dev/exec bash -c "cd /home/dark/app/$out && node $name.ts > $name.ported.jsonl; node compare.ts $name.dark.json $name.ported.jsonl"

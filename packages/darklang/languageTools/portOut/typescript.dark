@@ -1,0 +1,485 @@
+module Darklang.LanguageTools.PortOut.TypeScript
+
+// The TypeScript backend: every integer is a bigint, a list or tuple a frozen-by-convention
+// array, a record a plain object, an enum case `{ tag, fields }`. `runtime.ts` holds the
+// builtins and Dark's equality.
+
+val reserved: List<String> =
+  [ "arguments"
+    "await"
+    "break"
+    "case"
+    "catch"
+    "class"
+    "const"
+    "continue"
+    "debugger"
+    "default"
+    "delete"
+    "do"
+    "else"
+    "enum"
+    "eval"
+    "export"
+    "extends"
+    "false"
+    "finally"
+    "for"
+    "function"
+    "if"
+    "implements"
+    "import"
+    "in"
+    "instanceof"
+    "interface"
+    "let"
+    "new"
+    "null"
+    "package"
+    "private"
+    "protected"
+    "public"
+    "return"
+    "static"
+    "super"
+    "switch"
+    "this"
+    "throw"
+    "true"
+    "try"
+    "typeof"
+    "undefined"
+    "var"
+    "void"
+    "while"
+    "with"
+    "yield"
+    "B"
+    "R" ]
+
+
+let ident(name: String): String =
+  if List.contains(reserved, name) then name + "_" else name
+
+
+let itemName(l: ProgramTypes.ItemLocation): String =
+  let path = List.append(l.modules, l.name)
+  let path = if l.owner == "Darklang" then path else List.prepend(path, l.owner)
+  String.join(path, "_")
+
+
+let indent(s: String): String =
+  String.replaceAll(s, "\n", "\n  ")
+
+
+/// One character in a string literal. Whole grapheme clusters, so "\r\n" is one character here.
+let escapeChar(c: String, inTemplate: Bool): String =
+  match c with
+  | "\\" -> "\\\\"
+  | "\n" -> "\\n"
+  | "\r" -> "\\r"
+  | "\r\n" -> "\\r\\n"
+  | "\t" -> "\\t"
+  | "\"" -> if inTemplate then c else "\\\""
+  | "`" -> if inTemplate then "\\`" else c
+  | "$" -> if inTemplate then "\\$" else c
+  | _ -> c
+
+
+let escape(s: String, inTemplate: Bool): String =
+  s
+  |> String.toList
+  |> List.map(fun c -> escapeChar(String.fromChar(c), inTemplate))
+  |> String.join("")
+
+
+let quote(s: String): String =
+  "\"" + escape(s, false) + "\""
+
+
+let template(pieces: List<Piece>): String =
+  let body =
+    pieces
+    |> List.map(fun p ->
+      match p with
+      | Text(t) -> escape(t, true)
+      | Code(c) -> "${R.show(" + c + ")}")
+    |> String.join("")
+
+  "R.nfc(`" + body + "`)"
+
+
+let string(pieces: List<Piece>): String =
+  match pieces with
+  | [] -> "\"\""
+  | _ ->
+    let onlyText =
+      pieces
+      |> List.all(fun p ->
+        match p with
+        | Text(_) -> true
+        | Code(_) -> false)
+
+    if onlyText then
+      pieces
+      |> List.map(fun p ->
+        match p with
+        | Text(t) -> t
+        | Code(_) -> "")
+      |> String.join("")
+      |> quote
+    else
+      template(pieces)
+
+
+let negativeSafe(s: String): String =
+  if String.startsWith(s, "-") then "(" + s + ")" else s
+
+
+let isSimple(s: String): Bool =
+  s
+  |> String.toList
+  |> List.all(fun c -> Char.isAlphanumeric(c) || c == '_' || c == '.' || c == '$')
+
+
+let call(f: String, args: List<String>): String =
+  let callee = if isSimple(f) then f else "(" + f + ")"
+  callee + "(" + String.join(args, ", ") + ")"
+
+
+let statements(binds: List<Binding>, result: String): String =
+  let lines =
+    binds
+    |> List.map(fun b ->
+      if b.name == "" then
+        indent(b.code) + ";"
+      else
+        "const " + b.name + " = " + indent(b.code) + ";")
+
+  String.join(List.append(lines, "return " + indent(result) + ";"), "\n")
+
+
+let block(binds: List<Binding>, result: String): String =
+  "(() => {\n  " + indent(statements(binds, result)) + "\n})()"
+
+
+let lambda(params: List<String>, binds: List<Binding>, result: String): String =
+  let ps = "(" + String.join(params, ", ") + ")"
+  match binds with
+  | [] ->
+    if String.startsWith(result, "{") then
+      ps + " => (" + result + ")"
+    else
+      ps + " => " + result
+  | _ -> ps + " => {\n  " + indent(statements(binds, result)) + "\n}"
+
+
+let and_(a: String, b: String): String =
+  "(" + a + " && " + b + ")"
+
+
+let conj(conds: List<String>): String =
+  match conds with
+  | [] -> "true"
+  | [c] -> c
+  | _ -> String.join(conds, " && ")
+
+
+let arm(a: Arm): String =
+  let binds = a.binds |> List.map(fun((n, v)) -> "const " + n + " = " + v + ";")
+  let ret =
+    match a.guard with
+    | Some(g) -> "if (" + g + ") return " + indent(a.rhs) + ";"
+    | None -> "return " + indent(a.rhs) + ";"
+
+  let inner = String.join(List.append(binds, ret), "\n")
+  "if (" + conj(a.conds) + ") {\n  " + indent(inner) + "\n}"
+
+
+let match_(scrut: String, scrutinee: String, arms: List<Arm>): String =
+  let body =
+    arms
+    |> List.map(arm)
+    |> (fun lines -> List.append(lines, "return R.noMatch(" + scrut + ");") |> String.join("\n"))
+
+  "((" + scrut + ") => {\n  " + indent(body) + "\n})(" + scrutinee + ")"
+
+
+let operator(op: ProgramTypes.InfixFnName, x: String, y: String): String =
+  let name =
+    match op with
+    | ArithmeticPlus -> "+"
+    | ArithmeticMinus -> "-"
+    | ArithmeticMultiply -> "*"
+    | ArithmeticDivide -> "/"
+    | ArithmeticModulo -> "%"
+    | ArithmeticPower -> "**"
+    | BitwiseAnd -> "&"
+    | BitwiseOr -> "|"
+    | BitwiseXor -> "^"
+    | ShiftLeft -> "<<"
+    | ShiftRight -> ">>"
+    | ComparisonGreaterThan -> ">"
+    | ComparisonGreaterThanOrEqual -> ">="
+    | ComparisonLessThan -> "<"
+    | ComparisonLessThanOrEqual -> "<="
+    | ComparisonEquals -> "=="
+    | ComparisonNotEquals -> "!="
+    | StringConcat -> "++"
+
+  match op with
+  | ComparisonEquals -> "R.eq(" + x + ", " + y + ")"
+  | ComparisonNotEquals -> "!R.eq(" + x + ", " + y + ")"
+  | _ -> "R.op(" + quote(name) + ", " + x + ", " + y + ")"
+
+
+let typeRef(t: ProgramTypes.TypeReference): String =
+  match t with
+  | TVariable(name) -> name
+  | TUnit -> "undefined"
+  | TBool -> "boolean"
+  | TInt8
+  | TUInt8
+  | TInt16
+  | TUInt16
+  | TInt32
+  | TUInt32
+  | TInt64
+  | TUInt64
+  | TInt128
+  | TUInt128
+  | TBigInt ->
+    "bigint"
+  | TFloat64 | TFloat32 -> "number"
+  | TDecimal -> "R.Decimal"
+  | TChar | TString -> "string"
+  | TDateTime -> "Date"
+  | TUuid -> "string"
+  | TBytes -> "Uint8Array"
+  | TSecret | TStream(_) -> "unknown"
+  | TList(a) -> "ReadonlyArray<" + typeRef(a) + ">"
+  | TTuple(a, b, rest) ->
+    "readonly ["
+    + String.join(List.map(List.prepend(List.prepend(rest, b), a), typeRef), ", ")
+    + "]"
+  | TDict(_, v) -> "R.Dict<" + typeRef(v) + ">"
+  | TFn(args, r) ->
+    let ps =
+      args
+      |> List.indexedMap(fun(i, a) -> $"p{i}: " + typeRef(a))
+      |> String.join(", ")
+
+    "((" + ps + ") => " + typeRef(r) + ")"
+  | TCustomType(nr, args) ->
+    let name =
+      match nr.resolved with
+      | Ok(rn) ->
+        match rn.location with
+        | Some(l) -> itemName(l)
+        | None -> "unknown"
+      | Error(_) -> "unknown"
+
+    match args with
+    | [] -> name
+    | _ -> name + "<" + String.join(List.map(args, typeRef), ", ") + ">"
+
+
+let typeParams(ps: List<String>): String =
+  match ps with
+  | [] -> ""
+  | _ -> "<" + String.join(ps, ", ") + ">"
+
+
+let doc(description: String): String =
+  if String.isEmpty(String.trim(description)) then
+    ""
+  else
+    "/** " + String.replaceAll(String.trim(description), "\n", "\n * ") + " */\n"
+
+
+let typeDecl(name: String, ps: List<String>, d: ProgramTypes.TypeDeclaration.Definition): String =
+  let rhs =
+    match d with
+    | Alias(t) -> typeRef(t)
+    | Record(fields) ->
+      let fs = fields |> List.map(fun f -> "  readonly " + f.name + ": " + typeRef(f.typ) + ";")
+      "{\n" + String.join(fs, "\n") + "\n}"
+    | Enum(cases) ->
+      cases
+      |> List.map(fun c ->
+        let fs =
+          c.fields
+          |> List.map(fun f -> typeRef(f.typ))
+          |> String.join(", ")
+
+        "\n  | { tag: " + quote(c.name) + "; fields: [" + fs + "] }")
+      |> String.join("")
+
+  "export type " + name + typeParams(ps) + " = " + rhs + ";"
+
+
+let fnDecl(f: FnCode): String =
+  let ps =
+    f.params
+    |> List.map(fun((n, t)) -> n + ": " + typeRef(t))
+    |> String.join(", ")
+
+  doc(f.description)
+  + "export function "
+  + f.name
+  + typeParams(f.typeParams)
+  + "("
+  + ps
+  + "): "
+  + typeRef(f.returnType)
+  + " {\n  "
+  + indent(statements(f.body, f.result))
+  + "\n}"
+
+
+let module_(m: ModuleCode): String =
+  let tests =
+    m.tests
+    |> List.map(fun t ->
+      "  ["
+      + quote(t.name)
+      + ", () => "
+      + indent(indent(t.code))
+      + ", "
+      + (if t.expectsError then "true" else "false")
+      + "],")
+    |> String.join("\n")
+
+  [ "// Written by Darklang.LanguageTools.PortOut.TypeScript from the package store."
+    "import { R, B } from \"./runtime.ts\";"
+    ""
+    String.join(m.items, "\n\n")
+    ""
+    "export const tests: Array<[string, () => unknown, boolean]> = ["
+    tests
+    "];"
+    ""
+    "if (import.meta.main) R.runTests(tests, "
+    + (if m.passedFn == "" then "undefined" else m.passedFn)
+    + ");"
+
+    "" ]
+  |> String.join("\n")
+
+
+/// The integer width a value of this type wraps at, if it is a fixed-width integer.
+let intKind(t: ProgramTypes.TypeReference): Option<String> =
+  match t with
+  | TInt8 -> Some("Int8")
+  | TUInt8 -> Some("UInt8")
+  | TInt16 -> Some("Int16")
+  | TUInt16 -> Some("UInt16")
+  | TInt32 -> Some("Int32")
+  | TUInt32 -> Some("UInt32")
+  | TInt64 -> Some("Int64")
+  | TUInt64 -> Some("UInt64")
+  | TInt128 -> Some("Int128")
+  | TUInt128 -> Some("UInt128")
+  | _ -> None
+
+
+/// Every integer is a bigint here, so a numeric builtin needs the width to wrap at; when the
+/// walk knows it, the call names it: `B.add_Int64`.
+let builtinName(
+  name: String,
+  version: Int32,
+  argTypes: List<Option<ProgramTypes.TypeReference>>)
+  : String =
+  let base = if version == 0 then "B." + name else $"B.{name}_v{version}"
+  let kind =
+    match List.head(argTypes) with
+    | Some(Some(t)) -> intKind(t)
+    | _ -> None
+
+  let widthMatters =
+    List.contains(
+      [ "add"
+        "subtract"
+        "multiply"
+        "divide"
+        "modulo"
+        "power"
+        "negate"
+        "bitwiseNot"
+        "shiftLeft"
+        "shiftRight" ],
+      name)
+
+  match kind with
+  | Some(k) -> if widthMatters then base + "_" + k else base
+  | None -> base
+
+
+let backend(): Backend =
+  Backend
+    { name = "typescript"
+      ident = ident
+      itemName = itemName
+      builtinName = builtinName
+      unsupported = (fun what -> "R.unsupported(" + quote(what) + ")")
+      unit = "undefined"
+      bool = (fun v -> if v then "true" else "false")
+      int = (fun digits -> negativeSafe(digits + "n"))
+      float = (fun text -> negativeSafe(text))
+      decimal = (fun text -> "R.decimal(" + quote(text) + ")")
+      string = string
+      list = (fun items -> "[" + String.join(items, ", ") + "]")
+      tuple = (fun items -> "[" + String.join(items, ", ") + "]")
+      dict =
+        (fun pairs ->
+           "R.dict(["
+           + String.join(List.map(pairs, fun((k, v)) -> "[" + k + ", " + v + "]"), ", ")
+           + "])")
+      record =
+        (fun fields ->
+           "{ " + String.join(List.map(fields, fun((f, v)) -> f + ": " + v), ", ") + " }")
+      enumCase =
+        (fun(caseName, fields) ->
+           "{ tag: " + quote(caseName) + ", fields: [" + String.join(fields, ", ") + "] }")
+      field = (fun(r, f) -> (if isSimple(r) then r else "(" + r + ")") + "." + f)
+      recordUpdate =
+        (fun(r, updates) ->
+           "{ ..."
+           + r
+           + ", "
+           + String.join(List.map(updates, fun((f, v)) -> f + ": " + v), ", ")
+           + " }")
+      call = call
+      lambda = lambda
+      block = block
+      ifElse = (fun(c, t, e) -> "(" + c + " ? " + t + " : " + e + ")")
+      and_ = and_
+      or_ = (fun(a, b) -> "(" + a + " || " + b + ")")
+      operator = operator
+      traitMethod = (fun m -> "R.trait(" + quote(m) + ")")
+      match_ = match_
+      unwrap = (fun x -> "R.unwrap(" + x + ")")
+      valueRef = (fun name -> name + "()")
+      patIndex = (fun(p, i) -> $"{p}[{i}]")
+      patField = (fun(p, f) -> p + "." + f)
+      patCaseField = (fun(p, i) -> $"{p}.fields[{i}]")
+      patTail = (fun(p, n) -> $"{p}.slice({n})")
+      patIsCase = (fun(p, c) -> p + ".tag === " + quote(c))
+      patLength =
+        (fun(p, n, exact) -> if exact then $"{p}.length === {n}" else $"{p}.length >= {n}")
+      patEquals = (fun(p, lit) -> "R.eq(" + p + ", " + lit + ")")
+      typeDecl = typeDecl
+      fnDecl = fnDecl
+      valueDecl =
+        (fun(name, code) ->
+           "export const "
+           + name
+           + " = R.lazy(() => "
+           + (if String.startsWith(code, "{") then "(" + code + ")" else code)
+           + ");")
+      module_ = module_ }
+
+
+/// The tests in <param modulePath> and all they use, as one TypeScript module.
+let exportTests(modulePath: List<String>): String =
+  PortOut.exportTests(backend(), modulePath)
