@@ -889,7 +889,7 @@ let fdRead (fd : int) (count : int) : Result<byte[], int * string> =
       if n < 0 then
         Error(lastError ())
       else
-        let bytes = buf[0 .. n - 1]
+        let bytes = if n = count then buf else buf[0 .. n - 1]
         if fd = 0 then StdinAhead.read bytes
         Ok bytes
 
@@ -965,9 +965,14 @@ let fdSeek (fd : int) (offset : int64) (whence : int) : Result<int64, int * stri
       Ok position
     else
       match lastError () with
-      // ESPIPE: stdin is a pipe, which goes back within its last read, and is at 0
+      // ESPIPE: stdin is a pipe, which goes back within its last read, and is at 0. Not a
+      // terminal, whose reads hand over a line at most.
       | 29, _ when
-        fd = 0 && whence = 1 && offset <= 0L && StdinAhead.giveBack (-offset)
+        fd = 0
+        && whence = 1
+        && offset <= 0L
+        && Console.IsInputRedirected
+        && StdinAhead.giveBack (-offset)
         ->
         Ok 0L
       | e -> Error e

@@ -38,24 +38,67 @@ let __lineBytes(reader: Reader.Reader, count: Int64): (Option<Bytes> * Reader.Re
       | _ -> __lineBytes({ reader with held = rest, at = 0, ended = true }, count)
 
 
-/// A line read the way one-off reads need it, leaving what comes after it for the next read: a
-/// terminal hands over at most a line per read, other stdin seeks back over what was read past
-/// the line, and stdin that can't is read a byte at a time.
+/// A line read the way one-off reads need it, without its ending, leaving what comes after it
+/// for the next read: stdin that can seek goes back over what was read past the line, a terminal
+/// hands over at most a line per read, and other stdin is read a byte at a time.
 let __oneLine(): Option<Bytes> =
-  let line =
-    if Sys.isTerminal(0) then
-      cooked()
-      Tuple2.first(__lineBytes(Reader.start(), 4096))
-    else
-      match Builtin.syscallLseek(0, 0, 1) with
-      | Ok(_) ->
-        let (line, reader) = __lineBytes(Reader.start(), 4096)
-        let past = Bytes.length(reader.held) - reader.at
-        let _ = if past > 0 then Builtin.syscallLseek(0, 0 - past, 1) else Ok(0)
-        line
-      | Error(_) -> Tuple2.first(__lineBytes(Reader.start(), 1))
+  match Builtin.syscallLseek(0, 0, 1) with
+  | Ok(_) -> __seekingBack([], 256)
+  | Error(_) ->
+    let count =
+      if Sys.isTerminal(0) then
+        cooked()
+        4096
+      else
+        1
 
-  line |> Option.map(fun bytes -> __withoutEnding(bytes))
+    __lineBytes(Reader.start(), count)
+    |> Tuple2.first
+    |> __ended
+
+
+/// The rest of a line, read <param count> bytes at a time, seeking back over what was read past
+/// it; <param before> holds its earlier reads, last first.
+let __seekingBack(before: List<Bytes>, count: Int64): Option<Bytes> =
+  match Builtin.syscallRead(0, count) with
+  | Ok(chunk) ->
+    match Bytes.indexOfFrom(chunk, 10, 0) with
+    | Some(i) ->
+      let _ = Builtin.syscallLseek(0, i + 1 - Bytes.length(chunk), 1)
+      if before == [] then
+        let end =
+          match Bytes.getAt(chunk, i - 1) with
+          | Ok(b) when b == 13 -> i - 1
+          | _ -> i
+
+        match Bytes.slice(chunk, 0, end) with
+        | Ok(line) -> Some(line)
+        | Error(_) -> None
+      else
+        Some(
+          __withoutEnding(
+            Bytes.concatAll(List.reverse(List.prepend(before, __slice(chunk, 0, i + 1))))))
+    | None ->
+      if Bytes.length(chunk) > 0 then
+        __seekingBack(List.prepend(before, chunk), 4096)
+      else
+        __rest(before)
+  | Error(4) -> __seekingBack(before, count)
+  | Error(_) -> __rest(before)
+
+
+/// What a line's reads held when stdin ended before its ending.
+let __rest(before: List<Bytes>): Option<Bytes> =
+  if before == [] then
+    None
+  else
+    Some(__withoutEnding(Bytes.concatAll(List.reverse(before))))
+
+
+let __ended(line: Option<Bytes>): Option<Bytes> =
+  match line with
+  | Some(bytes) -> Some(__withoutEnding(bytes))
+  | None -> None
 
 
 /// <param bytes> without its line ending, `\n` or `\r\n`.
@@ -79,7 +122,9 @@ let __slice(bytes: Bytes, start: Int64, end: Int64): Bytes =
 /// Read one line from stdin, without its line ending; None at EOF. Bytes that are not UTF-8
 /// read as U+FFFD; <fn checkedReadLine> refuses them instead.
 let readLineOrEnd(): Option<String> =
-  __oneLine() |> Option.map(Utf8.decodeWithReplacement)
+  match __oneLine() with
+  | Some(bytes) -> Some(Utf8.decodeWithReplacement(bytes))
+  | None -> None
 
 
 /// Like <fn readLineOrEnd>, but "" at EOF.
