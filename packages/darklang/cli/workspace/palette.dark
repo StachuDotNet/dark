@@ -140,6 +140,31 @@ let paletteRows(state: State): List<PaletteRow> =
 
       row("next side panel tab", "^n", "", paletteCtrl(Cli.Stdin.Key.Key.N)) ]
 
+  // what the fn in front can do, first
+  let front =
+    match frontRef(state) with
+    | Some(ref) ->
+      let name = String.join(List.append(ref.modules, ref.name), ".")
+      let compile =
+        if Packages.View.compiles(state.branchId, name) then
+          [ row(
+              "compile it",
+              "",
+              $"{ref.name} as an executable",
+              PaletteDo.Run($"compile {name}")) ]
+        else
+          []
+
+      List.concat(
+        [ row("try it", "", $"run {ref.name} on its examples", PaletteDo.Run($"try {name}"))
+          row(
+            "test it",
+            "",
+            $"run the tests that call {ref.name}",
+            PaletteDo.Run($"test {name}")) ],
+        compile)
+    | None -> []
+
   let commands =
     (classicState(state)).allCommandsCache
     |> List.filter(fun h -> h.name != "experiment")
@@ -160,7 +185,7 @@ let paletteRows(state: State): List<PaletteRow> =
           "try the docked prompt; to be removed",
           PaletteDo.SetLayout(ScreenLayout.Experiment)) ]
 
-  List.flatten([ actions, layout, commands ])
+  List.flatten([ front, actions, layout, commands ])
 
 
 /// Match every query word against the label or detail. Rank label prefixes first, then other

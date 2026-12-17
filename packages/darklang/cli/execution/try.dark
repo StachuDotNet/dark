@@ -1,0 +1,268 @@
+/// `dark try <fn>`: run a function on the examples its tests call it with, or on your own arguments.
+module Darklang.Cli.Try
+
+/// The fn <param path> names, from where the reader stands, with its hash.
+let fnNamed(
+  state: AppState,
+  path: String)
+  : Result<(LanguageTools.ProgramTypes.ItemLocation * LanguageTools.ProgramTypes.Hash), String> =
+  let branchId = state.currentBranchId
+  match Packages.Traversal.traverse(branchId, state.packageData.currentLocation, path) with
+  | Ok(At(Fn(loc))) ->
+    match LanguageTools.PackageManager.Function.find(branchId, loc) with
+    | Some(hash) -> Ok((loc, hash))
+    | None -> Error($"No function named {path}.")
+  | Ok(_) -> Error($"{path} is not a function; `dark view {path}` shows what it is.")
+  | Error(e) -> Error(e)
+
+
+let callsFn(
+  name: LanguageTools.ProgramTypes.NameResolution<LanguageTools.ProgramTypes.FQFnName.FQFnName>,
+  hash: LanguageTools.ProgramTypes.Hash)
+  : Bool =
+  match name.resolved with
+  | Ok(resolved) ->
+    match resolved.name with
+    | Package(h) -> h == hash
+    | _ -> false
+  | Error(_) -> false
+
+
+/// The argument lists of the calls to the fn <param hash> under <param pending>: `f(a, b)`, and
+/// `a |> f(b)` as `f(a, b)`.
+let callsIn(
+  hash: LanguageTools.ProgramTypes.Hash,
+  pending: List<LanguageTools.AtRestTypeChecker.NodeIds.Node>,
+  found: List<List<LanguageTools.ProgramTypes.Expr>>)
+  : List<List<LanguageTools.ProgramTypes.Expr>> =
+  match pending with
+  | [] -> List.reverse(found)
+  | [node, ...rest] ->
+    let found =
+      match node with
+      | Expression(EApply(_, EFnName(_, name, _, _), _, args)) when callsFn(name, hash) ->
+        List.prepend(found, args)
+      | Expression(EPipe(_, lhs, [EPipeFnCall(_, name, _, args, _), ...]))
+        when callsFn(name, hash) ->
+        List.prepend(found, List.prepend(args, lhs))
+      | _ -> found
+
+    let (_, children) = LanguageTools.AtRestTypeChecker.NodeIds.children(node)
+    callsIn(hash, List.concat(children, rest), found)
+
+
+/// Whether <param pending> uses only variables it binds itself, so it runs outside its test.
+let standsAlone(
+  pending: List<LanguageTools.AtRestTypeChecker.NodeIds.Node>,
+  used: List<String>,
+  bound: List<String>)
+  : Bool =
+  match pending with
+  | [] -> List.all(used, fun v -> List.contains(bound, v))
+  | [node, ...rest] ->
+    let (used, bound) =
+      match node with
+      | Expression(EVariable(_, name)) -> (List.prepend(used, name), bound)
+      | LetPattern(LPVariable(_, name)) -> (used, List.prepend(bound, name))
+      | MatchPattern(MPVariable(_, name)) -> (used, List.prepend(bound, name))
+      | _ -> (used, bound)
+
+    let (_, children) = LanguageTools.AtRestTypeChecker.NodeIds.children(node)
+    standsAlone(List.concat(children, rest), used, bound)
+
+
+val maxExamples = 5
+
+
+/// Up to <val maxExamples> argument lists, as source, that the tests calling the fn at <param loc>
+/// pass it. A call that leans on its test's `let`s is left out.
+let examples(
+  branchId: Uuid,
+  loc: LanguageTools.ProgramTypes.ItemLocation,
+  hash: LanguageTools.ProgramTypes.Hash)
+  : List<List<String>> =
+  let ctx = PrettyPrinter.ProgramTypes.Context.forBranch(branchId)
+  Packages.Test.callingTests(branchId, loc)
+  |> List.map(fun item ->
+    callsIn(
+      hash,
+      [ LanguageTools.AtRestTypeChecker.NodeIds.Node.Expression(item.entity.body) ],
+      []))
+  |> List.flatten
+  |> List.filter(fun args ->
+    standsAlone(LanguageTools.AtRestTypeChecker.NodeIds.exprNodes(args), [], []))
+  |> List.map(fun args -> args |> List.map(fun a -> PrettyPrinter.ProgramTypes.expr(ctx, a)))
+  |> List.filter(fun args ->
+    List.all(args, fun a -> Bool.not(String.contains(a, "\n")))
+    && String.length(String.join(args, ", ")) <= 60)
+  |> List.unique
+  |> List.take(maxExamples)
+
+
+/// The call of <param name> on <param args>, as source.
+let call(name: String, args: List<String>): String =
+  let joined = String.join(args, ", ")
+  $"{name}({joined})"
+
+
+/// What <param expr> gives, on one line: the value, or the first line of why it failed.
+let outcomeText(state: AppState, expr: String): String =
+  let currentModule = Packages.Traversal.getCurrentModulePath(state.packageData.currentLocation)
+  match Eval.evaluateValueUnder(
+          state.accountID,
+          state.currentBranchId,
+          expr,
+          Eval.Harmful.Halt,
+          Eval.noGrants(),
+          None) with
+  | Ok(value) ->
+    let dv = LanguageTools.RuntimeTypes.reflect(value)
+    let opts =
+      { PrettyPrinter.DisplayOptions.default with
+          width = 1000
+          palette = PrettyPrinter.Palette.plain
+          currentModule = currentModule }
+
+    let shown =
+      PrettyPrinter.RuntimeTypes.dvalWith(state.currentBranchId, opts, dv)
+      |> String.replaceAll("\n", " ")
+
+    Text.oneLineAt(60, shown)
+  | Error(err) ->
+    let lines =
+      ExecutionError.formatForTerminal(
+        state.accountID,
+        state.currentBranchId,
+        state.commandLine,
+        err)
+      |> Cli.Tui.Text.stripSgr
+      |> String.split("\n")
+      |> List.map(String.trim)
+      |> List.filter(fun l -> l != "")
+
+    // "permission denied:" says little alone; what was denied is on the next line
+    let message =
+      match lines with
+      | [first, second, ...] when String.endsWith(first, ":") -> first + " " + second
+      | [first, ...] -> first
+      | [] -> "failed"
+
+    Cli.UI.Colors.error("✗ " + message)
+
+
+/// `dark try <fn>`: each example, run now, beside what it gives.
+let showExamples(
+  state: AppState,
+  path: String,
+  loc: LanguageTools.ProgramTypes.ItemLocation,
+  hash: LanguageTools.ProgramTypes.Hash)
+  : AppState =
+  let branchId = state.currentBranchId
+  let full = PrettyPrinter.ProgramTypes.ItemLocation.itemLocation(loc)
+  let takesNothing =
+    match LanguageTools.PackageManager.Function.get(hash) with
+    | Some(fn) ->
+      match fn.parameters |> List.map(fun p -> p.typ) with
+      | [] | [TUnit] -> true
+      | _ -> false
+    | None -> false
+
+  match examples(branchId, loc, hash) with
+  | [] when takesNothing -> runWith(state, loc, [], [])
+  | [] ->
+    let signature =
+      match LanguageTools.PackageManager.Function.get(hash) with
+      | Some(fn) ->
+        let ctx = Packages.Signatures.rootContext(branchId, List.prepend(loc.modules, loc.owner))
+        loc.name + Packages.Signatures.formatFn(ctx, fn)
+      | None -> loc.name
+
+    printLine(signature)
+    printErrorLine("")
+    printNote($"No test calls {loc.name} with arguments that stand alone.")
+    printNote($"dark try {path} <arg>...   runs it on yours, one Dark expression each")
+    state
+  | found ->
+    let width =
+      found
+      |> List.map(fun args -> String.displayWidth(call(loc.name, args)))
+      |> List.fold(0, fun(acc, w) -> if w > acc then w else acc)
+
+    found
+    |> List.iter(fun args ->
+      let shown = Text.padEndToWidth(call(loc.name, args), width)
+      let result = outcomeText(state, call(full, args))
+      printLine($"  {shown}  {Cli.UI.Colors.dimText("→")}  {result}"))
+
+    let first = Option.withDefault(List.head(found), [])
+    printErrorLine("")
+    printNote($"dark try {path} {Tracing.shellWords(first)}   to change the arguments")
+    Packages.View.printTraceHint(
+      branchId,
+      Packages.Location.At(LanguageTools.ProgramTypes.PackageLocation.Fn(loc)))
+
+    state
+
+
+/// `dark try <fn> <arg>...`: the call, run as `dark eval` runs it, `--allow` included.
+let runWith(
+  state: AppState,
+  loc: LanguageTools.ProgramTypes.ItemLocation,
+  rules: List<String>,
+  args: List<String>)
+  : AppState =
+  let full = PrettyPrinter.ProgramTypes.ItemLocation.itemLocation(loc)
+  let allows =
+    rules
+    |> List.map(fun r -> [ "--allow", r ])
+    |> List.flatten
+
+  let ran = Eval.execute(state, List.concat(allows, [ "--", call(full, args) ]))
+  Packages.View.printTraceHint(
+    state.currentBranchId,
+    Packages.Location.At(LanguageTools.ProgramTypes.PackageLocation.Fn(loc)))
+
+  ran
+
+
+let execute(state: AppState, args: List<String>): AppState =
+  let (rules, words) = Eval.allowRules([], args)
+  match words with
+  | [] ->
+    printLine(help(state))
+    state
+  | [path, ...rest] ->
+    match fnNamed(state, path) with
+    | Error(e) ->
+      printError(e)
+      failed(state)
+    | Ok((loc, hash)) ->
+      match rest with
+      | [] when List.isEmpty(rules) -> showExamples(state, path, loc, hash)
+      | _ -> runWith(state, loc, rules, rest)
+
+
+let complete(state: AppState, args: List<String>): List<Completion.CompletionItem> =
+  match args with
+  | [] | [_] ->
+    Packages.Traversal.completePartialPath(
+      state.currentBranchId,
+      state.packageData.currentLocation,
+      Option.withDefault(List.head(args), ""))
+  | _ -> []
+
+
+let help(_state: AppState): String =
+  [ "Usage: try <fn> [--allow <rules>] [<arg>...]"
+    "Run a function on the examples its tests call it with, or on your own arguments."
+    ""
+    "With no arguments, each call to the fn in the tests that call it runs now and"
+    "shows what it gives. With arguments, each is one Dark expression and the call"
+    "runs as `dark eval` runs it: effects need the same approval, and `--allow`"
+    "allows them for this run only."
+    ""
+    "Examples:"
+    "  try Stdlib.String.reverse"
+    "  try Stdlib.String.reverse '\"hello\"'"
+    "  try Stdlib.List.take '[1, 2, 3]' 2" ]
+  |> String.join("\n")

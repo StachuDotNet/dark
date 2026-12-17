@@ -419,6 +419,7 @@ let knownGood(
     ("nav", [ "Darklang.Stdlib.List" ])
     ("ls", [ "Darklang.Stdlib.List" ])
     ("eval", [ "1 + 1" ])
+    ("try", [ fnName ])
     ("request", [ "Darklang.DemoData.HttpServerTest.router", "GET", "/hello" ])
     ("view", [ fnName ])
     ("tree", [ "Darklang.Stdlib", "--depth", "1" ])

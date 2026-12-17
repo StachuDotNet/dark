@@ -919,6 +919,64 @@ let printProfileCost(location: Location): Unit =
   | _ -> ()
 
 
+/// The commands that act on a fn, under its view: try it, run its tests, and compile it when
+/// `dark compile` takes it.
+///
+/// <param name> is how the reader named it, and <param cmdPrefix> how they run a command: "dark "
+/// in a shell, ":" in the workspace.
+let nextSteps(
+  branchId: Uuid,
+  loc: LanguageTools.ProgramTypes.ItemLocation,
+  name: String,
+  cmdPrefix: String)
+  : List<String> =
+  let depSets = Query.loadDeprecationSets(branchId)
+  let tests =
+    SCM.Deps.dependentsFor(branchId, [ (loc, LanguageTools.ProgramTypes.ItemKind.Fn) ])
+    |> List.filter(fun((hash, testLoc, kind)) ->
+      kind == LanguageTools.ProgramTypes.ItemKind.Test
+      && Bool.not(Query.isDeprecatedAtLocation(depSets, testLoc, hash)))
+    |> List.length
+
+  let testNote = if tests == 0 then "no tests yet" else Text.plural(tests, "test")
+  let compilable = compiles(branchId, PrettyPrinter.ProgramTypes.ItemLocation.itemLocation(loc))
+  let rows =
+    List.flatten(
+      [ [ ("try it", $"{cmdPrefix}try {name}", "")
+          ("test it", $"{cmdPrefix}test {name}", testNote) ]
+
+        if compilable then [ ("compile", $"{cmdPrefix}compile {name}", "") ] else [] ])
+
+  let width =
+    rows
+    |> List.map(fun((_, cmd, _)) -> String.displayWidth(cmd))
+    |> List.fold(0, fun(acc, w) -> if w > acc then w else acc)
+
+  rows
+  |> List.map(fun((label, cmd, note)) ->
+    let line = Text.padEndToWidth(label, 9) + cmd
+    if note == "" then line else Text.padEndToWidth(line, 9 + width) + "   " + note)
+
+
+/// Whether `dark compile` takes the fn <param name>: an entry, as `dark run` takes one, whose
+/// access an executable can have.
+let compiles(branchId: Uuid, name: String): Bool =
+  Compile.entry(branchId, name) |> Result.isOk
+
+
+let printNextSteps(branchId: Uuid, location: Location, pathArg: Option<String>): Unit =
+  match location with
+  | At(Fn(loc)) ->
+    let name =
+      match pathArg with
+      | Some(p) when Bool.not(isItemHash(p)) -> p
+      | _ -> PrettyPrinter.ProgramTypes.ItemLocation.itemLocation(loc)
+
+    printErrorLine("")
+    nextSteps(branchId, loc, name, "dark ") |> List.iter(fun line -> printNote(line))
+  | _ -> ()
+
+
 /// View one item: <param pathArg>, or the current location when there is none. <param failure>
 /// goes before the line that says it is not there.
 let viewOne(
@@ -959,6 +1017,7 @@ let viewOne(
       // Show the trace hint and the cost only for the human-readable source view.
       printProfileCost(location)
       printTraceHint(branchId, location)
+      printNextSteps(branchId, location, pathArg)
       state
     | _ ->
       viewCompiled(branchId, location, mode)
