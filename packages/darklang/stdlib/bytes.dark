@@ -266,7 +266,19 @@ let indexOf(bytes: Bytes, byte: UInt8): Option<Int64> =
 /// before <param start>, or {{None}} if there is none or <param start> is
 /// out of range.
 let lastIndexOfFrom(bytes: Bytes, byte: UInt8, start: Int64): Option<Int64> =
-  Builtin.bytesLastIndexOf(bytes, byte, start)
+  if start < 0 || start >= length(bytes) then
+    None
+  else
+    __lastFrom(bytes, byte, start)
+
+
+let __lastFrom(bytes: Bytes, byte: UInt8, index: Int64): Option<Int64> =
+  if index < 0 then
+    None
+  else
+    match __at(bytes, index) with
+    | Some(found) when found == byte -> Some(index)
+    | _ -> __lastFrom(bytes, byte, index - 1)
 
 
 /// Returns {{Some index}} of the last <param byte> in <param bytes>, or
