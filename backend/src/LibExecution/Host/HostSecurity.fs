@@ -264,9 +264,19 @@ let canAffectPolicyPath (paths : ProtectedPaths) (path : string) : bool =
   with _ ->
     true
 
-/// True for the package store or one of its SQLite side-files
-/// (`-wal`/`-shm`/`-journal`). Fails safe: an unresolvable path is treated as
-/// protected.
+/// The directory beside the package store at <param dbPath> that holds its
+/// mirror (`LibDB.StoreMirror`): `data.db` -> `data-mirror/`. Named here, the
+/// one place, so the writer and the guard below agree on it.
+let mirrorDirOf (dbPath : string) : string =
+  let full = Path.GetFullPath dbPath
+  Path.Combine(
+    Path.GetDirectoryName full,
+    Path.GetFileNameWithoutExtension full + "-mirror"
+  )
+
+/// True for the package store, one of its SQLite side-files
+/// (`-wal`/`-shm`/`-journal`), or its mirror or anything in it. Fails safe: an
+/// unresolvable path is treated as protected.
 let isPackageDbPath (paths : ProtectedPaths) (path : string) : bool =
   match paths.packageDb with
   | None -> false
@@ -275,10 +285,13 @@ let isPackageDbPath (paths : ProtectedPaths) (path : string) : bool =
       let full = Path.GetFullPath path
       let canonical = FilePath.canonical full
       let comparison = comparison ()
+      let mirror = mirrorDirOf dbPath
       [ ""; "-wal"; "-shm"; "-journal" ]
       |> List.exists (fun suffix ->
         full.Equals(dbPath + suffix, comparison)
         || canonical.Equals(dbPath + suffix, comparison))
+      || sameOrChild mirror full
+      || sameOrChild mirror canonical
     with _ ->
       true
 

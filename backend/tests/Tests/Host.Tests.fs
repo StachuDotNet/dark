@@ -1020,6 +1020,67 @@ let policyDirectoryFollowsTheHost =
       System.IO.Directory.Delete(root, true)
   }
 
+/// The store's mirror is the store's, as `data.db` is: a guest neither reads nor writes it, nor
+/// moves it, while a directory beside it with a longer name is ordinary.
+let packageStoreMirrorIsProtected =
+  testTask "the package store's mirror is refused to guest file operations" {
+    let root =
+      System.IO.Path.Combine(
+        System.IO.Path.GetTempPath(),
+        $"dark-mirror-{System.Guid.NewGuid()}"
+      )
+    let db = System.IO.Path.Combine(root, "data.db")
+    let mirror = System.IO.Path.Combine(root, "data-mirror")
+    let log = System.IO.Path.Combine(mirror, "log")
+    let lookalike = System.IO.Path.Combine(root, "data-mirror-not")
+    for directory in [ mirror; lookalike ] do
+      System.IO.Directory.CreateDirectory directory
+      |> ignore<System.IO.DirectoryInfo>
+    System.IO.File.WriteAllText(db, "placeholder")
+    System.IO.File.WriteAllText(log, "placeholder")
+    Expect.equal
+      (LibDB.StoreMirror.dirOf db)
+      mirror
+      "the writer and the guard name one directory"
+    let host =
+      { TestUtils.TestUtils.testHost with
+          protectedPaths =
+            LibExecution.HostSecurity.ProtectedPaths.forInstance
+              TestUtils.TestUtils.testPolicyDirectory
+              (Some db) }
+    let access =
+      Permission.Access.start (
+        Permission.Policy.create
+          [ Permission.Rule.File(Permission.AccessKind.Write, only root) ]
+          []
+      )
+    let perform op = LibExecution.Host.perform host access op
+    try
+      for (label, op) in
+        [ "read the log", HT.Operation.FileRead log
+          "write the log", HT.Operation.FileWrite(log, [| 1uy |])
+          "add a file",
+          HT.Operation.FileWrite(System.IO.Path.Combine(mirror, "x"), [| 1uy |])
+          "open the log",
+          HT.Operation.Posix(HT.PosixOp.Open(log, LibExecution.HostPosix.O_RDWR, 0))
+          "move the mirror",
+          HT.Operation.Posix(HT.PosixOp.Rename(mirror, lookalike + "2"))
+          "remove the mirror", HT.Operation.Posix(HT.PosixOp.Rmdir mirror) ] do
+        match! perform op with
+        | HT.Outcome.Rejected message ->
+          Expect.stringContains message "package store" $"{label}: names the store"
+        | other -> failtest $"{label}: expected the guard to refuse, got {other}"
+      match!
+        perform (
+          HT.Operation.FileWrite(System.IO.Path.Combine(lookalike, "x"), [| 1uy |])
+        )
+      with
+      | HT.Outcome.Success _ -> ()
+      | other -> failtest $"a directory beside it stays writable, got {other}"
+    finally
+      System.IO.Directory.Delete(root, true)
+  }
+
 /// Protect the store's ancestors from entry moves. An exact-path guard allowed
 /// a writable parent to be renamed, modified elsewhere, and renamed back.
 let packageStoreAncestorsAreProtected =
@@ -1630,4 +1691,5 @@ let tests =
       localPolicyPathsRejectTraversal
       policyDirectoryFollowsTheHost
       packageStoreAncestorsAreProtected
+      packageStoreMirrorIsProtected
       rootDirectoryIsReadable ]

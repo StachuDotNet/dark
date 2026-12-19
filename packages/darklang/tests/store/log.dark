@@ -1,0 +1,182 @@
+module Darklang.Store.Tests.Log
+
+// the mirror F#'s `tests/StoreMirror` scenario writes, byte for byte
+val fixture = "backend/testfiles/data/store-mirror"
+
+
+let fixtureRecords(): List<Store.Log.Record> =
+  Store.Log.read(fixture) |> Result.withDefault([])
+
+
+let kindOf(l: Store.Log.Line): String =
+  match l with
+  | Format(_) -> "format"
+  | Op(op) -> "op " + op.kind
+  | OpMeta(_, _, _, _, _, _) -> "opmeta"
+  | Commit(_, _, ids) -> "commit " + display(List.length(ids))
+  | Drop(_, ids) -> "drop " + display(List.length(ids))
+  | Move(_, _, ids) -> "move " + display(List.length(ids))
+  | Branch(_, _, _, _) -> "branch"
+  | BranchState(_, _, _) -> "branch-state"
+  | BranchDrop(_) -> "branch-drop"
+  | CommitRow(_, _, _, _, _, _, _) -> "commit-row"
+  | CommitRowDrop(_) -> "commit-row-drop"
+  | ConflictRow(_) -> "conflict"
+  | ConflictDrop(_) -> "conflict-drop"
+  | Base(_, _, _) -> "base"
+  | BaseDrop(_, _) -> "base-drop"
+  | At(_) -> "at"
+  | Unknown(text) -> "unknown " + text
+
+
+test readsEveryRecord =
+  fixtureRecords()
+  |> List.map(fun r -> String.join(List.map(r.lines, kindOf), ","))
+  |> Test.equal(
+    [ "format"
+      "at"
+      "op add-type,opmeta,op set-name,opmeta,op add-value,opmeta,op set-name,opmeta,op add-fn,opmeta,op set-name,opmeta,at"
+      "commit-row,commit 6,opmeta,opmeta,opmeta,opmeta,opmeta,opmeta,at"
+      "branch,at"
+      "op deprecate,opmeta,op update-doc,opmeta,op unbind,opmeta,base,at"
+      "drop 1,at"
+      "conflict,at"
+      "move 2,opmeta,opmeta,conflict,base-drop,branch,branch-state,at" ])
+
+
+test readsAnOpLine =
+  let seven = "3333333333333333333333333333333333333333333333333333333333333333"
+  let lines = List.flatMap(fixtureRecords(), fun r -> r.lines)
+  let value =
+    lines
+    |> List.filterMap(fun l ->
+      match l with
+      | Op(op) when op.kind == "add-value" -> Some(op)
+      | _ -> None)
+    |> List.head
+
+  let deprecation =
+    lines
+    |> List.filterMap(fun l ->
+      match l with
+      | Op(op) when op.kind == "deprecate" -> Some(op)
+      | _ -> None)
+    |> List.head
+
+  Test.all(
+    [ value
+      |> Option.map(fun op -> (op.draft, op.target, op.blob, op.dependencies))
+      |> Test.equal(
+        Some(
+          (
+            true,
+            "value:2222222222222222222222222222222222222222222222222222222222222222",
+            Store.Log.Blob.InPack(69, 126),
+            [ Store.Log.Dependency
+                { hash =
+                    "1111111111111111111111111111111111111111111111111111111111111111"
+                  kind = "type"
+                  location = "Tests.Mirror.Shape" } ])))
+
+      deprecation
+      |> Option.map(fun op ->
+        (op.branch, op.location, op.target, op.extra, op.blob))
+      |> Test.equal(
+        Some(
+          (
+            "00000000-0000-0000-0000-0000000000f1",
+            "Tests.Mirror.seven",
+            "fn:" + seven,
+            "deprecated",
+            Store.Log.Blob.InRecord(0, 75)))) ])
+
+
+test readsTheOtherLines =
+  let lines = List.flatMap(fixtureRecords(), fun r -> r.lines)
+  let pick = fun f -> List.filterMap(lines, f) |> List.head
+  Test.all(
+    [ pick(fun l ->
+        match l with
+        | CommitRow(hash, _, message, _, _, parent, housekeeping) ->
+          Some((hash, message, parent, housekeeping))
+        | _ -> None)
+      |> Test.equal(Some(("c1", "first\twith a tab", "", false)))
+
+      pick(fun l ->
+        match l with
+        | ConflictRow(c) -> Some((c.id, c.name, c.status, c.branch))
+        | _ -> None)
+      |> Test.equal(
+        Some(
+          ("k1", "seven", "pending", "00000000-0000-0000-0000-0000000000f1")))
+
+      pick(fun l ->
+        match l with
+        | Base(_, location, hash) -> Some((location, String.length(hash)))
+        | _ -> None)
+      |> Test.equal(Some(("Tests.Mirror.five", 64)))
+
+      pick(fun l ->
+        match l with
+        | BranchState(_, merged, archived) -> Some((merged, archived))
+        | _ -> None)
+      |> Test.equal(Some(("2026-12-19 00:00:17", ""))) ])
+
+
+test saysWhereTheStoreStood =
+  fixtureRecords()
+  |> Store.Log.position
+  |> Test.equal(
+    Some(
+      Store.Log.Position
+        { seq = 9, commits = 1, bases = 0, digest = "06a2e9fce64b0903" }))
+
+
+/// the first 8 bytes of the SHA-256 of each op's blob, as F# stored it
+test readsTheBlobs =
+  let records = fixtureRecords()
+  records
+  |> List.flatMap(fun r ->
+    List.filterMap(r.lines, fun l ->
+      match l with
+      | Op(op) ->
+        Store.Log.blob(fixture, r, op)
+        |> Result.map(fun b ->
+          Base16.encodeLowercase(Bytes.take(Crypto.sha256(b), 8)))
+        |> Result.toOption
+      | _ -> None))
+  |> Test.equal(
+    [ "70ea69c7e3568313"
+      "e580fe7ded5a30a9"
+      "bb07831f448a1172"
+      "2b60c2abbba4b2c9"
+      "4e2e835ec93de773"
+      "e2796eb35193fd79"
+      "23c833068cf6e76b"
+      "69df54a9486a998c"
+      "397964faff855ba5" ])
+
+
+test stopsAtATornTail =
+  match Cli.File.readBytes(fixture + "/log") with
+  | Error(e) -> Test.fail(display(e))
+  | Ok(log) ->
+    let whole = List.length(Store.Log.records(log))
+    let torn = Store.Log.records(Bytes.take(log, Bytes.length(log) - 5))
+
+    // one byte changed in the fourth record's body: it and everything after it stop counting
+    let changed =
+      Bytes.setAt(log, 2600, 7)
+      |> Result.withDefault(log)
+      |> Store.Log.records
+
+    Test.all(
+      [ whole |> Test.equal(9)
+
+        List.length(torn) |> Test.equal(8)
+
+        List.length(changed) |> Test.equal(3)
+
+        Store.Log.position(torn)
+        |> Option.map(fun p -> p.bases)
+        |> Test.equal(Some(1)) ])

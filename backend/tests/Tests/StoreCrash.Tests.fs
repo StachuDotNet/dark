@@ -106,6 +106,10 @@ let private killedMidSave =
       let! (code, out, err) = CliInstance.runRaw i [ "commit"; "after"; "-y" ]
       Expect.equal code 0 $"and so does a commit: {out}{err}"
       CliInstance.checkBindings i
+      // the kills left the mirror behind or torn; the starts since have put it right
+      Tests.StoreMirror.expectMirrorsTruth
+        (Store.at (System.IO.Path.GetDirectoryName i.dir))
+        "after the kills"
     finally
       CliInstance.dispose i
   }
