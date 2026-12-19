@@ -135,6 +135,10 @@ let private triggers : string =
     "CREATE TEMP TRIGGER IF NOT EXISTS mirror_op_delete AFTER DELETE ON main.package_ops
        BEGIN INSERT INTO mirror_changes (what, a, b, c)
          VALUES ('op-delete', OLD.seq, OLD.branch_id, OLD.id); END;" ]
+  @ [ "CREATE TEMP TRIGGER IF NOT EXISTS mirror_blob_insert AFTER INSERT ON main.package_blobs
+         BEGIN INSERT INTO mirror_changes (what, a) VALUES ('blob', NEW.hash); END;"
+      "CREATE TEMP TRIGGER IF NOT EXISTS mirror_blob_delete AFTER DELETE ON main.package_blobs
+         BEGIN INSERT INTO mirror_changes (what, a) VALUES ('blob-delete', OLD.hash); END;" ]
   @ state "commits" [ "hash" ]
   @ state "branches" [ "id" ]
   @ state "branch_name_bases" [ "branch_id"; "owner"; "modules"; "name" ]
@@ -155,7 +159,8 @@ let positionSql =
                  || coalesce(merged_at, '') || ' ' || coalesce(archived_at, ''), '|')
                FROM branches), '')
      || '/' || coalesce((SELECT group_concat(id || ' ' || status || ' ' || branch_id
-                 || ' ' || coalesce(resolved_by, ''), '|') FROM conflicts), '') AS rest"
+                 || ' ' || coalesce(resolved_by, ''), '|') FROM conflicts), '')
+     || '/' || coalesce((SELECT max(rowid) FROM package_blobs), 0) AS rest"
 
 /// The position <param positionSql>'s row says. The digest is FNV-1a: it only has to change when
 /// the rows do, and SHA-256's first use costs a start more than the rest of this together.
@@ -192,10 +197,13 @@ type private OpRow =
     commit : string
     source : string
     created : string
-    ts : string }
+    ts : string
+    /// Arrived in a build's embedded seed (`seed_ops`)
+    seed : bool }
 
 let private opColumns =
-  "seq, id, branch_id, authored_on, op_blob, coalesce(commit_hash, ''), source, created_at, origin_ts"
+  "seq, id, branch_id, authored_on, op_blob, coalesce(commit_hash, ''), source, created_at, origin_ts,
+   EXISTS (SELECT 1 FROM seed_ops s WHERE s.op_id = package_ops.id)"
 
 let private readOp (r : SqliteDataReader) : string * OpRow =
   (text r 0,
@@ -206,10 +214,21 @@ let private readOp (r : SqliteDataReader) : string * OpRow =
      commit = text r 5
      source = text r 6
      created = text r 7
-     ts = text r 8 })
+     ts = text r 8
+     seed = r.GetInt64 9 <> 0L })
 
 let private opMetaLine (o : OpRow) : string =
-  line [ "opmeta"; o.branch; o.id; o.commit; o.created; o.authoredOn; o.source ]
+  // the author is "" until ops carry one
+  line
+    [ "opmeta"
+      o.branch
+      o.id
+      o.commit
+      o.created
+      o.authoredOn
+      o.source
+      ""
+      (if o.seed then "1" else "0") ]
 
 /// A truth table other than the op log: how to read its rows, and the lines a row (or its absence)
 /// becomes. `key` names the columns its triggers note.
@@ -235,7 +254,8 @@ let private tables : List<Table> =
         fun fields ->
           match fields with
           | [ id; parent; name; created; merged; archived ] ->
-            line [ "branch"; id; parent; name; created ]
+            // the owner is "" until branches carry one
+            line [ "branch"; id; parent; name; created; "" ]
             :: (if merged = "" && archived = "" then
                   []
                 else
@@ -433,6 +453,8 @@ let private addsAnItem (op : PT.PackageOp) : bool =
 type private Piece =
   | Line of string
   | Op of OpRow
+  /// a `package_blobs` row: its hash and bytes
+  | Blob of string * byte[]
 
 /// Where the log stands: the byte after its last good record, where that record starts, its check,
 /// the end of the pack's last item, and the last `at` ("" before the first).
@@ -477,6 +499,12 @@ let private record
            piece ->
         match piece with
         | Line l -> (pack, packEnd, data, dataEnd, l :: lines)
+        | Blob(hash, bytes) ->
+          (bytes :: pack,
+           packEnd + int64 bytes.Length,
+           data,
+           dataEnd,
+           line [ "blob"; hash; $"pack:{packEnd}:{bytes.Length}" ] :: lines)
         | Op o ->
           let op =
             try
@@ -705,11 +733,23 @@ let private everything (conn : SqliteConnection) : List<List<Piece>> =
   let ops =
     rows conn $"SELECT {opColumns} FROM package_ops ORDER BY seq" [] readOp
     |> List.map (snd >> Op)
-  [ Line(line [ "format"; string version ]) ] :: chunks 500 (state @ ops)
+  let blobs =
+    rows conn "SELECT hash, bytes FROM package_blobs ORDER BY rowid" [] (fun r ->
+      Blob(text r 0, r.GetValue 1 :?> byte[]))
+  [ Line(line [ "format"; string version ]) ] :: chunks 500 (state @ ops @ blobs)
 
 
 /// A change a trigger noted.
 type private Change = { what : string; keys : List<string> }
+
+/// A `package_blobs` row as a piece, or its `blob-drop` line once it is gone.
+let private blobPiece (conn : SqliteConnection) (hash : string) : Piece =
+  match
+    rows conn "SELECT bytes FROM package_blobs WHERE hash = @h" [ "@h", hash ] (fun r ->
+      r.GetValue 0 :?> byte[])
+  with
+  | [ bytes ] -> Blob(hash, bytes)
+  | _ -> Line(line [ "blob-drop"; hash ])
 
 /// Consecutive runs of <param xs> that share a key; None never joins a run.
 let private runs (key : 'a -> Option<'k>) (xs : List<'a>) : List<List<'a>> =
@@ -765,10 +805,14 @@ let private delta
         |> Option.map (fun o -> Choice2Of4(oldBranch, oldCommit, o))
       | "op-delete", seq :: branch :: id :: _ when not (added.Contains seq) ->
         Some(Choice3Of4(branch, id))
+      | ("blob" | "blob-delete"), hash :: _ when Map.tryFind c lastWrite = Some i ->
+        Some(Choice4Of4 [ blobPiece conn hash ])
       | name, keys when Map.tryFind c lastWrite = Some i ->
         tableNamed name
         |> Option.map (fun t ->
-          Choice4Of4(tableLines conn t (Some(List.take t.key.Length keys))))
+          Choice4Of4(
+            tableLines conn t (Some(List.take t.key.Length keys)) |> List.map Line
+          ))
       | _ -> None)
   let key event =
     match event with
@@ -781,7 +825,7 @@ let private delta
     |> List.collect (fun run ->
       match run with
       | [ Choice1Of4 o ] -> [ Op o ]
-      | [ Choice4Of4 lines ] -> List.map Line lines
+      | [ Choice4Of4 pieces ] -> pieces
       | Choice3Of4(branch, _) :: _ ->
         let ids =
           run

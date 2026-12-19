@@ -173,7 +173,7 @@ let __line(ix: Index, line: Store.Log.Line): Index =
     { ix with
         opNames = List.fold(ids, ix.opNames, fun(d, id) -> Dict.remove(d, branch + "\t" + id)) }
   | Move(from, into, ids) -> __move(ix, from, into, ids)
-  | Branch(id, parent, _, _) -> { ix with parents = Dict.set(ix.parents, id, parent) }
+  | Branch(id, parent, _, _, _) -> { ix with parents = Dict.set(ix.parents, id, parent) }
   | _ -> ix
 
 
@@ -334,7 +334,7 @@ let addedBy(r: Reader, kind: ItemKind, hash: Hash): Option<LanguageTools.Program
   | Some((k, offset, length)) when k == wanted ->
     let blob =
       match r.source with
-      | Live -> Builtin.storeFileRead("pack", offset, length)
+      | Live -> Store.Log.fileRead("pack", offset, length)
       | Dir(path) -> Store.Log.readAt(path + "/pack", offset, length)
 
     blob
@@ -389,9 +389,8 @@ let getSecret(r: Reader, hash: Hash): Option<LanguageTools.ProgramTypes.PackageS
 
 /// The open store's mirror, folded.
 let load(): Result<Reader, String> =
-  Builtin.storeFileSize("log")
-  |> Result.andThen(fun size -> Builtin.storeFileRead("log", 0, size))
-  |> Result.map(fun log -> Reader { index = fold(Store.Log.records(log)), source = Source.Live })
+  Store.Log.readStore()
+  |> Result.map(fun records -> Reader { index = fold(records), source = Source.Live })
 
 
 /// The mirror in <param dir>, folded.

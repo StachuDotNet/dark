@@ -105,14 +105,16 @@ type Line =
   | Op(OpLine)
 
   /// What an op's row says beyond the op: its commit ("" in a draft), when it landed, the branch
-  /// it was written on, and what wrote it
+  /// it was written on, what wrote it, who did ("" for now), and whether it came in a build's seed
   | OpMeta(
     branch: String,
     id: String,
     commit: String,
     created: String,
     authoredOn: String,
-    source: String)
+    source: String,
+    author: String,
+    seed: Bool)
 
   /// <param ids> on <param branch> committed as <param hash>
   | Commit(branch: String, hash: String, ids: List<String>)
@@ -123,7 +125,8 @@ type Line =
   /// <param ids> moved from <param from> to <param into>, as a merge moves them
   | Move(from: String, into: String, ids: List<String>)
 
-  | Branch(id: String, parent: String, name: String, created: String)
+  /// <param owner> is "" for now
+  | Branch(id: String, parent: String, name: String, created: String, owner: String)
 
   /// When a branch was merged and archived ("" when not)
   | BranchState(id: String, merged: String, archived: String)
@@ -150,6 +153,11 @@ type Line =
   | Base(branch: String, location: String, hash: String)
 
   | BaseDrop(branch: String, location: String)
+
+  /// A stored blob by its hash, its bytes in the pack
+  | StoredBlob(hash: String, blob: Blob)
+
+  | StoredBlobDrop(hash: String)
 
   /// Where the store stood once this record was written
   | At(Position)
@@ -229,12 +237,12 @@ let line(text: String): Line =
           extra = extra
           blob = __blob(where)
           dependencies = __dependencies(deps) })
-  | ["opmeta", branch, id, commit, created, authoredOn, source] ->
-    Line.OpMeta(branch, id, commit, created, authoredOn, source)
+  | ["opmeta", branch, id, commit, created, authoredOn, source, author, seed] ->
+    Line.OpMeta(branch, id, commit, created, authoredOn, source, author, seed == "1")
   | ["commit", branch, hash, ids] -> Line.Commit(branch, hash, __ids(ids))
   | ["drop", branch, ids] -> Line.Drop(branch, __ids(ids))
   | ["move", from, into, ids] -> Line.Move(from, into, __ids(ids))
-  | ["branch", id, parent, name, created] -> Line.Branch(id, parent, name, created)
+  | ["branch", id, parent, name, created, owner] -> Line.Branch(id, parent, name, created, owner)
   | ["branch-state", id, merged, archived] -> Line.BranchState(id, merged, archived)
   | ["branch-drop", id] -> Line.BranchDrop(id)
   | ["commit-row", hash, branch, message, originTs, created, parent, housekeeping] ->
@@ -261,6 +269,8 @@ let line(text: String): Line =
   | ["conflict-drop", id] -> Line.ConflictDrop(__unhex(id))
   | ["base", branch, location, hash] -> Line.Base(branch, location, hash)
   | ["base-drop", branch, location] -> Line.BaseDrop(branch, location)
+  | ["blob", hash, where] -> Line.StoredBlob(hash, __blob(where))
+  | ["blob-drop", hash] -> Line.StoredBlobDrop(hash)
   | ["at", seq, commits, bases, digest] ->
     Line.At(
       Position
@@ -275,10 +285,17 @@ let __zeroCheck(): Bytes =
 /// The good records of <param log>, a log's bytes, from the first to the first that is torn or
 /// does not chain to the one before it.
 let records(log: Bytes): List<Record> =
-  __recordsFrom(log, 0, __zeroCheck(), [])
+  __recordsFrom(log, 0, 0, __zeroCheck(), [])
 
 
-let __recordsFrom(log: Bytes, at: Int64, previous: Bytes, acc: List<Record>): List<Record> =
+/// <param base> is where <param log>'s first byte is in the log.
+let __recordsFrom(
+  log: Bytes,
+  base: Int64,
+  at: Int64,
+  previous: Bytes,
+  acc: List<Record>)
+  : List<Record> =
   let length = __u32(log, at)
   let headerLength = __u32(log, at + 12)
   let next = at + 12 + length
@@ -296,14 +313,47 @@ let __recordsFrom(log: Bytes, at: Int64, previous: Bytes, acc: List<Record>): Li
       | Some(header) ->
         let r =
           Record
-            { start = at
-              next = next
+            { start = base + at
+              next = base + next
               check = check
               lines = List.map(String.split(header, "\n"), fun l -> line(l))
-              data = at + 16 + headerLength }
+              data = base + at + 16 + headerLength }
 
-        __recordsFrom(log, next, check, [ r, ...acc ])
+        __recordsFrom(log, base, next, check, [ r, ...acc ])
       | None -> List.reverse(acc)
+
+
+/// The size of the open store's mirror file <param file>, `log` or `pack`.
+let fileSize(file: String): Result<Int64, String> =
+  Builtin.storeFileSize(file)
+
+
+/// <param length> bytes at <param offset> of the open store's mirror file <param file>.
+let fileRead(file: String, offset: Int64, length: Int64): Result<Bytes, String> =
+  Builtin.storeFileRead(file, offset, length)
+
+
+/// The good records of the open store's mirror.
+let readStore(): Result<List<Record>, String> =
+  recordsSince(0, __zeroCheck())
+
+
+/// The good records of the open store's mirror from <param offset>, the start of the record that
+/// follows the one whose check is <param previous>. An Error when the bytes there don't follow it:
+/// the mirror was made again since.
+let recordsSince(offset: Int64, previous: Bytes): Result<List<Record>, String> =
+  fileSize("log")
+  |> Result.andThen(fun size ->
+    if offset == size then
+      Ok([])
+    else if offset > size then
+      Error("the mirror is shorter than it was: it was made again")
+    else
+      fileRead("log", offset, size - offset)
+      |> Result.andThen(fun log ->
+        match __recordsFrom(log, offset, 0, previous, []) with
+        | [] -> Error("the mirror does not go on from there: it was made again")
+        | found -> Ok(found)))
 
 
 /// The good records of the mirror in <param dir>.
