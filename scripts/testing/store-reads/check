@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Every read `Darklang.Store.View` makes over the store's mirror, against the F# builtin that
+# reads SQLite: `pmFind` for every name and kind, `pmLocations` for every item ever named, `pmGet`
+# for every item. Exits 1 on any difference.
+#
+# The store is copied into a throwaway HOME, so the one given is only read.
+#
+# Usage: scripts/testing/store-reads/check [store.db] [cli]
+set -euo pipefail
+
+STORE="${1:-rundir/data.db}"
+CLI="${2:-backend/Build/out/Cli/Debug/net11.0/Cli}"
+[[ -x "$CLI" ]] || { echo "check: no CLI at $CLI" >&2; exit 2; }
+
+home=$(mktemp -d)
+trap 'rm -rf "$home"' EXIT
+mkdir "$home/.darklang"
+sqlite3 "$STORE" ".backup '$home/.darklang/data.db'"
+
+export HOME="$home"
+"$CLI" run-script "$(dirname "$0")/check.dark" < /dev/null
