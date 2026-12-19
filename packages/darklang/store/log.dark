@@ -1,0 +1,343 @@
+/// The store's mirror, read: the records of its `log`, their header lines as values, and the blob
+/// of an op. The F# store writes the mirror beside `data.db` after every write (`LibDB.StoreMirror`);
+/// SQLite is still the truth.
+///
+/// A record is length (u32, little-endian) | check (8 bytes) | body. The check is the first 8 bytes
+/// of SHA-256 over the previous record's check and the body, zeros before the first, so a record
+/// counts only where the one before it does. A body is header length (u32) | header | data. The
+/// header is lines of tab-separated fields, the data holds the blobs of the ops that add no item.
+/// The blobs of the ops that add an item are in `pack`.
+module Darklang.Store.Log
+
+/// Where an op's blob is.
+type Blob =
+  /// In its record's data, at <param offset> from where the data starts
+  | InRecord(offset: Int64, length: Int64)
+
+  /// In the pack, at <param offset>
+  | InPack(offset: Int64, length: Int64)
+
+  /// The line names no place it can be read
+  | Nowhere
+
+
+/// An item an op's item refers to, by the name it was referred to with ("" for none).
+type Dependency =
+  { hash: String
+    kind: String
+    location: String }
+
+
+/// An op, as its line says it.
+type OpLine =
+  { id: String
+    branch: String
+
+    /// Not committed yet: in its branch's draft
+    draft: Bool
+
+    /// Its authoring stamp
+    ts: String
+
+    /// `add-fn`, `set-name`, `deprecate`, ...
+    kind: String
+
+    /// The name it is about (`owner.module.name`), "" for an add
+    location: String
+
+    /// A rename's new name
+    location2: String
+
+    /// What it binds or is about, `kind:hash`, an add's own item
+    target: String
+
+    /// An add's doc comment, `deprecated` or `undeprecated`, the doc part an `update-doc` sets
+    extra: String
+
+    blob: Blob
+
+    /// An add's dependencies
+    dependencies: List<Dependency> }
+
+
+/// A conflict's row, as SQLite holds it.
+type Conflict =
+  { id: String
+    owner: String
+    modules: String
+    name: String
+    itemType: String
+    part: String
+    kind: String
+    candidates: String
+    autoResolvedTo: String
+    reason: String
+    status: String
+    resolvedBy: String
+    originTs: String
+    created: String
+    branch: String }
+
+
+/// Where the SQLite store stood when a record was written. A store standing anywhere else holds
+/// writes the mirror does not have yet.
+type Position =
+  { /// The last op seq handed out
+    seq: Int64
+
+    /// How many op rows there are
+    ops: Int64
+
+    /// The last commit row
+    commits: Int64
+
+    /// How many name bases there are
+    bases: Int64
+
+    /// Of the branches and conflicts
+    digest: String }
+
+
+/// One header line.
+type Line =
+  /// The first record's: the format the mirror is written in
+  | Format(version: Int64)
+
+  | Op(OpLine)
+
+  /// What an op's row says beyond the op: its commit ("" in a draft), when it landed, the branch
+  /// it was written on, and what wrote it
+  | OpMeta(branch: String, id: String, commit: String, created: String, authoredOn: String, source: String)
+
+  /// <param ids> on <param branch> committed as <param hash>
+  | Commit(branch: String, hash: String, ids: List<String>)
+
+  /// <param ids> removed from <param branch>
+  | Drop(branch: String, ids: List<String>)
+
+  /// <param ids> moved from <param from> to <param into>, as a merge moves them
+  | Move(from: String, into: String, ids: List<String>)
+
+  | Branch(id: String, parent: String, name: String, created: String)
+
+  /// When a branch was merged and archived ("" when not)
+  | BranchState(id: String, merged: String, archived: String)
+
+  | BranchDrop(id: String)
+
+  | CommitRow(hash: String, branch: String, message: String, originTs: String, created: String, parent: String, housekeeping: Bool)
+
+  | CommitRowDrop(hash: String)
+
+  | ConflictRow(Conflict)
+
+  | ConflictDrop(id: String)
+
+  /// What <param branch>'s parent bound <param location> to when the branch first touched it ("" for
+  /// nothing)
+  | Base(branch: String, location: String, hash: String)
+
+  | BaseDrop(branch: String, location: String)
+
+  /// Where the store stood once this record was written
+  | At(Position)
+
+  /// A line this reader does not know
+  | Unknown(String)
+
+
+/// A good record of the log.
+type Record =
+  { start: Int64
+
+    /// Where the next record starts
+    next: Int64
+
+    check: Bytes
+
+    lines: List<Line>
+
+    /// Where its data starts in the log
+    data: Int64 }
+
+
+let __u32(bytes: Bytes, at: Int64): Int64 =
+  match Bytes.readUInt32(bytes, at, Bytes.Endianness.LittleEndian) with
+  | Ok(n) -> UInt32.toInt64(n)
+  | Error(_) -> -1
+
+
+let __int(s: String): Int64 = Int64.parse(s) |> Result.withDefault(-1)
+
+
+let __ids(s: String): List<String> =
+  if s == "" then [] else String.split(s, ",")
+
+
+let __unhex(s: String): String =
+  Base16.decode(s)
+  |> Result.andThen(fun b -> Utf8.decode(b))
+  |> Result.withDefault("")
+
+
+let __blob(where: String): Blob =
+  match String.split(where, ":") with
+  | [ "rec", offset, length ] -> Blob.InRecord(__int(offset), __int(length))
+  | [ "pack", offset, length ] -> Blob.InPack(__int(offset), __int(length))
+  | _ -> Blob.Nowhere
+
+
+let __dependencies(s: String): List<Dependency> =
+  if s == "" then
+    []
+  else
+    String.split(s, "|")
+    |> List.filterMap(fun d ->
+      match String.split(d, " ") with
+      | [ hash, kind, location ] -> Some(Dependency { hash = hash, kind = kind, location = location })
+      | _ -> None)
+
+
+/// <param text>, one header line, as a value.
+let line(text: String): Line =
+  match String.split(text, "\t") with
+  | [ "format", version ] -> Line.Format(__int(version))
+  | [ "op", id, branch, draft, ts, kind, location, location2, target, extra, where, deps ] ->
+    Line.Op(
+      OpLine
+        { id = id
+          branch = branch
+          draft = draft == "1"
+          ts = ts
+          kind = kind
+          location = location
+          location2 = location2
+          target = target
+          extra = extra
+          blob = __blob(where)
+          dependencies = __dependencies(deps) }
+    )
+  | [ "opmeta", branch, id, commit, created, authoredOn, source ] ->
+    Line.OpMeta(branch, id, commit, created, authoredOn, source)
+  | [ "commit", branch, hash, ids ] -> Line.Commit(branch, hash, __ids(ids))
+  | [ "drop", branch, ids ] -> Line.Drop(branch, __ids(ids))
+  | [ "move", from, into, ids ] -> Line.Move(from, into, __ids(ids))
+  | [ "branch", id, parent, name, created ] -> Line.Branch(id, parent, name, created)
+  | [ "branch-state", id, merged, archived ] -> Line.BranchState(id, merged, archived)
+  | [ "branch-drop", id ] -> Line.BranchDrop(id)
+  | [ "commit-row", hash, branch, message, originTs, created, parent, housekeeping ] ->
+    Line.CommitRow(hash, branch, __unhex(message), originTs, created, parent, housekeeping == "1")
+  | [ "commit-row-drop", hash ] -> Line.CommitRowDrop(hash)
+  | [ "conflict", id, owner, modules, name, itemType, part, kind, candidates, autoResolvedTo, reason, status, resolvedBy, originTs, created, branch ] ->
+    Line.ConflictRow(
+      Conflict
+        { id = __unhex(id)
+          owner = __unhex(owner)
+          modules = __unhex(modules)
+          name = __unhex(name)
+          itemType = __unhex(itemType)
+          part = __unhex(part)
+          kind = __unhex(kind)
+          candidates = __unhex(candidates)
+          autoResolvedTo = __unhex(autoResolvedTo)
+          reason = __unhex(reason)
+          status = __unhex(status)
+          resolvedBy = __unhex(resolvedBy)
+          originTs = __unhex(originTs)
+          created = __unhex(created)
+          branch = __unhex(branch) }
+    )
+  | [ "conflict-drop", id ] -> Line.ConflictDrop(__unhex(id))
+  | [ "base", branch, location, hash ] -> Line.Base(branch, location, hash)
+  | [ "base-drop", branch, location ] -> Line.BaseDrop(branch, location)
+  | [ "at", seq, ops, commits, bases, digest ] ->
+    Line.At(
+      Position
+        { seq = __int(seq)
+          ops = __int(ops)
+          commits = __int(commits)
+          bases = __int(bases)
+          digest = digest }
+    )
+  | _ -> Line.Unknown(text)
+
+
+let __zeroCheck(): Bytes = Bytes.fromList([ 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8 ])
+
+
+/// The good records of <param log>, a log's bytes, from the first to the first that is torn or
+/// does not chain to the one before it.
+let records(log: Bytes): List<Record> =
+  __recordsFrom(log, 0, __zeroCheck(), [])
+
+
+let __recordsFrom(log: Bytes, at: Int64, previous: Bytes, acc: List<Record>): List<Record> =
+  let length = __u32(log, at)
+  let headerLength = __u32(log, at + 12)
+  let next = at + 12 + length
+
+  if length < 4 || next > Bytes.length(log) || headerLength > length - 4 then
+    List.reverse(acc)
+  else
+    let check = Bytes.slice(log, at + 4, at + 12) |> Result.withDefault(Bytes.empty)
+    let body = Bytes.slice(log, at + 12, next) |> Result.withDefault(Bytes.empty)
+
+    if Bytes.take(Crypto.sha256(Bytes.concat(previous, body)), 8) != check then
+      List.reverse(acc)
+    else
+      match Bytes.slice(body, 4, 4 + headerLength) |> Result.toOption |> Option.andThen(fun h -> Utf8.decode(h) |> Result.toOption) with
+      | Some(header) ->
+        let r =
+          Record
+            { start = at
+              next = next
+              check = check
+              lines = List.map(String.split(header, "\n"), fun l -> line(l))
+              data = at + 16 + headerLength }
+
+        __recordsFrom(log, next, check, [ r, ...acc ])
+      | None -> List.reverse(acc)
+
+
+/// The good records of the mirror in <param dir>.
+let read(dir: String): Result<List<Record>, String> =
+  Cli.File.readBytes(dir + "/log")
+  |> Result.map(fun log -> records(log))
+  |> Result.mapError(fun e -> "cannot read " + dir + "/log: " + display(e))
+
+
+/// Where the store stood at the last record that says, if any does. A store at another position
+/// holds writes the mirror does not have yet.
+let position(records: List<Record>): Option<Position> =
+  records
+  |> List.flatMap(fun r -> r.lines)
+  |> List.fold(None, fun(found, l) ->
+    match l with
+    | At(p) -> Some(p)
+    | _ -> found)
+
+
+/// The bytes at <param offset> in the file at <param path>.
+let __readAt(path: String, offset: Int64, length: Int64): Result<Bytes, String> =
+  match Cli.Posix.openFile(path, Cli.Posix.OpenFlags.rdonly(), Cli.Posix.Modes.none) with
+  | Error(e) -> Error("cannot open " + path + ": " + display(e))
+  | Ok(fd) ->
+    let read =
+      Cli.Posix.fdSeekFromStart(fd, offset)
+      |> Result.andThen(fun _ -> Cli.Posix.fdRead(fd, length))
+      |> Result.mapError(fun e -> "cannot read " + path + ": " + display(e))
+
+    let _ = Cli.Posix.fdClose(fd)
+
+    match read with
+    | Ok(bytes) when Bytes.length(bytes) == length -> Ok(bytes)
+    | Ok(_) -> Error(path + " ends before the blob does")
+    | Error(e) -> Error(e)
+
+
+/// The blob of <param op>, from <param record> in the mirror in <param dir>.
+let blob(dir: String, record: Record, op: OpLine): Result<Bytes, String> =
+  match op.blob with
+  | InRecord(offset, length) -> __readAt(dir + "/log", record.data + offset, length)
+  | InPack(offset, length) -> __readAt(dir + "/pack", offset, length)
+  | Nowhere -> Error("op " + op.id + " names no blob")

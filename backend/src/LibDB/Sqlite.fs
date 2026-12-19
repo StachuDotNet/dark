@@ -121,6 +121,9 @@ let connect (store : Store) : SqliteConnection =
 /// private layer shares its connection with every query, and a command made without the ADO
 /// transaction could not run on it while one was open. `IMMEDIATE`: the write lock is taken at the
 /// start, so what is read inside is what is written against. Rolled back unless committed.
+///
+/// Every write to the store's truth goes through one of these, so its commit is where the store's
+/// mirror (`StoreMirror`) is kept up.
 [<AllowNullLiteral>]
 type Transaction(conn : SqliteConnection) =
   let run (sql : string) =
@@ -128,8 +131,12 @@ type Transaction(conn : SqliteConnection) =
     cmd.CommandText <- sql
     cmd.ExecuteNonQuery() |> ignore<int>
   do run "BEGIN IMMEDIATE"
+  let mirror = StoreMirror.watch conn
 
-  member _.Commit() : unit = run "COMMIT"
+  member _.Commit() : unit =
+    match mirror with
+    | Some watch -> StoreMirror.commit watch (fun () -> run "COMMIT")
+    | None -> run "COMMIT"
 
   member _.Rollback() : unit = run "ROLLBACK"
 
@@ -247,6 +254,19 @@ let isReadOnly (path : string) : bool =
   && not (
     (System.IO.File.GetUnixFileMode path).HasFlag System.IO.UnixFileMode.UserWrite
   )
+
+/// Make <param store>'s mirror (`StoreMirror`) if it has none, and bring it up to the store. Not
+/// for a layer: a test's store is thrown away, and building one per test would cost the suite.
+let ensureMirror (store : Store) : unit =
+  if
+    store.layerOver.IsNone
+    && System.IO.File.Exists store.path
+    && not (isLayer store.path)
+    && not (isReadOnly store.path)
+  then
+    WriteGate.hold store (fun () ->
+      use conn = openConnection (connString store)
+      StoreMirror.ensure conn store.path)
 
 module Sql =
   // Initialize connection with PRAGMA settings that can't be set in the connection string.
