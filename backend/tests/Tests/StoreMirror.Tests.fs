@@ -47,13 +47,17 @@ let private read (dir : string) : List<List<string * Option<byte[]>>> =
           |> List.ofArray
           |> List.map (fun l ->
             let fields = l.Split('\t')
-            if fields[0] = "op" && fields.Length = 12 then
-              match fields[10].Split(':') with
+            let where =
+              if fields[0] = "op" && fields.Length = 12 then Some fields[10]
+              elif fields[0] = "blob" && fields.Length = 3 then Some fields[2]
+              else None
+            match where with
+            | Some where ->
+              match where.Split(':') with
               | [| "pack"; o; n |] -> (l, Some(Array.sub pack (int o) (int n)))
               | [| "rec"; o; n |] -> (l, Some(Array.sub log (data + int o) (int n)))
               | _ -> (l, None)
-            else
-              (l, None))
+            | None -> (l, None))
         go (at + 12 + length) check (lines :: acc)
   go 0 (Array.zeroCreate 8) []
 
@@ -79,13 +83,17 @@ let private fold (records : List<List<string * Option<byte[]>>>) : State =
       | "op" :: id :: branch :: draft :: ts :: _ ->
         let b = blob |> Option.map hex |> Option.defaultValue ""
         { s with ops = Map.add (tab [ branch; id ]) (tab [ draft; ts; b ]) s.ops }
-      | [ "opmeta"; branch; id; commit; created; authoredOn; source ] ->
+      | [ "opmeta"; branch; id; commit; created; authoredOn; source; _author; seed ] ->
         { s with
             meta =
               Map.add
                 (tab [ branch; id ])
-                (tab [ commit; created; authoredOn; source ])
+                (tab [ commit; created; authoredOn; source; seed ])
                 s.meta }
+      | [ "blob"; hash; _ ] ->
+        let b = blob |> Option.map hex |> Option.defaultValue ""
+        { s with rows = Map.add ("blob\t" + hash) b s.rows }
+      | [ "blob-drop"; hash ] -> { s with rows = Map.remove ("blob\t" + hash) s.rows }
       | [ "commit"; branch; _; ids ] ->
         each
           ids
@@ -114,7 +122,7 @@ let private fold (records : List<List<string * Option<byte[]>>>) : State =
                   meta = Map.remove key s.meta }
             | None -> s)
           s
-      | [ "branch"; id; parent; name; created ] ->
+      | [ "branch"; id; parent; name; created; _owner ] ->
         { s with
             rows =
               Map.add
@@ -166,12 +174,13 @@ let private truth (dbPath : string) : State =
   let opRows =
     rows
       "SELECT branch_id, id, commit_hash IS NULL, origin_ts, op_blob, coalesce(commit_hash, ''),
-              created_at, authored_on, source FROM package_ops"
+              created_at, authored_on, source,
+              EXISTS (SELECT 1 FROM seed_ops s WHERE s.op_id = package_ops.id) FROM package_ops"
   { ops =
       opRows
       |> List.map (fun r ->
         match r with
-        | [ branch; id; draft; ts; blob; _; _; _; _ ] ->
+        | [ branch; id; draft; ts; blob; _; _; _; _; _ ] ->
           (tab [ branch; id ], tab [ draft; ts; blob ])
         | _ -> ("", ""))
       |> Map.ofList
@@ -179,8 +188,8 @@ let private truth (dbPath : string) : State =
       opRows
       |> List.map (fun r ->
         match r with
-        | [ branch; id; _; _; _; commit; created; authoredOn; source ] ->
-          (tab [ branch; id ], tab [ commit; created; authoredOn; source ])
+        | [ branch; id; _; _; _; commit; created; authoredOn; source; seed ] ->
+          (tab [ branch; id ], tab [ commit; created; authoredOn; source; seed ])
         | _ -> ("", ""))
       |> Map.ofList
     rows =
@@ -197,6 +206,8 @@ let private truth (dbPath : string) : State =
             "SELECT id, owner, modules, name, item_type, part, kind, candidates, auto_resolved_to,
                     reason, status, resolved_by, origin_ts, created_at, branch_id FROM conflicts" do
           ("conflict\t" + text r[0], tab (List.map text r[1..]))
+        for r in rows "SELECT hash, bytes FROM package_blobs" do
+          ("blob\t" + r[0], r[1])
         for r in
           rows
             "SELECT branch_id, owner, modules, name, base_hash FROM branch_name_bases" do
@@ -241,7 +252,8 @@ let private freshStore () : Store =
     LibDB.Sqlite.Sql.query
       TestUtils.TestUtils.store
       "SELECT sql FROM sqlite_master WHERE type = 'table' AND name IN
-         ('package_ops', 'commits', 'branches', 'branch_name_bases', 'conflicts')"
+         ('package_ops', 'commits', 'branches', 'branch_name_bases', 'conflicts',
+          'seed_ops', 'package_blobs')"
     |> LibDB.Sqlite.Sql.executeRows (fun read -> read.string "sql")
   use conn = LibDB.Sqlite.connect store
   for sql in schema do
@@ -368,7 +380,9 @@ let private insertOps (branch : string) (first : int) (ops : List<PT.PackageOp>)
 let private scenario (store : Store) : unit =
   write
     store
-    (insertOps
+    (("INSERT INTO seed_ops (op_id) VALUES (@id)",
+      [ "@id", box (string (LibDB.Inserts.computeOpHash addShape)) ])
+     :: insertOps
       main
       1
       [ addShape
@@ -383,7 +397,8 @@ let private scenario (store : Store) : unit =
        VALUES ('c1', @main, 'first	with a tab', '2026-12-19T00:00:10.000Z', '2026-12-19 00:00:10', '', 0)",
       [ "@main", box main ]
       "UPDATE package_ops SET commit_hash = 'c1' WHERE branch_id = @main AND commit_hash IS NULL",
-      [ "@main", box main ] ]
+      [ "@main", box main ]
+      "INSERT INTO package_blobs (hash, length, bytes) VALUES ('b1', 3, x'010203')", [] ]
   write
     store
     [ "INSERT INTO branches (id, name, parent_id, created_at)

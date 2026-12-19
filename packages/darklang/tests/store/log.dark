@@ -12,11 +12,11 @@ let kindOf(l: Store.Log.Line): String =
   match l with
   | Format(_) -> "format"
   | Op(op) -> "op " + op.kind
-  | OpMeta(_, _, _, _, _, _) -> "opmeta"
+  | OpMeta(_, _, _, _, _, _, _, _) -> "opmeta"
   | Commit(_, _, ids) -> "commit " + display(List.length(ids))
   | Drop(_, ids) -> "drop " + display(List.length(ids))
   | Move(_, _, ids) -> "move " + display(List.length(ids))
-  | Branch(_, _, _, _) -> "branch"
+  | Branch(_, _, _, _, _) -> "branch"
   | BranchState(_, _, _) -> "branch-state"
   | BranchDrop(_) -> "branch-drop"
   | CommitRow(_, _, _, _, _, _, _) -> "commit-row"
@@ -25,6 +25,8 @@ let kindOf(l: Store.Log.Line): String =
   | ConflictDrop(_) -> "conflict-drop"
   | Base(_, _, _) -> "base"
   | BaseDrop(_, _) -> "base-drop"
+  | StoredBlob(_, _) -> "blob"
+  | StoredBlobDrop(_) -> "blob-drop"
   | At(_) -> "at"
   | Unknown(text) -> "unknown " + text
 
@@ -36,7 +38,7 @@ test readsEveryRecord =
     [ "format"
       "at"
       "op add-type,opmeta,op set-name,opmeta,op add-value,opmeta,op set-name,opmeta,op add-fn,opmeta,op set-name,opmeta,at"
-      "commit-row,commit 6,opmeta,opmeta,opmeta,opmeta,opmeta,opmeta,at"
+      "commit-row,commit 6,opmeta,opmeta,opmeta,opmeta,opmeta,opmeta,blob,at"
       "branch,at"
       "op deprecate,opmeta,op update-doc,opmeta,op unbind,opmeta,base,at"
       "drop 1,at"
@@ -120,7 +122,28 @@ test readsTheOtherLines =
         match l with
         | BranchState(_, merged, archived) -> Some((merged, archived))
         | _ -> None)
-      |> Test.equal(Some(("2026-12-19 00:00:17", ""))) ])
+      |> Test.equal(Some(("2026-12-19 00:00:17", "")))
+
+      // the scenario marks the first op as one a seed brought
+      lines
+      |> List.filterMap(fun l ->
+        match l with
+        | OpMeta(_, _, _, _, _, _, author, seed) -> Some((author, seed))
+        | _ -> None)
+      |> List.take(2)
+      |> Test.equal([ ("", true), ("", false) ])
+
+      pick(fun l ->
+        match l with
+        | Branch(_, _, name, _, owner) -> Some((name, owner))
+        | _ -> None)
+      |> Test.equal(Some(("feature", "")))
+
+      pick(fun l ->
+        match l with
+        | StoredBlob(hash, InPack(_, length)) -> Some((hash, length))
+        | _ -> None)
+      |> Test.equal(Some(("b1", 3))) ])
 
 
 test saysWhereTheStoreStood =
@@ -129,7 +152,7 @@ test saysWhereTheStoreStood =
   |> Test.equal(
     Some(
       Store.Log.Position
-        { seq = 9, commits = 1, bases = 0, digest = "06a2e9fce64b0903" }))
+        { seq = 9, commits = 1, bases = 0, digest = "5ab83f4b7d7ecf4f" }))
 
 
 /// the first 8 bytes of the SHA-256 of each op's blob, as F# stored it
@@ -180,3 +203,15 @@ test stopsAtATornTail =
         Store.Log.position(torn)
         |> Option.map(fun p -> p.bases)
         |> Test.equal(Some(1)) ])
+
+
+test recordsGoOnFromACursor =
+  let log = Cli.File.readBytes(fixture + "/log") |> Result.withDefault(Bytes.empty)
+  let all = Store.Log.records(log)
+  match all with
+  | [_, second, ...rest] ->
+    let from = second.next
+    let after = Bytes.slice(log, from, Bytes.length(log)) |> Result.withDefault(Bytes.empty)
+    (Store.Log.__recordsFrom(after, from, 0, second.check, []), Store.Log.__recordsFrom(after, from, 0, Store.Log.__zeroCheck(), []))
+    |> Test.equal((rest, []))
+  | _ -> Test.fail("the fixture has records")
