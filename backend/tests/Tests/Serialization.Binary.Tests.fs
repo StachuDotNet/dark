@@ -496,6 +496,107 @@ module RT =
     }
 
 
+/// The Dark op codec, `LanguageTools.BinarySerialization`, against this writer: every op case
+/// and the nodes `Values.ProgramTypes.packageOps` leaves out read as the same op from these bytes,
+/// and write back to them.
+module DarkCodec =
+  module PT2DT = LibExecution.ProgramTypesToDarkTypes
+  module Bytes = LibExecution.Bytes
+  module Exe = LibExecution.Execution
+
+  let private extras : List<PT.PackageOp> =
+    let loc : PT.ItemLocation =
+      { owner = "MyOrg"; modules = [ "Keys" ]; name = "token" }
+    let high = 18446744073709551615UL
+    let half = 9223372036854775808UL
+    let resolved name : PT.NameResolution<'a> =
+      { originalName = [ "token" ]
+        resolved = Ok { name = name; location = Some loc } }
+    let body =
+      PT.ELet(
+        high,
+        PT.LPVariable(half, "t"),
+        Some PT.TSecret,
+        PT.EValue(half, resolved (PT.FQValueName.Secret Values.hashPT)),
+        PT.EMatch(
+          high,
+          PT.EInt64Suffixed(half, -7L),
+          [ { pat = PT.MPInt64Suffixed(high, -7L)
+              whenCondition = None
+              rhs = PT.EFloat64Suffixed(half, Negative, "1", "5") }
+            { pat = PT.MPFloat64Suffixed(half, Positive, "2", "25")
+              whenCondition = Some(PT.EUInt64(high, high))
+              rhs = PT.EUInt64(half, half) } ]
+        )
+      )
+    let typ =
+      PT.TTuple(
+        PT.TDecimal,
+        PT.TDateTime,
+        [ PT.TChar; PT.TUuid; PT.TBytes; PT.TStream PT.TSecret; PT.TFloat32 ]
+      )
+    let secret kind : PT.PackageSecret.PackageSecret =
+      { hash = Values.hashPT
+        description = "the API key"
+        key = Values.uuid
+        kind = kind }
+
+    [ PT.PackageOp.AddValue
+        { hash = Values.hashPT; body = body; description = ""; typ = Some typ }
+      PT.PackageOp.AddSecret(secret LibExecution.HostSecrets.Text)
+      PT.PackageOp.AddSecret(secret LibExecution.HostSecrets.Bytes)
+      PT.PackageOp.AddSecret(secret LibExecution.HostSecrets.Json)
+      PT.PackageOp.SetName(loc, PT.Reference.PackageSecret Values.hashPT, None)
+      PT.PackageOp.Unbind(PT.PackageLocation.Secret loc, Some Values.hashPT) ]
+
+  let readsAndWritesTheSameBytes =
+    testTask "the Dark op codec reads and writes the bytes this writer gives" {
+      let fn name =
+        let at : PT.ItemLocation =
+          { owner = "Darklang"
+            modules = [ "LanguageTools"; "BinarySerialization" ]
+            name = name }
+        match pmPT.findFn at with
+        | Some(PT.Hash hash) -> RT.FQFnName.fqPackage hash
+        | None -> failtest $"no fn at {at}"
+      let ofBlob = fn "opOfBlob"
+      let toBlob = fn "opToBlob"
+      let state = executionStateFor pmPT false
+
+      for op in Values.ProgramTypes.packageOps @ extras do
+        let blob = BS.PT.PackageOp.serialize (System.Guid.NewGuid()) op
+        let kind = BS.PT.PackageOp.kind op
+
+        let! read =
+          Exe.executeFunction
+            state
+            ofBlob
+            []
+            (NEList.singleton (Bytes.newEphemeral blob))
+        match unwrapExecutionResult state read with
+        | RT.DEnum(_, _, _, "Some", [ dv ]) ->
+          Expect.equal
+            (PT2DT.PackageOp.fromDT dv)
+            (Some op)
+            $"{kind}: reads as the same op"
+        | other -> failtest $"{kind}: did not read: {other}"
+
+        let! written =
+          Exe.executeFunction
+            state
+            toBlob
+            []
+            (NEList.singleton (PT2DT.PackageOp.toDT op))
+        match unwrapExecutionResult state written with
+        | RT.DBytes bytes ->
+          Expect.equal
+            (Bytes.readBytes state bytes)
+            blob
+            $"{kind}: writes the same bytes"
+        | other -> failtest $"{kind}: did not write: {other}"
+    }
+
+
 let tests =
   testList
     "Binary Serialization"
@@ -537,4 +638,6 @@ let tests =
           RT.dictWithBytesKeyRoundtrips
           RT.dictWithLambdaKeyRejectedOnRead
           RT.closureAccessIsStripped
-          RT.namedFnAccessIsStripped ] ]
+          RT.namedFnAccessIsStripped ]
+
+      testList "Dark op codec" [ DarkCodec.readsAndWritesTheSameBytes ] ]
