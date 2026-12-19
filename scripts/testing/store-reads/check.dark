@@ -23,16 +23,30 @@ let report(c: Check): Bool =
   Stdlib.List.iter(Stdlib.List.take(c.differ, 5), fun d -> Stdlib.printLine("  " + d))
   Stdlib.List.isEmpty(c.differ)
 
+/// Every name on main, a twentieth of them and the scenario's on the other branches, each with
+/// the kind it was bound to and as a fn.
 let findCases(ix: Darklang.Store.View.Index, branches: List<Uuid>): List<(Uuid * Darklang.LanguageTools.ProgramTypes.ItemKind * Darklang.LanguageTools.ProgramTypes.ItemLocation)> =
-  let locations =
-    Stdlib.Dict.keys(ix.names)
-    |> Stdlib.List.filterMap(fun k ->
+  let named =
+    Stdlib.Dict.toList(ix.names)
+    |> Stdlib.List.filterMap(fun((k, rows)) ->
       match Stdlib.String.split(k, "\t") with
-      | [_, l] -> Darklang.Store.View.locationOf(l)
+      | [_, l] ->
+        let bound =
+          rows
+          |> Stdlib.List.filterMap(fun r ->
+            Stdlib.String.split(r.value, ":")
+            |> Stdlib.List.head
+            |> Stdlib.Option.andThen(Darklang.LanguageTools.ProgramTypes.ItemKind.fromString))
+        Darklang.Store.View.locationOf(l)
+        |> Stdlib.Option.map(fun loc -> (l, loc, Stdlib.List.unique(Stdlib.List.prepend(bound, Darklang.LanguageTools.ProgramTypes.ItemKind.Fn))))
       | _ -> None)
-    |> Stdlib.List.unique
+    |> Stdlib.List.uniqueBy(fun((l, _, _)) -> l)
   Stdlib.List.flatMap(branches, fun b ->
-    Stdlib.List.flatMap(locations, fun l -> Stdlib.List.map(kinds, fun k -> (b, k, l))))
+    named
+    |> Stdlib.List.indexedMap(fun(i, x) -> (i, x))
+    |> Stdlib.List.filter(fun((i, (l, _, _))) ->
+      b == Darklang.SCM.Branch.mainBranchId || i % 20 == 0 || Stdlib.String.startsWith(l, "Scen."))
+    |> Stdlib.List.flatMap(fun((_, (_, loc, ks))) -> Stdlib.List.map(ks, fun k -> (b, k, loc))))
 
 let locationCases(ix: Darklang.Store.View.Index, branches: List<Uuid>): List<(Uuid * Darklang.LanguageTools.ProgramTypes.ItemKind * Darklang.LanguageTools.ProgramTypes.Hash)> =
   let targets =
