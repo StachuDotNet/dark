@@ -16,7 +16,8 @@
 /// commits, and its record is appended after, under a flock on `log`, so records land in commit
 /// order. A record ends with an `at` line: where the store stood once it was written (`position`).
 /// When the store stands anywhere else when a transaction starts (a crash between a commit and its
-/// append, a build without this), the mirror is rebuilt instead of appended to.
+/// append, a build without this), the mirror is rebuilt instead of appended to. A transaction that
+/// empties the op log (a reload's purge) removes the mirror, and the next start makes it again.
 module LibDB.StoreMirror
 
 open System
@@ -421,12 +422,18 @@ let private record
   (pieces : List<Piece>)
   (at : Option<string>)
   : byte[] * byte[] * Tail =
-  let (pack, data, lines) =
+  let (pack, _, data, _, lines) =
     pieces
     |> List.fold
-      (fun (pack : List<byte[]>, data : List<byte[]>, lines : List<string>) piece ->
+      (fun
+           (pack : List<byte[]>,
+            packEnd : int64,
+            data : List<byte[]>,
+            dataEnd : int,
+            lines : List<string>)
+           piece ->
         match piece with
-        | Line l -> (pack, data, l :: lines)
+        | Line l -> (pack, packEnd, data, dataEnd, l :: lines)
         | Op o ->
           let op =
             try
@@ -438,14 +445,19 @@ let private record
             | Some op -> fieldsOf op
             | None -> [ "unknown"; ""; ""; ""; ""; "" ]
           let length = o.blob.Length
-          let (pack, data, where) =
+          let (pack, packEnd, data, dataEnd, where) =
             if Option.exists addsAnItem op then
-              let offset =
-                tail.pack + (pack |> List.sumBy (fun b -> int64 b.Length))
-              (o.blob :: pack, data, $"pack:{offset}:{length}")
+              (o.blob :: pack,
+               packEnd + int64 length,
+               data,
+               dataEnd,
+               $"pack:{packEnd}:{length}")
             else
-              let offset = data |> List.sumBy (fun b -> b.Length)
-              (pack, o.blob :: data, $"rec:{offset}:{length}")
+              (pack,
+               packEnd,
+               o.blob :: data,
+               dataEnd + length,
+               $"rec:{dataEnd}:{length}")
           let opLine =
             match fields with
             | [ kind; location; location2; target; extra; deps ] ->
@@ -463,8 +475,8 @@ let private record
                   where
                   deps ]
             | _ -> ""
-          (pack, data, opMetaLine o :: opLine :: lines))
-      ([], [], [])
+          (pack, packEnd, data, dataEnd, opMetaLine o :: opLine :: lines))
+      ([], tail.pack, [], 0, [])
   let lines =
     List.rev lines @ (at |> Option.map (fun p -> "at\t" + p) |> Option.toList)
   let header = Text.Encoding.UTF8.GetBytes(String.concat "\n" lines)
@@ -667,10 +679,10 @@ let private runs (key : 'a -> Option<'k>) (xs : List<'a>) : List<List<'a>> =
     xs
     []
 
-/// What <param changes> did, as one record: an op added is its line, ops removed are a `drop`,
-/// ops moved to another branch a `move`, ops committed a `commit` (with their `opmeta` again), and
-/// any other row written is its lines as it stands now (or its `-drop` line), once, where it was
-/// last written.
+/// What <param changes> did, 500 ops or lines to a record: an op added is its line, ops removed
+/// are a `drop`, ops moved to another branch a `move`, ops committed a `commit` (with their
+/// `opmeta` again), and any other row written is its lines as it stands now (or its `-drop`
+/// line), once, where it was last written.
 let private delta
   (conn : SqliteConnection)
   (changes : List<Change>)
@@ -753,7 +765,7 @@ let private delta
              [])
         @ (moved |> List.map (opMetaLine >> Line))
       | _ -> [])
-  [ pieces ]
+  chunks 500 pieces
 
 let private readChanges (conn : SqliteConnection) : List<Change> =
   let found =
@@ -809,11 +821,16 @@ let commit (w : Watch) (doCommit : unit -> unit) : unit =
         try
           let tail = readTail log w.dir
           let after = position w.conn
-          if tail.position = w.before && opsAt after <> "0" then
-            Some(log, tail, delta w.conn changes, after)
+          if opsAt after = "0" then
+            // emptied, as a reload's purge empties it before it fills it again: what follows is
+            // the whole store, so the next start makes the mirror afresh rather than every
+            // write of the refill appending to it
+            Some(log, tail, None, after)
+          elif tail.position = w.before then
+            Some(log, tail, Some(delta w.conn changes), after)
           else
-            // behind, or emptied (a purge): start again from what the store holds
-            Some(log, emptyTail, everything w.conn, after)
+            // behind: start again from what the store holds
+            Some(log, emptyTail, Some(everything w.conn), after)
         with e ->
           log.Dispose()
           raise e
@@ -825,7 +842,9 @@ let commit (w : Watch) (doCommit : unit -> unit) : unit =
     match pending with
     | Some(log, tail, records, after) ->
       try
-        append log w.dir tail records after
+        match records with
+        | Some records -> append log w.dir tail records after
+        | None -> Directory.Delete(w.dir, true)
       with e ->
         failed e
     | None -> ()

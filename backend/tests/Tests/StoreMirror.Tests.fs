@@ -499,6 +499,12 @@ let private missingIsMade =
       Expect.isFalse (Directory.Exists dir) "no mirror until a start makes one"
       LibDB.Sqlite.ensureMirror store
       expectMirrorsTruth store "made"
+      // a reload's purge empties the op log, and the refill that follows is the whole store
+      write store [ "DELETE FROM package_ops", [] ]
+      Expect.isFalse (Directory.Exists dir) "emptying the op log removes the mirror"
+      write store (insertOps main 30 [ addSeven ])
+      LibDB.Sqlite.ensureMirror store
+      expectMirrorsTruth store "made after the refill"
     finally
       dispose store
   }
