@@ -194,11 +194,13 @@ module TuplesVsNonTuples =
   test matching =
     Test.all(
       [ (match Tuples.NotTuple("printer broke", 7) with
-         | NotTuple(reason, 7) -> reason)
+         | NotTuple(reason, 7) -> reason
+         | _ -> "fail")
         |> Test.equal("printer broke")
 
         (match Tuples.Tuple(("printer broke", 7)) with
-         | Tuple((reason, 7)) -> reason)
+         | Tuple((reason, 7)) -> reason
+         | _ -> "fail")
         |> Test.equal("printer broke") ])
 
 

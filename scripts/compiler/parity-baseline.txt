@@ -6,26 +6,10 @@ Darklang.Language.Tests.Basic.or	darkc's type checker rejects code the interpret
 Darklang.Language.Tests.Conditionals.ifElse	darkc's type checker rejects code the interpreter runs
 Darklang.Language.Tests.Conditionals.ifWithoutElse	darkc's type checker rejects code the interpreter runs
 Darklang.Language.Tests.Enums.Errors.User.matching	darkc rejects a match the interpreter runs without covering every case
-Darklang.Language.Tests.Enums.TuplesVsNonTuples.matching	darkc rejects a match the interpreter runs without covering every case
 Darklang.Language.Tests.Equality.lambdas	darkc's type checker rejects code the interpreter runs
 Darklang.Language.Tests.Lambdas.lambdaOutlivingItsFnIsNotHeldToItsTypes	darkc's type checker rejects code the interpreter runs
-Darklang.Language.Tests.LetBindings.shadowing	darkc rejects a match the interpreter runs without covering every case
-Darklang.Language.Tests.MatchExpressions.GuardClause.guardClauses	darkc's type checker rejects code the interpreter runs
-Darklang.Language.Tests.MatchExpressions.GuardClause.guardEdgeCases	darkc's type checker rejects code the interpreter runs
-Darklang.Language.Tests.MatchExpressions.PatternGrouping.orPatterns	darkc's type checker rejects code the interpreter runs
-Darklang.Language.Tests.MatchExpressions.TypeErrors.oneWildcardPerField	darkc rejects a match the interpreter runs without covering every case
-Darklang.Language.Tests.MatchExpressions.consPatterns	darkc rejects a match the interpreter runs without covering every case
-Darklang.Language.Tests.MatchExpressions.int128Patterns	darkc rejects a match the interpreter runs without covering every case
-Darklang.Language.Tests.MatchExpressions.int16Patterns	darkc rejects a match the interpreter runs without covering every case
-Darklang.Language.Tests.MatchExpressions.int32Patterns	darkc rejects a match the interpreter runs without covering every case
-Darklang.Language.Tests.MatchExpressions.int8Patterns	darkc rejects a match the interpreter runs without covering every case
-Darklang.Language.Tests.MatchExpressions.resultPatterns	darkc rejects a match the interpreter runs without covering every case
-Darklang.Language.Tests.MatchExpressions.tuplePatterns	darkc's type checker rejects code the interpreter runs
-Darklang.Language.Tests.MatchExpressions.uint128Patterns	darkc rejects a match the interpreter runs without covering every case
-Darklang.Language.Tests.MatchExpressions.uint16Patterns	darkc rejects a match the interpreter runs without covering every case
-Darklang.Language.Tests.MatchExpressions.uint32Patterns	darkc rejects a match the interpreter runs without covering every case
-Darklang.Language.Tests.MatchExpressions.uint64Patterns	darkc rejects a match the interpreter runs without covering every case
-Darklang.Language.Tests.MatchExpressions.uint8Patterns	darkc rejects a match the interpreter runs without covering every case
+Darklang.Language.Tests.MatchExpressions.PatternGrouping.orPatternsBindingANameAtTwoTypes	darkc's type checker rejects code the interpreter runs
+Darklang.Language.Tests.MatchExpressions.tuplePatternOfTheWrongShapeDoesNotMatch	darkc's type checker rejects code the interpreter runs
 Darklang.Language.Tests.TupleLiterals.elementAccess	darkc's type checker rejects code the interpreter runs
 Darklang.Language.Tests.Unwrap.errorThroughUnknownReturn	darkc's type checker rejects code the interpreter runs
 Darklang.Stdlib.Cli.Stdin.Tests.Input.loneEscape	darkc uses its own older copy of a definition the test uses

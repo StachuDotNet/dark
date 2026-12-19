@@ -29,7 +29,8 @@ test int64Patterns =
 
       (match 999999999999999 with
        | 0 -> "fail"
-       | 999999999999999 -> "pass")
+       | 999999999999999 -> "pass"
+       | _ -> "fail")
       |> Test.equal("pass") ])
 
 
@@ -55,7 +56,8 @@ test uint64Patterns =
 
       (match 18446744073709551615u64 with
        | 0 -> "fail"
-       | 18446744073709551615u64 -> "pass")
+       | 18446744073709551615u64 -> "pass"
+       | _ -> "fail")
       |> Test.equal("pass") ])
 
 
@@ -82,7 +84,8 @@ test int8Patterns =
 
       (match 127s8 with
        | 0s8 -> "fail"
-       | 127s8 -> "pass")
+       | 127s8 -> "pass"
+       | _ -> "fail")
       |> Test.equal("pass") ])
 
 
@@ -108,7 +111,8 @@ test uint8Patterns =
 
       (match 255u8 with
        | 0u8 -> "fail"
-       | 255u8 -> "pass")
+       | 255u8 -> "pass"
+       | _ -> "fail")
       |> Test.equal("pass") ])
 
 
@@ -135,7 +139,8 @@ test int16Patterns =
 
       (match 32767s16 with
        | 0s16 -> "fail"
-       | 32767s16 -> "pass")
+       | 32767s16 -> "pass"
+       | _ -> "fail")
       |> Test.equal("pass") ])
 
 
@@ -161,7 +166,8 @@ test uint16Patterns =
 
       (match 65535u16 with
        | 0u16 -> "fail"
-       | 65535u16 -> "pass")
+       | 65535u16 -> "pass"
+       | _ -> "fail")
       |> Test.equal("pass") ])
 
 
@@ -188,7 +194,8 @@ test int32Patterns =
 
       (match 2147483647s32 with
        | 0s32 -> "fail"
-       | 2147483647s32 -> "pass")
+       | 2147483647s32 -> "pass"
+       | _ -> "fail")
       |> Test.equal("pass") ])
 
 
@@ -214,7 +221,8 @@ test uint32Patterns =
 
       (match 4294967295u32 with
        | 0u32 -> "fail"
-       | 4294967295u32 -> "pass")
+       | 4294967295u32 -> "pass"
+       | _ -> "fail")
       |> Test.equal("pass") ])
 
 
@@ -241,7 +249,8 @@ test int128Patterns =
 
       (match 170141183460469231731687303715884105727s128 with
        | 0 -> "fail"
-       | 170141183460469231731687303715884105727s128 -> "pass")
+       | 170141183460469231731687303715884105727s128 -> "pass"
+       | _ -> "fail")
       |> Test.equal("pass") ])
 
 
@@ -267,7 +276,8 @@ test uint128Patterns =
 
       (match 340282366920938463463374607431768211455u128 with
        | 0 -> "fail"
-       | 340282366920938463463374607431768211455u128 -> "pass")
+       | 340282366920938463463374607431768211455u128 -> "pass"
+       | _ -> "fail")
       |> Test.equal("pass") ])
 
 
@@ -535,7 +545,8 @@ let complexSum(list: List<List<Int64>>): Int64 =
 test consPatterns =
   Test.all(
     [ (match [ 1, 2, 3 ] with
-       | [1, 2, 3] -> 42)
+       | [1, 2, 3] -> 42
+       | _ -> 2)
       |> Test.equal(42)
 
       (match [ 1, 2, 3 ] with
@@ -561,7 +572,8 @@ test consPatterns =
          head
          + (rest
             |> List.head
-            |> Builtin.unwrap))
+            |> Builtin.unwrap)
+       | [] -> 0)
       |> Test.equal(3)
 
       // head tail
@@ -574,7 +586,8 @@ test consPatterns =
       headTail([ 1, 2, 3 ]) |> Test.equal((1, [ 2, 3 ]))
 
       (match [ "dd", "aa", "fff", "gg" ] with
-       | [head, ...tail] -> (head, tail))
+       | [head, ...tail] -> (head, tail)
+       | [] -> ("", []))
       |> Test.equal(("dd", [ "aa", "fff", "gg" ]))
 
       // heads tail
@@ -599,7 +612,8 @@ test consPatterns =
       (match [ 1, 2, 3, 4 ] with
        | [1, a, 4, 3] -> a + 1
        | [_, a, ...] -> a + 2
-       | [1, a, ...rest] -> a + 3)
+       | [1, a, ...rest] -> a + 3
+       | _ -> 0)
       |> Test.equal(4)
 
       // misc
@@ -607,12 +621,14 @@ test consPatterns =
        | [2, a, 3, 4] -> a + 1
        | [1, a, 4, 3] -> a + 2
        | [1, a, 3, 4] -> a + 3
-       | [1, a, ...rest] -> a + 4)
+       | [1, a, ...rest] -> a + 4
+       | _ -> 0)
       |> Test.equal(5)
 
       (match [ 1, 2, 3, 4 ] with
        | [2, a, ...rest] -> a - 1
-       | [1, a, ...rest] -> a * 2)
+       | [1, a, ...rest] -> a * 2
+       | _ -> 0)
       |> Test.equal(4) ])
 
 
@@ -675,16 +691,26 @@ test tuplePatterns =
        | _ -> "fail")
       |> Test.equal("pass")
 
-      (match 1, 'a' with
+      (match true, [ 1, 2 ] with
+       | true, [1, 2, 3] -> "fail"
+       | false, _ -> "fail"
+       | true, [1, 2] -> "pass"
+       | _ -> "fail")
+      |> Test.equal("pass") ])
+
+
+// the type checkers reject a pattern of the wrong shape; running, it just doesn't match
+test tuplePatternOfTheWrongShapeDoesNotMatch =
+  Test.all(
+    [ (match 1, 'a' with
        | 1, 'a', true -> "fail"
        | 1, 'a' -> "pass")
       |> Test.equal("pass")
 
-      (match true, [ 1, 2 ] with
-       | true, [1, 2, 3] -> "fail"
-       | false, _ -> "fail"
-       | true, [1, 2] -> "pass")
-      |> Test.equal("pass") ])
+      (match 5 with
+       | x, y when x > 0 -> true
+       | _ -> false)
+      |> Test.equal(false) ])
 
 
 test nestedTuplePatterns =
@@ -746,7 +772,8 @@ test resultPatterns =
       (match Error("failure") with
        | Ok(_) -> "fail"
        | Error("success") -> "fail"
-       | Error("failure") -> "pass")
+       | Error("failure") -> "pass"
+       | _ -> "fail")
       |> Test.equal("pass")
 
       (match Error("failure") with
@@ -914,7 +941,8 @@ module TypeErrors =
 
   test oneWildcardPerField =
     (match TestType.PortedTwoArgs(1, 2) with
-     | PortedTwoArgs(_, _) -> "wildcards allowed")
+     | PortedTwoArgs(_, _) -> "wildcards allowed"
+     | _ -> "no match")
     |> Test.equal("wildcards allowed")
 
 
@@ -941,7 +969,7 @@ module GuardClause =
         (match 5 with
          | x when x > 0 -> "positive"
          | x when x < 0 -> "negative"
-         | _ -> false)
+         | _ -> "zero")
         |> Test.equal("positive")
 
         (match 5, "hello" with
@@ -977,22 +1005,25 @@ module GuardClause =
     Test.all(
       [ (match 5 with
          | 5 -> false
-         | x when y > 0 -> true)
+         | x when Language.Tests.raiseRuntimeError("guard ran") -> true
+         | _ -> true)
         |> Test.equal(false)
 
         (match 5 with
          | x when x + 1 == 6 -> true
-         | 5 -> false)
+         | 5 -> false
+         | _ -> false)
         |> Test.equal(true)
 
         (match 5 with
-         | x, y when x > 0 -> true
+         | 6 when Language.Tests.raiseRuntimeError("guard ran") -> true
          | _ -> false)
         |> Test.equal(false)
 
         (match Error(5) with
          | Ok(x) when x > 2 -> false
-         | Error(_) -> true)
+         | Error(_) -> true
+         | Ok(_) -> false)
         |> Test.equal(true) ])
 
 
@@ -1068,7 +1099,24 @@ module PatternGrouping =
          | _ -> "fail")
         |> Test.equal("pass")
 
-        (match [ 1, 2 ] with
+        (match Ok(1), Error("error") with
+         | Ok(_), Ok(_) -> "pass"
+         | (Error(err), Ok(_)) | (Ok(_), Error(err)) -> err
+         | _ -> "fail")
+        |> Test.equal("error")
+
+        (match Error("error"), Ok(1) with
+         | Ok(_), Ok(_) -> "pass"
+         | (Error(err), Ok(_)) | (Ok(_), Error(err)) -> err
+         | _ -> "fail")
+        |> Test.equal("error") ])
+
+
+  // the type checkers want a name bound at one type in every alternative; running, the
+  // first alternative that matches binds it
+  test orPatternsBindingANameAtTwoTypes =
+    Test.all(
+      [ (match [ 1, 2 ] with
          | [x, y] | [x, ...y] -> "fail"
          | _ -> "pass")
         |> Test.equal("fail")
@@ -1076,17 +1124,7 @@ module PatternGrouping =
         (match 1, "test" with
          | (x, "test") | ("test", x) -> x
          | _ -> "fail")
-        |> Test.equal(1)
-
-        (match Ok(1), Error("error") with
-         | Ok(_), Ok(_) -> "pass"
-         | (Error(err), Ok(_)) | (Ok(_), Error(err)) -> err)
-        |> Test.equal("error")
-
-        (match Error("error"), Ok(1) with
-         | Ok(_), Ok(_) -> "pass"
-         | (Error(err), Ok(_)) | (Ok(_), Error(err)) -> err)
-        |> Test.equal("error") ])
+        |> Test.equal(1) ])
 
 
   type Op =

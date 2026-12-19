@@ -104,7 +104,8 @@ test shadowing =
 
       (let x = 35
        match Ok(6) with
-       | Ok(x) -> x)
+       | Ok(x) -> x
+       | Error(_) -> 0)
       |> Test.equal(6)
 
       (let x = 35
@@ -113,27 +114,31 @@ test shadowing =
 
       (let x = 35
        match Ok(6) with
-       | Ok(x) -> List.map([ 1, 2, 3, 4 ], fun x -> x + 2))
+       | Ok(x) -> List.map([ 1, 2, 3, 4 ], fun x -> x + 2)
+       | Error(_) -> [])
       |> Test.equal([ 3, 4, 5, 6 ])
 
       List.map([ 1, 2, 3, 4 ], fun x ->
         let x = 35
         match Ok(6) with
-        | Ok(x) -> x + 2)
+        | Ok(x) -> x + 2
+        | Error(_) -> 0)
       |> Test.equal([ 8, 8, 8, 8 ])
 
       List.map([ 1, 2, 3, 4 ], fun x ->
         match Ok(6) with
         | Ok(x) ->
           let x = 9
-          x + 2)
+          x + 2
+        | Error(_) -> 0)
       |> Test.equal([ 11, 11, 11, 11 ])
 
       List.map([ 1, 2, 3, 4 ], fun x ->
         match Ok(Ok(6)) with
         | Ok(Ok(x)) ->
           let x = 9
-          x + 2)
+          x + 2
+        | _ -> 0)
       |> Test.equal([ 11, 11, 11, 11 ]) ])
 
 
