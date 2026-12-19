@@ -121,6 +121,9 @@ let connect (store : Store) : SqliteConnection =
 /// private layer shares its connection with every query, and a command made without the ADO
 /// transaction could not run on it while one was open. `IMMEDIATE`: the write lock is taken at the
 /// start, so what is read inside is what is written against. Rolled back unless committed.
+///
+/// Every write to the store's truth goes through one of these, so its commit is where the store's
+/// mirror (`StoreMirror`) is kept up.
 [<AllowNullLiteral>]
 type Transaction(conn : SqliteConnection) =
   let run (sql : string) =
@@ -128,8 +131,12 @@ type Transaction(conn : SqliteConnection) =
     cmd.CommandText <- sql
     cmd.ExecuteNonQuery() |> ignore<int>
   do run "BEGIN IMMEDIATE"
+  let mirror = StoreMirror.watch conn
 
-  member _.Commit() : unit = run "COMMIT"
+  member _.Commit() : unit =
+    match mirror with
+    | Some watch -> StoreMirror.commit watch (fun () -> run "COMMIT")
+    | None -> run "COMMIT"
 
   member _.Rollback() : unit = run "ROLLBACK"
 
@@ -332,6 +339,34 @@ module Sql =
     |> Sql.executeNonQuery
     |> ignore<Result<int, exn>>
     c.heldOpen.Force() |> ignore<SqliteConnection>
+
+  /// Make <param store>'s mirror (`StoreMirror`) if it has none, and rebuild it if it is not
+  /// where the store stands. The look goes through this module's own connection, which the
+  /// command's queries share. Not for a layer: a test's store is thrown away, and building one per
+  /// test would cost the suite.
+  let ensureMirror (store : Store) : unit =
+    if
+      store.layerOver.IsNone
+      && System.IO.File.Exists store.path
+      && not (isLayer store.path)
+      && not (isReadOnly store.path)
+    then
+      Telemetry.count "sql.mirror"
+      let now =
+        (connection.Get store).props
+        |> Sql.query StoreMirror.positionSql
+        |> Sql.execute (fun r ->
+          StoreMirror.positionOf
+            (r.int64 "seq")
+            (r.int64 "commits")
+            (r.int64 "bases")
+            (r.string "rest"))
+      match now with
+      | Ok [ now ] when StoreMirror.isCurrent store.path now -> ()
+      | _ ->
+        WriteGate.hold store (fun () ->
+          use conn = openConnection (connString store)
+          StoreMirror.rebuild conn store.path)
 
   /// Count and time every SQL statement this process runs. Each path counts under a `sql.` name
   /// of its own; together they are every statement (`scripts/perf/_ui.py` sums them).
