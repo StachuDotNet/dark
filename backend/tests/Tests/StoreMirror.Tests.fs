@@ -17,9 +17,11 @@ module CliInstance = Tests.CliInstance
 
 // -- reading a mirror ---------------------------------------------------------------------
 
-let private u32 (b : byte[]) (at : int) : int = int (System.BitConverter.ToUInt32(b, at))
+let private u32 (b : byte[]) (at : int) : int =
+  int (System.BitConverter.ToUInt32(b, at))
 
-let private hex (b : byte[]) : string = System.Convert.ToHexString(b).ToLowerInvariant()
+let private hex (b : byte[]) : string =
+  System.Convert.ToHexString(b).ToLowerInvariant()
 
 /// Each good record's lines, each op line with its blob, from the first record to the first that
 /// is torn or does not chain.
@@ -57,7 +59,10 @@ let private read (dir : string) : List<List<string * Option<byte[]>>> =
 
 /// What a store's truth comes to: each op row (draft flag, stamp, blob; then commit, created,
 /// branch written on, source), and every other truth row, by its key.
-type private State = { ops : Map<string, string>; meta : Map<string, string>; rows : Map<string, string> }
+type private State =
+  { ops : Map<string, string>
+    meta : Map<string, string>
+    rows : Map<string, string> }
 
 let private tab (fields : List<string>) : string = String.concat "\t" fields
 
@@ -76,7 +81,11 @@ let private fold (records : List<List<string * Option<byte[]>>>) : State =
         { s with ops = Map.add (tab [ branch; id ]) (tab [ draft; ts; b ]) s.ops }
       | [ "opmeta"; branch; id; commit; created; authoredOn; source ] ->
         { s with
-            meta = Map.add (tab [ branch; id ]) (tab [ commit; created; authoredOn; source ]) s.meta }
+            meta =
+              Map.add
+                (tab [ branch; id ])
+                (tab [ commit; created; authoredOn; source ])
+                s.meta }
       | [ "commit"; branch; _; ids ] ->
         each
           ids
@@ -106,20 +115,32 @@ let private fold (records : List<List<string * Option<byte[]>>>) : State =
             | None -> s)
           s
       | [ "branch"; id; parent; name; created ] ->
-        { s with rows = Map.add ("branch\t" + id) (tab [ parent; name; created; ""; "" ]) s.rows }
+        { s with
+            rows =
+              Map.add
+                ("branch\t" + id)
+                (tab [ parent; name; created; ""; "" ])
+                s.rows }
       | [ "branch-state"; id; merged; archived ] ->
         match Map.tryFind ("branch\t" + id) s.rows with
         | Some row ->
           let kept = row.Split('\t') |> Array.take 3 |> List.ofArray
-          { s with rows = Map.add ("branch\t" + id) (tab (kept @ [ merged; archived ])) s.rows }
+          { s with
+              rows =
+                Map.add ("branch\t" + id) (tab (kept @ [ merged; archived ])) s.rows }
         | None -> s
-      | "commit-row" :: hash :: rest -> { s with rows = Map.add ("commit\t" + hash) (tab rest) s.rows }
-      | "conflict" :: id :: rest -> { s with rows = Map.add ("conflict\t" + id) (tab rest) s.rows }
+      | "commit-row" :: hash :: rest ->
+        { s with rows = Map.add ("commit\t" + hash) (tab rest) s.rows }
+      | "conflict" :: id :: rest ->
+        { s with rows = Map.add ("conflict\t" + id) (tab rest) s.rows }
       | [ "base"; branch; location; hash ] ->
         { s with rows = Map.add (tab [ "base"; branch; location ]) hash s.rows }
-      | [ "branch-drop"; id ] -> { s with rows = Map.remove ("branch\t" + id) s.rows }
-      | [ "commit-row-drop"; hash ] -> { s with rows = Map.remove ("commit\t" + hash) s.rows }
-      | [ "conflict-drop"; id ] -> { s with rows = Map.remove ("conflict\t" + id) s.rows }
+      | [ "branch-drop"; id ] ->
+        { s with rows = Map.remove ("branch\t" + id) s.rows }
+      | [ "commit-row-drop"; hash ] ->
+        { s with rows = Map.remove ("commit\t" + hash) s.rows }
+      | [ "conflict-drop"; id ] ->
+        { s with rows = Map.remove ("conflict\t" + id) s.rows }
       | [ "base-drop"; branch; location ] ->
         { s with rows = Map.remove (tab [ "base"; branch; location ]) s.rows }
       | _ -> s)
@@ -135,7 +156,8 @@ let private truth (dbPath : string) : State =
     use r = cmd.ExecuteReader()
     [ while r.Read() do
         List.init r.FieldCount (fun i ->
-          if r.IsDBNull i then ""
+          if r.IsDBNull i then
+            ""
           else
             match r.GetValue i with
             | :? (byte[]) as b -> hex b
@@ -149,7 +171,8 @@ let private truth (dbPath : string) : State =
       opRows
       |> List.map (fun r ->
         match r with
-        | [ branch; id; draft; ts; blob; _; _; _; _ ] -> (tab [ branch; id ], tab [ draft; ts; blob ])
+        | [ branch; id; draft; ts; blob; _; _; _; _ ] ->
+          (tab [ branch; id ], tab [ draft; ts; blob ])
         | _ -> ("", ""))
       |> Map.ofList
     meta =
@@ -161,7 +184,9 @@ let private truth (dbPath : string) : State =
         | _ -> ("", ""))
       |> Map.ofList
     rows =
-      [ for r in rows "SELECT id, parent_id, name, created_at, merged_at, archived_at FROM branches" do
+      [ for r in
+          rows
+            "SELECT id, parent_id, name, created_at, merged_at, archived_at FROM branches" do
           ("branch\t" + r[0], tab r[1..])
         for r in
           rows
@@ -172,19 +197,33 @@ let private truth (dbPath : string) : State =
             "SELECT id, owner, modules, name, item_type, part, kind, candidates, auto_resolved_to,
                     reason, status, resolved_by, origin_ts, created_at, branch_id FROM conflicts" do
           ("conflict\t" + text r[0], tab (List.map text r[1..]))
-        for r in rows "SELECT branch_id, owner, modules, name, base_hash FROM branch_name_bases" do
-          let location = String.concat "." ([ r[1] ] @ (if r[2] = "" then [] else [ r[2] ]) @ [ r[3] ])
+        for r in
+          rows
+            "SELECT branch_id, owner, modules, name, base_hash FROM branch_name_bases" do
+          let location =
+            String.concat
+              "."
+              ([ r[1] ] @ (if r[2] = "" then [] else [ r[2] ]) @ [ r[3] ])
           (tab [ "base"; r[0]; location ], r[4]) ]
       |> Map.ofList }
 
-let private expectMirrorsTruth (store : Store) (what : string) : unit =
+/// <param store>'s mirror, folded, is what its SQLite file holds, and its last record says where
+/// the store stands.
+let expectMirrorsTruth (store : Store) (what : string) : unit =
   let records = read (Mirror.dirOf store.path)
   let folded = fold records
   let expected = truth store.path
-  Expect.equal folded.rows expected.rows $"{what}: branches, commits, conflicts and bases"
-  Expect.equal folded.meta expected.meta $"{what}: each op's commit, stamps and source"
+  Expect.equal
+    folded.rows
+    expected.rows
+    $"{what}: branches, commits, conflicts and bases"
+  Expect.equal
+    folded.meta
+    expected.meta
+    $"{what}: each op's commit, stamps and source"
   Expect.equal folded.ops expected.ops $"{what}: the op log"
-  let last = records |> List.last |> Option.defaultValue [] |> List.map fst |> List.last
+  let last =
+    records |> List.last |> Option.defaultValue [] |> List.map fst |> List.last
   Expect.isTrue
     (last |> Option.exists (fun l -> l.StartsWith "at\t"))
     $"{what}: the last record says where the store stands"
@@ -194,7 +233,8 @@ let private expectMirrorsTruth (store : Store) (what : string) : unit =
 
 /// A store holding only the truth tables, in a fresh HOME, with its mirror made.
 let private freshStore () : Store =
-  let home = Path.Combine(Path.GetTempPath(), $"store-mirror-{System.Guid.NewGuid()}")
+  let home =
+    Path.Combine(Path.GetTempPath(), $"store-mirror-{System.Guid.NewGuid()}")
   let store = Store.at home
   Directory.CreateDirectory store.runDir |> ignore<DirectoryInfo>
   let schema =
@@ -218,7 +258,10 @@ let private dispose (store : Store) : unit =
     ()
 
 /// <param statements> in one write transaction, as the store's own writers make them.
-let private write (store : Store) (statements : List<string * List<string * obj>>) : unit =
+let private write
+  (store : Store)
+  (statements : List<string * List<string * obj>>)
+  : unit =
   use conn = LibDB.Sqlite.connect store
   use tx = new LibDB.Sqlite.Transaction(conn)
   for (sql, ps) in statements do
@@ -254,7 +297,9 @@ let private addShape =
   PT.PackageOp.AddType
     { hash = shape
       declaration =
-        { typeParams = []; bounds = []; definition = PT.TypeDeclaration.Alias PT.TInt64 }
+        { typeParams = []
+          bounds = []
+          definition = PT.TypeDeclaration.Alias PT.TInt64 }
       description = "A shape.\nOn two lines." }
 
 let private addFive =
@@ -265,7 +310,9 @@ let private addFive =
         Some(
           PT.TCustomType(
             { originalName = [ "Shape" ]
-              resolved = Ok { name = PT.FQTypeName.Package shape; location = Some(at "Shape") } },
+              resolved =
+                Ok
+                  { name = PT.FQTypeName.Package shape; location = Some(at "Shape") } },
             []
           )
         )
@@ -299,7 +346,8 @@ let private docSeven =
     None
   )
 
-let private unbindFive = PT.PackageOp.Unbind(PT.PackageLocation.Value(at "five"), Some five)
+let private unbindFive =
+  PT.PackageOp.Unbind(PT.PackageLocation.Value(at "five"), Some five)
 
 let private insertOps (branch : string) (first : int) (ops : List<PT.PackageOp>) =
   ops
@@ -367,7 +415,8 @@ let private scenario (store : Store) : unit =
       [ "@main", box main; "@feature", box feature ]
       "UPDATE conflicts SET branch_id = @main WHERE branch_id = @feature",
       [ "@main", box main; "@feature", box feature ]
-      "DELETE FROM branch_name_bases WHERE branch_id = @feature", [ "@feature", box feature ]
+      "DELETE FROM branch_name_bases WHERE branch_id = @feature",
+      [ "@feature", box feature ]
       "UPDATE branches SET merged_at = '2026-12-19 00:00:17' WHERE id = @feature",
       [ "@feature", box feature ] ]
 
@@ -383,7 +432,9 @@ let private writesTheFixture =
         [ "log"; "pack" ]
         |> List.forall (fun f ->
           File.Exists(fixture + f)
-          && File.ReadAllBytes(Path.Combine(dir, f)) = File.ReadAllBytes(fixture + f))
+          && File.ReadAllBytes(Path.Combine(dir, f)) = File.ReadAllBytes(
+            fixture + f
+          ))
       if not same then
         let kept = Path.Combine(Path.GetTempPath(), "store-mirror-actual")
         Directory.CreateDirectory kept |> ignore<DirectoryInfo>
@@ -430,14 +481,16 @@ let private behindIsCaughtUp =
       writeAround store "DELETE FROM package_ops WHERE seq = 1"
       write
         store
-        [ "UPDATE branches SET name = 'renamed' WHERE id = @feature", [ "@feature", box feature ] ]
+        [ "UPDATE branches SET name = 'renamed' WHERE id = @feature",
+          [ "@feature", box feature ] ]
       expectMirrorsTruth store "after the next write"
     finally
       dispose store
   }
 
 let private missingIsMade =
-  test "a missing mirror is made at start, and nothing is written for a store without one" {
+  test
+    "a missing mirror is made at start, and nothing is written for a store without one" {
     let store = freshStore ()
     try
       let dir = Mirror.dirOf store.path
@@ -459,11 +512,18 @@ let private tornTailIsIgnored =
       let log = Path.Combine(dir, "log")
       let whole = read dir |> List.length
       let bytes = File.ReadAllBytes log
-      File.WriteAllBytes(log, Array.append (Array.take (bytes.Length - 5) bytes) [| 1uy; 2uy |])
-      Expect.equal (read dir |> List.length) (whole - 1) "the torn record is not read"
+      File.WriteAllBytes(
+        log,
+        Array.append (Array.take (bytes.Length - 5) bytes) [| 1uy; 2uy |]
+      )
+      Expect.equal
+        (read dir |> List.length)
+        (whole - 1)
+        "the torn record is not read"
       write
         store
-        [ "UPDATE branches SET name = 'after' WHERE id = @feature", [ "@feature", box feature ] ]
+        [ "UPDATE branches SET name = 'after' WHERE id = @feature",
+          [ "@feature", box feature ] ]
       expectMirrorsTruth store "after a torn tail"
     finally
       dispose store

@@ -41,14 +41,12 @@ test readsEveryRecord =
       "op deprecate,opmeta,op update-doc,opmeta,op unbind,opmeta,base,at"
       "drop 1,at"
       "conflict,at"
-      "move 2,opmeta,opmeta,conflict,base-drop,branch,branch-state,at" ]
-  )
+      "move 2,opmeta,opmeta,conflict,base-drop,branch,branch-state,at" ])
 
 
 test readsAnOpLine =
   let seven = "3333333333333333333333333333333333333333333333333333333333333333"
   let lines = List.flatMap(fixtureRecords(), fun r -> r.lines)
-
   let value =
     lines
     |> List.filterMap(fun l ->
@@ -70,38 +68,37 @@ test readsAnOpLine =
       |> Option.map(fun op -> (op.draft, op.target, op.blob, op.dependencies))
       |> Test.equal(
         Some(
-          (true,
-           "value:2222222222222222222222222222222222222222222222222222222222222222",
-           Store.Log.Blob.InPack(69, 126),
-           [ Store.Log.Dependency
-               { hash = "1111111111111111111111111111111111111111111111111111111111111111"
-                 kind = "type"
-                 location = "Tests.Mirror.Shape" } ])
-        )
-      )
+          (
+            true,
+            "value:2222222222222222222222222222222222222222222222222222222222222222",
+            Store.Log.Blob.InPack(69, 126),
+            [ Store.Log.Dependency
+                { hash =
+                    "1111111111111111111111111111111111111111111111111111111111111111"
+                  kind = "type"
+                  location = "Tests.Mirror.Shape" } ])))
+
       deprecation
-      |> Option.map(fun op -> (op.branch, op.location, op.target, op.extra, op.blob))
+      |> Option.map(fun op ->
+        (op.branch, op.location, op.target, op.extra, op.blob))
       |> Test.equal(
         Some(
-          ("00000000-0000-0000-0000-0000000000f1",
-           "Tests.Mirror.seven",
-           "fn:" + seven,
-           "deprecated",
-           Store.Log.Blob.InRecord(0, 75))
-        )
-      ) ]
-  )
+          (
+            "00000000-0000-0000-0000-0000000000f1",
+            "Tests.Mirror.seven",
+            "fn:" + seven,
+            "deprecated",
+            Store.Log.Blob.InRecord(0, 75)))) ])
 
 
 test readsTheOtherLines =
   let lines = List.flatMap(fixtureRecords(), fun r -> r.lines)
-
   let pick = fun f -> List.filterMap(lines, f) |> List.head
-
   Test.all(
     [ pick(fun l ->
         match l with
-        | CommitRow(hash, _, message, _, _, parent, housekeeping) -> Some((hash, message, parent, housekeeping))
+        | CommitRow(hash, _, message, _, _, parent, housekeeping) ->
+          Some((hash, message, parent, housekeeping))
         | _ -> None)
       |> Test.equal(Some(("c1", "first\twith a tab", "", false)))
 
@@ -110,8 +107,8 @@ test readsTheOtherLines =
         | ConflictRow(c) -> Some((c.id, c.name, c.status, c.branch))
         | _ -> None)
       |> Test.equal(
-        Some(("k1", "seven", "pending", "00000000-0000-0000-0000-0000000000f1"))
-      )
+        Some(
+          ("k1", "seven", "pending", "00000000-0000-0000-0000-0000000000f1")))
 
       pick(fun l ->
         match l with
@@ -123,8 +120,7 @@ test readsTheOtherLines =
         match l with
         | BranchState(_, merged, archived) -> Some((merged, archived))
         | _ -> None)
-      |> Test.equal(Some(("2026-12-19 00:00:17", ""))) ]
-  )
+      |> Test.equal(Some(("2026-12-19 00:00:17", ""))) ])
 
 
 test saysWhereTheStoreStood =
@@ -137,22 +133,20 @@ test saysWhereTheStoreStood =
           ops = 8
           commits = 1
           bases = 0
-          digest = "7abd68559025555d" }
-    )
-  )
+          digest = "7abd68559025555d" }))
 
 
 /// the first 8 bytes of the SHA-256 of each op's blob, as F# stored it
 test readsTheBlobs =
   let records = fixtureRecords()
-
   records
   |> List.flatMap(fun r ->
     List.filterMap(r.lines, fun l ->
       match l with
       | Op(op) ->
         Store.Log.blob(fixture, r, op)
-        |> Result.map(fun b -> Base16.encodeLowercase(Bytes.take(Crypto.sha256(b), 8)))
+        |> Result.map(fun b ->
+          Base16.encodeLowercase(Bytes.take(Crypto.sha256(b), 8)))
         |> Result.toOption
       | _ -> None))
   |> Test.equal(
@@ -164,8 +158,7 @@ test readsTheBlobs =
       "e2796eb35193fd79"
       "23c833068cf6e76b"
       "69df54a9486a998c"
-      "397964faff855ba5" ]
-  )
+      "397964faff855ba5" ])
 
 
 test stopsAtATornTail =
@@ -177,13 +170,17 @@ test stopsAtATornTail =
 
     // one byte changed in the fourth record's body: it and everything after it stop counting
     let changed =
-      Bytes.setAt(log, 2600, 7u8) |> Result.withDefault(log) |> Store.Log.records
+      Bytes.setAt(log, 2600, 7)
+      |> Result.withDefault(log)
+      |> Store.Log.records
 
     Test.all(
       [ whole |> Test.equal(9)
+
         List.length(torn) |> Test.equal(8)
+
         List.length(changed) |> Test.equal(3)
+
         Store.Log.position(torn)
         |> Option.map(fun p -> p.bases)
-        |> Test.equal(Some(1)) ]
-    )
+        |> Test.equal(Some(1)) ])

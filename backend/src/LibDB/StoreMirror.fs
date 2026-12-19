@@ -82,7 +82,8 @@ let private triggers : string =
   let state (table : string) (key : List<string>) =
     [ "INSERT", "NEW"; "UPDATE", "NEW"; "DELETE", "OLD" ]
     |> List.map (fun (event, row) ->
-      let columns = [ "a"; "b"; "c"; "d" ] |> List.take key.Length |> String.concat ", "
+      let columns =
+        [ "a"; "b"; "c"; "d" ] |> List.take key.Length |> String.concat ", "
       let values = key |> List.map (fun k -> row + "." + k) |> String.concat ", "
       let name = event.ToLowerInvariant()
       $"CREATE TEMP TRIGGER IF NOT EXISTS mirror_{table}_{name}
@@ -177,7 +178,9 @@ type private Table =
     gone : List<string> -> string }
 
 let private locationOf (owner : string) (modules : string) (name : string) : string =
-  String.concat "." ([ owner ] @ (if modules = "" then [] else [ modules ]) @ [ name ])
+  String.concat
+    "."
+    ([ owner ] @ (if modules = "" then [] else [ modules ]) @ [ name ])
 
 let private tables : List<Table> =
   [ { name = "branches"
@@ -196,7 +199,8 @@ let private tables : List<Table> =
           | _ -> []
       gone = fun key -> line ("branch-drop" :: key) }
     { name = "commits"
-      columns = "hash, branch_id, message, origin_ts, created_at, parent, housekeeping"
+      columns =
+        "hash, branch_id, message, origin_ts, created_at, parent, housekeeping"
       key = [ "hash" ]
       order = "rowid"
       lines =
@@ -247,7 +251,11 @@ let private tableLines
   : List<string> =
   match key with
   | None ->
-    rows conn $"SELECT {table.columns} FROM {table.name} ORDER BY {table.order}" [] texts
+    rows
+      conn
+      $"SELECT {table.columns} FROM {table.name} ORDER BY {table.order}"
+      []
+      texts
     |> List.collect table.lines
   | Some key ->
     let names = key |> List.mapi (fun i _ -> $"@k{i}")
@@ -334,9 +342,11 @@ let private fieldsOf (op : PT.PackageOp) : List<string> =
     [ kind; location; location2; target; extra; "" ]
   match op with
   | PT.PackageOp.AddType t -> item "type" t.hash t.description (DE.extractFromType t)
-  | PT.PackageOp.AddValue v -> item "value" v.hash v.description (DE.extractFromValue v)
+  | PT.PackageOp.AddValue v ->
+    item "value" v.hash v.description (DE.extractFromValue v)
   | PT.PackageOp.AddFn f -> item "fn" f.hash f.description (DE.extractFromFn f)
-  | PT.PackageOp.AddTrait t -> item "trait" t.hash t.description (DE.extractFromTrait t)
+  | PT.PackageOp.AddTrait t ->
+    item "trait" t.hash t.description (DE.extractFromTrait t)
   | PT.PackageOp.AddTraitImpl i ->
     item "impl" i.hash i.description (DE.extractFromImpl i)
   | PT.PackageOp.AddTest t -> item "test" t.hash t.description (DE.extractFromTest t)
@@ -355,7 +365,8 @@ let private fieldsOf (op : PT.PackageOp) : List<string> =
   | PT.PackageOp.Decision(_, l, _, PT.DecisionKind.Override target)
   | PT.PackageOp.Decision(_, l, _, PT.DecisionKind.Restore(_, target, _)) ->
     at "decision" (locationKey l) "" (referenceKey target) ""
-  | PT.PackageOp.Decision(_, l, _, PT.DecisionKind.Ack _) -> at "decision" (locationKey l) "" "" ""
+  | PT.PackageOp.Decision(_, l, _, PT.DecisionKind.Ack _) ->
+    at "decision" (locationKey l) "" "" ""
   | PT.PackageOp.SetReferenceNames(l, target, _, _) ->
     at "reference-names" (locationKey l) "" (referenceKey target) ""
 
@@ -382,11 +393,7 @@ type private Piece =
 /// Where the log stands: the byte after its last good record, where that record starts, its check,
 /// the end of the pack's last item, and the last `at` ("" before the first).
 type Tail =
-  { offset : int64
-    start : int64
-    check : byte[]
-    pack : int64
-    position : string }
+  { offset : int64; start : int64; check : byte[]; pack : int64; position : string }
 
 let private emptyTail : Tail =
   { offset = 0L; start = 0L; check = Array.zeroCreate 8; pack = 0L; position = "" }
@@ -397,10 +404,15 @@ let private u32 (n : int) : byte[] =
   b
 
 let private readU32 (b : byte[]) (at : int) : int =
-  int (Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(ReadOnlySpan<byte>(b, at, 4)))
+  int (
+    Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(
+      ReadOnlySpan<byte>(b, at, 4)
+    )
+  )
 
 let private checkOf (previous : byte[]) (body : byte[]) : byte[] =
-  Security.Cryptography.SHA256.HashData(Array.append previous body) |> Array.take 8
+  Security.Cryptography.SHA256.HashData(Array.append previous body)
+  |> Array.take 8
 
 /// A record of <param pieces> after <param tail>: the pack's new bytes, the framed record, and
 /// where the log stands after it. <param at> is its `at` line's position, if it has one.
@@ -428,7 +440,8 @@ let private record
           let length = o.blob.Length
           let (pack, data, where) =
             if Option.exists addsAnItem op then
-              let offset = tail.pack + (pack |> List.sumBy (fun b -> int64 b.Length))
+              let offset =
+                tail.pack + (pack |> List.sumBy (fun b -> int64 b.Length))
               (o.blob :: pack, data, $"pack:{offset}:{length}")
             else
               let offset = data |> List.sumBy (fun b -> b.Length)
@@ -453,8 +466,7 @@ let private record
           (pack, data, opMetaLine o :: opLine :: lines))
       ([], [], [])
   let lines =
-    List.rev lines
-    @ (at |> Option.map (fun p -> "at\t" + p) |> Option.toList)
+    List.rev lines @ (at |> Option.map (fun p -> "at\t" + p) |> Option.toList)
   let header = Text.Encoding.UTF8.GetBytes(String.concat "\n" lines)
   let body = Array.concat (u32 header.Length :: header :: List.rev data)
   let check = checkOf tail.check body
@@ -478,7 +490,9 @@ let private scan (tail : Tail) (bytes : byte[]) : Tail =
     else
       let length = readU32 bytes at
       let headerLength = readU32 bytes (at + 12)
-      if length < 4 || length > bytes.Length - at - 12 || headerLength > length - 4 then
+      if
+        length < 4 || length > bytes.Length - at - 12 || headerLength > length - 4
+      then
         tail
       else
         let body = Array.sub bytes (at + 12) length
@@ -529,7 +543,9 @@ let private readFrom (file : FileStream) (offset : int64) : byte[] =
 let private readTail (log : FileStream) (dir : string) : Tail =
   let saved =
     try
-      match File.ReadAllText(Path.Combine(dir, "tail")).Split('\t') |> List.ofArray with
+      match
+        File.ReadAllText(Path.Combine(dir, "tail")).Split('\t') |> List.ofArray
+      with
       | offset :: start :: check :: pack :: position ->
         Some
           { offset = int64 offset
@@ -621,7 +637,10 @@ let private append
   File.WriteAllText(Path.Combine(dir, "tail"), tailText after)
 
 let rec private chunks (n : int) (xs : List<'a>) : List<List<'a>> =
-  if List.length xs <= n then [ xs ] else List.take n xs :: chunks n (List.skip n xs)
+  if List.length xs <= n then
+    [ xs ]
+  else
+    List.take n xs :: chunks n (List.skip n xs)
 
 /// The whole store as records: the format, then every branch, commit, conflict and name base,
 /// then every op in seq order, 500 to a record.
@@ -684,7 +703,9 @@ let private delta
     |> List.choose (fun (i, c) ->
       match c.what, c.keys with
       | "op", seq :: _ -> Map.tryFind seq ops |> Option.map (fun o -> Choice1Of4 o)
-      | "op-update", seq :: oldBranch :: oldCommit :: _ when not (added.Contains seq) ->
+      | "op-update", seq :: oldBranch :: oldCommit :: _ when
+        not (added.Contains seq)
+        ->
         Map.tryFind seq ops
         |> Option.map (fun o -> Choice2Of4(oldBranch, oldCommit, o))
       | "op-delete", seq :: branch :: id :: _ when not (added.Contains seq) ->
@@ -707,11 +728,20 @@ let private delta
       | [ Choice1Of4 o ] -> [ Op o ]
       | [ Choice4Of4 lines ] -> List.map Line lines
       | Choice3Of4(branch, _) :: _ ->
-        let ids = run |> List.choose (fun e -> match e with Choice3Of4(_, id) -> Some id | _ -> None)
+        let ids =
+          run
+          |> List.choose (fun e ->
+            match e with
+            | Choice3Of4(_, id) -> Some id
+            | _ -> None)
         [ Line(line [ "drop"; branch; String.concat "," ids ]) ]
       | Choice2Of4(oldBranch, oldCommit, first) :: _ ->
         let moved =
-          run |> List.choose (fun e -> match e with Choice2Of4(_, _, o) -> Some o | _ -> None)
+          run
+          |> List.choose (fun e ->
+            match e with
+            | Choice2Of4(_, _, o) -> Some o
+            | _ -> None)
         let ids = moved |> List.map (fun o -> o.id) |> String.concat ","
         (if oldBranch <> first.branch then
            [ Line(line [ "move"; oldBranch; first.branch; ids ]) ]
@@ -727,12 +757,9 @@ let private delta
 
 let private readChanges (conn : SqliteConnection) : List<Change> =
   let found =
-    rows
-      conn
-      "SELECT what, coalesce(a, ''), coalesce(b, ''), coalesce(c, ''), coalesce(d, '')
-       FROM temp.mirror_changes ORDER BY n"
-      []
-      (fun r -> { what = text r 0; keys = [ text r 1; text r 2; text r 3; text r 4 ] })
+    rows conn "SELECT what, coalesce(a, ''), coalesce(b, ''), coalesce(c, ''), coalesce(d, '')
+       FROM temp.mirror_changes ORDER BY n" [] (fun r ->
+      { what = text r 0; keys = [ text r 1; text r 2; text r 3; text r 4 ] })
   if not (List.isEmpty found) then exec conn "DELETE FROM temp.mirror_changes"
   found
 
@@ -756,7 +783,13 @@ let watch (conn : SqliteConnection) : Option<Watch> =
   try
     let dir = dirOf conn.DataSource
     if Directory.Exists dir then
-      exec conn (triggers + "\nDELETE FROM temp.mirror_changes;")
+      let installed =
+        rows
+          conn
+          "SELECT 1 FROM temp.sqlite_master WHERE name = 'mirror_changes'"
+          []
+          texts
+      if List.isEmpty installed then exec conn triggers
       Some { conn = conn; dir = dir; before = position conn }
     else
       None
@@ -822,8 +855,10 @@ let ensure (conn : SqliteConnection) (dbPath : string) : unit =
         let plan =
           try
             let now = position conn
-            if (readTail log dir).position = now then None
-            else Some(everything conn, now)
+            if (readTail log dir).position = now then
+              None
+            else
+              Some(everything conn, now)
           finally
             exec conn "ROLLBACK"
         plan

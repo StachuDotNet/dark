@@ -31,6 +31,7 @@ type Dependency =
 /// An op, as its line says it.
 type OpLine =
   { id: String
+
     branch: String
 
     /// Not committed yet: in its branch's draft
@@ -107,7 +108,13 @@ type Line =
 
   /// What an op's row says beyond the op: its commit ("" in a draft), when it landed, the branch
   /// it was written on, and what wrote it
-  | OpMeta(branch: String, id: String, commit: String, created: String, authoredOn: String, source: String)
+  | OpMeta(
+    branch: String,
+    id: String,
+    commit: String,
+    created: String,
+    authoredOn: String,
+    source: String)
 
   /// <param ids> on <param branch> committed as <param hash>
   | Commit(branch: String, hash: String, ids: List<String>)
@@ -125,7 +132,14 @@ type Line =
 
   | BranchDrop(id: String)
 
-  | CommitRow(hash: String, branch: String, message: String, originTs: String, created: String, parent: String, housekeeping: Bool)
+  | CommitRow(
+    hash: String,
+    branch: String,
+    message: String,
+    originTs: String,
+    created: String,
+    parent: String,
+    housekeeping: Bool)
 
   | CommitRowDrop(hash: String)
 
@@ -162,12 +176,13 @@ type Record =
 
 
 let __u32(bytes: Bytes, at: Int64): Int64 =
-  match Bytes.readUInt32(bytes, at, Bytes.Endianness.LittleEndian) with
+  match Bytes.readUInt32(bytes, at, Stdlib.Bytes.Endianness.LittleEndian) with
   | Ok(n) -> UInt32.toInt64(n)
   | Error(_) -> -1
 
 
-let __int(s: String): Int64 = Int64.parse(s) |> Result.withDefault(-1)
+let __int(s: String): Int64 =
+  Int64.parse(s) |> Result.withDefault(-1)
 
 
 let __ids(s: String): List<String> =
@@ -182,8 +197,8 @@ let __unhex(s: String): String =
 
 let __blob(where: String): Blob =
   match String.split(where, ":") with
-  | [ "rec", offset, length ] -> Blob.InRecord(__int(offset), __int(length))
-  | [ "pack", offset, length ] -> Blob.InPack(__int(offset), __int(length))
+  | ["rec", offset, length] -> Blob.InRecord(__int(offset), __int(length))
+  | ["pack", offset, length] -> Blob.InPack(__int(offset), __int(length))
   | _ -> Blob.Nowhere
 
 
@@ -194,15 +209,15 @@ let __dependencies(s: String): List<Dependency> =
     String.split(s, "|")
     |> List.filterMap(fun d ->
       match String.split(d, " ") with
-      | [ hash, kind, location ] -> Some(Dependency { hash = hash, kind = kind, location = location })
+      | [hash, kind, location] -> Some(Dependency { hash = hash, kind = kind, location = location })
       | _ -> None)
 
 
 /// <param text>, one header line, as a value.
 let line(text: String): Line =
   match String.split(text, "\t") with
-  | [ "format", version ] -> Line.Format(__int(version))
-  | [ "op", id, branch, draft, ts, kind, location, location2, target, extra, where, deps ] ->
+  | ["format", version] -> Line.Format(__int(version))
+  | ["op", id, branch, draft, ts, kind, location, location2, target, extra, where, deps] ->
     Line.Op(
       OpLine
         { id = id
@@ -215,20 +230,19 @@ let line(text: String): Line =
           target = target
           extra = extra
           blob = __blob(where)
-          dependencies = __dependencies(deps) }
-    )
-  | [ "opmeta", branch, id, commit, created, authoredOn, source ] ->
+          dependencies = __dependencies(deps) })
+  | ["opmeta", branch, id, commit, created, authoredOn, source] ->
     Line.OpMeta(branch, id, commit, created, authoredOn, source)
-  | [ "commit", branch, hash, ids ] -> Line.Commit(branch, hash, __ids(ids))
-  | [ "drop", branch, ids ] -> Line.Drop(branch, __ids(ids))
-  | [ "move", from, into, ids ] -> Line.Move(from, into, __ids(ids))
-  | [ "branch", id, parent, name, created ] -> Line.Branch(id, parent, name, created)
-  | [ "branch-state", id, merged, archived ] -> Line.BranchState(id, merged, archived)
-  | [ "branch-drop", id ] -> Line.BranchDrop(id)
-  | [ "commit-row", hash, branch, message, originTs, created, parent, housekeeping ] ->
+  | ["commit", branch, hash, ids] -> Line.Commit(branch, hash, __ids(ids))
+  | ["drop", branch, ids] -> Line.Drop(branch, __ids(ids))
+  | ["move", from, into, ids] -> Line.Move(from, into, __ids(ids))
+  | ["branch", id, parent, name, created] -> Line.Branch(id, parent, name, created)
+  | ["branch-state", id, merged, archived] -> Line.BranchState(id, merged, archived)
+  | ["branch-drop", id] -> Line.BranchDrop(id)
+  | ["commit-row", hash, branch, message, originTs, created, parent, housekeeping] ->
     Line.CommitRow(hash, branch, __unhex(message), originTs, created, parent, housekeeping == "1")
-  | [ "commit-row-drop", hash ] -> Line.CommitRowDrop(hash)
-  | [ "conflict", id, owner, modules, name, itemType, part, kind, candidates, autoResolvedTo, reason, status, resolvedBy, originTs, created, branch ] ->
+  | ["commit-row-drop", hash] -> Line.CommitRowDrop(hash)
+  | ["conflict", id, owner, modules, name, itemType, part, kind, candidates, autoResolvedTo, reason, status, resolvedBy, originTs, created, branch] ->
     Line.ConflictRow(
       Conflict
         { id = __unhex(id)
@@ -245,24 +259,23 @@ let line(text: String): Line =
           resolvedBy = __unhex(resolvedBy)
           originTs = __unhex(originTs)
           created = __unhex(created)
-          branch = __unhex(branch) }
-    )
-  | [ "conflict-drop", id ] -> Line.ConflictDrop(__unhex(id))
-  | [ "base", branch, location, hash ] -> Line.Base(branch, location, hash)
-  | [ "base-drop", branch, location ] -> Line.BaseDrop(branch, location)
-  | [ "at", seq, ops, commits, bases, digest ] ->
+          branch = __unhex(branch) })
+  | ["conflict-drop", id] -> Line.ConflictDrop(__unhex(id))
+  | ["base", branch, location, hash] -> Line.Base(branch, location, hash)
+  | ["base-drop", branch, location] -> Line.BaseDrop(branch, location)
+  | ["at", seq, ops, commits, bases, digest] ->
     Line.At(
       Position
         { seq = __int(seq)
           ops = __int(ops)
           commits = __int(commits)
           bases = __int(bases)
-          digest = digest }
-    )
+          digest = digest })
   | _ -> Line.Unknown(text)
 
 
-let __zeroCheck(): Bytes = Bytes.fromList([ 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8 ])
+let __zeroCheck(): Bytes =
+  Bytes.fromList([ 0, 0, 0, 0, 0, 0, 0, 0 ])
 
 
 /// The good records of <param log>, a log's bytes, from the first to the first that is torn or
@@ -275,17 +288,17 @@ let __recordsFrom(log: Bytes, at: Int64, previous: Bytes, acc: List<Record>): Li
   let length = __u32(log, at)
   let headerLength = __u32(log, at + 12)
   let next = at + 12 + length
-
   if length < 4 || next > Bytes.length(log) || headerLength > length - 4 then
     List.reverse(acc)
   else
     let check = Bytes.slice(log, at + 4, at + 12) |> Result.withDefault(Bytes.empty)
     let body = Bytes.slice(log, at + 12, next) |> Result.withDefault(Bytes.empty)
-
     if Bytes.take(Crypto.sha256(Bytes.concat(previous, body)), 8) != check then
       List.reverse(acc)
     else
-      match Bytes.slice(body, 4, 4 + headerLength) |> Result.toOption |> Option.andThen(fun h -> Utf8.decode(h) |> Result.toOption) with
+      match Bytes.slice(body, 4, 4 + headerLength)
+            |> Result.toOption
+            |> Option.andThen(fun h -> Utf8.decode(h) |> Result.toOption) with
       | Some(header) ->
         let r =
           Record
@@ -328,7 +341,6 @@ let __readAt(path: String, offset: Int64, length: Int64): Result<Bytes, String> 
       |> Result.mapError(fun e -> "cannot read " + path + ": " + display(e))
 
     let _ = Cli.Posix.fdClose(fd)
-
     match read with
     | Ok(bytes) when Bytes.length(bytes) == length -> Ok(bytes)
     | Ok(_) -> Error(path + " ends before the blob does")
