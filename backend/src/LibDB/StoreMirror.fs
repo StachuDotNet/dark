@@ -34,13 +34,9 @@ module DE = LibDB.DependencyExtractor
 /// The first record of every mirror says it: `format 1`.
 let version = 1
 
-/// The one place that names the mirror: `data.db` -> `data-mirror/`, beside it.
-let dirOf (dbPath : string) : string =
-  let full = Path.GetFullPath dbPath
-  Path.Combine(
-    Path.GetDirectoryName full,
-    Path.GetFileNameWithoutExtension full + "-mirror"
-  )
+/// Where <param dbPath>'s mirror lives: `data.db` -> `data-mirror/`, beside it. Named in
+/// `HostSecurity`, which keeps guest file operations out of it as it keeps them out of `data.db`.
+let dirOf (dbPath : string) : string = LibExecution.HostSecurity.mirrorDirOf dbPath
 
 
 // -- SQL --------------------------------------------------------------------------------
