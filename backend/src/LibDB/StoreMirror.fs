@@ -39,6 +39,42 @@ let version = 1
 let dirOf (dbPath : string) : string = LibExecution.HostSecurity.mirrorDirOf dbPath
 
 
+/// The mirror's own files, as `storeFileSize` and `storeFileRead` read them.
+let private fileIn (dbPath : string) (file : string) : Result<string, string> =
+  if file = "log" || file = "pack" then
+    Ok(Path.Combine(dirOf dbPath, file))
+  else
+    Error $"the store has no file {file}"
+
+let fileSize (dbPath : string) (file : string) : Result<int64, string> =
+  fileIn dbPath file
+  |> Result.bind (fun path ->
+    try
+      Ok (FileInfo path).Length
+    with e ->
+      Error $"cannot read the store's {file}: {e.Message}")
+
+let fileRead
+  (dbPath : string)
+  (file : string)
+  (offset : int64)
+  (length : int64)
+  : Result<byte[], string> =
+  fileIn dbPath file
+  |> Result.bind (fun path ->
+    try
+      use f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)
+      if offset < 0L || length < 0L || offset + length > f.Length then
+        Error $"the store's {file} ends before {offset + length}"
+      else
+        let bytes = Array.zeroCreate<byte> (int length)
+        f.Position <- offset
+        f.ReadExactly(bytes, 0, bytes.Length)
+        Ok bytes
+    with e ->
+      Error $"cannot read the store's {file}: {e.Message}")
+
+
 // -- SQL --------------------------------------------------------------------------------
 
 let private exec (conn : SqliteConnection) (sql : string) : unit =

@@ -1,0 +1,400 @@
+/// What a branch sees of package names and items, folded from the store's mirror (`Store.Log`).
+/// The same answers as `Builtin.pmFind`, `pmLocations` and `pmGet`, which read SQLite; compiled
+/// programs, which have no SQLite, read through these.
+///
+/// A branch's view is its own draft layer, its own committed layer, then each ancestor's committed
+/// layer up to main's, nearest first; the first layer with a row at a name answers for it. Within
+/// a layer the newest row answers: the later stamp, then a binding over a removal, then the higher
+/// hash, then the later op.
+module Darklang.Store.View
+
+type ItemKind = LanguageTools.ProgramTypes.ItemKind
+
+type ItemLocation = LanguageTools.ProgramTypes.ItemLocation
+
+type Hash = LanguageTools.ProgramTypes.Hash
+
+
+/// A row an op wrote at a name, in its branch's layer.
+type Row =
+  { draft: Bool
+    ts: String
+
+    /// `kind:hash`, or "" for a removal
+    value: String
+
+    /// the op's place in the log
+    seq: Int64
+
+    op: String }
+
+
+/// The mirror, folded.
+type Index =
+  { /// `branch\towner.module.name`: the rows ops wrote there
+    names: Dict<String, List<Row>>
+
+    /// `kind:hash`: every name a row has bound it at
+    targets: Dict<String, List<String>>
+
+    /// item hash: its kind and where its first add's blob is in the pack
+    items: Dict<String, (String * Int64 * Int64)>
+
+    /// `branch\topId`: the names the op wrote rows at
+    opNames: Dict<String, List<String>>
+
+    /// branch id: its parent's
+    parents: Dict<String, String>
+
+    ops: Int64 }
+
+
+/// Where the pack is read from.
+type Source =
+  /// the open store's mirror, through the store's own file primitives
+  | Live
+
+  /// a mirror's files in a directory
+  | Dir(path: String)
+
+
+type Reader =
+  { index: Index
+    source: Source }
+
+
+let empty(): Index =
+  Index
+    { names = Dict.empty
+      targets = Dict.empty
+      items = Dict.empty
+      opNames = Dict.empty
+      parents = Dict.empty
+      ops = 0 }
+
+
+let __main(): String =
+  display(SCM.Branch.mainBranchId)
+
+
+let __push(d: Dict<String, List<'a>>, key: String, x: 'a): Dict<String, List<'a>> =
+  Dict.set(d, key, List.prepend(Dict.get(d, key) |> Option.withDefault([]), x))
+
+
+let __pushOnce(d: Dict<String, List<String>>, key: String, x: String): Dict<String, List<String>> =
+  let xs = Dict.get(d, key) |> Option.withDefault([])
+  if List.contains(xs, x) then d else Dict.set(d, key, List.prepend(xs, x))
+
+
+/// <param ix> once <param branch>'s op <param op> wrote <param value> at <param location>.
+let __bind(ix: Index, branch: String, op: Store.Log.OpLine, location: String, value: String): Index =
+  let row =
+    Row
+      { draft = op.draft
+        ts = op.ts
+        value = value
+        seq = ix.ops
+        op = op.id }
+
+  { ix with
+      names = __push(ix.names, branch + "\t" + location, row)
+      targets = if value == "" then ix.targets else __pushOnce(ix.targets, value, location)
+      opNames = __pushOnce(ix.opNames, branch + "\t" + op.id, location) }
+
+
+let __op(before: Index, op: Store.Log.OpLine): Index =
+  let ix = { before with ops = before.ops + 1 }
+  match op.kind with
+  | "set-name" -> __bind(ix, op.branch, op, op.location, op.target)
+  | "unbind" -> __bind(ix, op.branch, op, op.location, "")
+  | "rename" -> __bind(__bind(ix, op.branch, op, op.location, ""), op.branch, op, op.location2, op.target)
+  | "decision" -> if op.target == "" then ix else __bind(ix, op.branch, op, op.location, op.target)
+  | _ ->
+    // the first add of a hash is the item, as SQLite keeps it
+    match String.split(op.target, ":"), op.blob with
+    | [kind, hash], InPack(offset, length) when String.startsWith(op.kind, "add-") ->
+      if Dict.containsKey(ix.items, hash) then
+        ix
+      else
+        { ix with items = Dict.set(ix.items, hash, (kind, offset, length)) }
+    | _ -> ix
+
+
+/// The rows of op <param id> at <param key>, changed by <param f> (None drops a row).
+let __rowsOf(
+  names: Dict<String, List<Row>>,
+  key: String,
+  id: String,
+  f: Row -> Option<Row>)
+  : Dict<String, List<Row>> =
+  match Dict.get(names, key) with
+  | None -> names
+  | Some(rows) ->
+    let changed = List.filterMap(rows, fun r -> if r.op == id then f(r) else Some(r))
+    if List.isEmpty(changed) then Dict.remove(names, key) else Dict.set(names, key, changed)
+
+
+/// <param ix> once <param f> changed each row <param branch>'s ops <param ids> wrote.
+let __eachRow(ix: Index, branch: String, ids: List<String>, f: Row -> Option<Row>): Index =
+  List.fold(ids, ix, fun(ix, id) ->
+    let locations = Dict.get(ix.opNames, branch + "\t" + id) |> Option.withDefault([])
+    { ix with
+        names =
+          List.fold(locations, ix.names, fun(names, l) -> __rowsOf(names, branch + "\t" + l, id, f)) })
+
+
+/// <param ix> once <param branch>'s ops <param ids> moved to <param into>, as a merge moves them.
+let __move(ix: Index, branch: String, into: String, ids: List<String>): Index =
+  List.fold(ids, ix, fun(ix, id) ->
+    let opKey = branch + "\t" + id
+    let locations = Dict.get(ix.opNames, opKey) |> Option.withDefault([])
+    let names =
+      List.fold(locations, ix.names, fun(names, l) ->
+        let moved =
+          Dict.get(names, branch + "\t" + l)
+          |> Option.withDefault([])
+          |> List.filter(fun r -> r.op == id)
+
+        let names = __rowsOf(names, branch + "\t" + l, id, fun _ -> None)
+        List.fold(moved, names, fun(names, r) -> __push(names, into + "\t" + l, r)))
+
+    { ix with
+        names = names
+        opNames =
+          Dict.set(Dict.remove(ix.opNames, opKey), into + "\t" + id, locations) })
+
+
+let __line(ix: Index, line: Store.Log.Line): Index =
+  match line with
+  | Op(op) -> __op(ix, op)
+  | Commit(branch, _, ids) -> __eachRow(ix, branch, ids, fun r -> Some({ r with draft = false }))
+  | Drop(branch, ids) ->
+    let ix = __eachRow(ix, branch, ids, fun _ -> None)
+    { ix with
+        opNames = List.fold(ids, ix.opNames, fun(d, id) -> Dict.remove(d, branch + "\t" + id)) }
+  | Move(from, into, ids) -> __move(ix, from, into, ids)
+  | Branch(id, parent, _, _) -> { ix with parents = Dict.set(ix.parents, id, parent) }
+  | _ -> ix
+
+
+/// <param records>, folded.
+let fold(records: List<Store.Log.Record>): Index =
+  List.fold(records, empty(), fun(ix, r) -> List.fold(r.lines, ix, __line))
+
+
+// -- the view ---------------------------------------------------------------------------
+
+/// <param branch> and its ancestors, nearest first, ending at main.
+let chain(ix: Index, branch: String): List<String> =
+  __chainFrom(ix, branch, [], 64)
+
+
+let __chainFrom(ix: Index, branch: String, acc: List<String>, depth: Int64): List<String> =
+  let main = __main()
+  if branch == main || depth == 0 then
+    List.reverse(List.prepend(acc, main))
+  else
+    let parent = Dict.get(ix.parents, branch) |> Option.withDefault(main)
+    __chainFrom(ix, parent, List.prepend(acc, branch), depth - 1)
+
+
+/// The layers <param chain>'s first branch sees, nearest first: (rank, branch, draft).
+let layers(chain: List<String>): List<(Int64 * String * Bool)> =
+  chain
+  |> List.indexedMap(fun(i, b) ->
+    if i == 0 then [ (0, b, true), (1, b, false) ] else [ (2 * i + 1, b, false) ])
+  |> List.flatten
+
+
+/// Whether <param a> answers over <param b> in one layer.
+let newer(a: Row, b: Row): Bool =
+  if a.ts != b.ts then
+    a.ts > b.ts
+  else if (a.value != "") != (b.value != "") then
+    a.value != ""
+  else if a.value != b.value then
+    a.value > b.value
+  else
+    a.seq > b.seq
+
+
+/// The row of <param rows> that answers in the layer <param draft> says.
+let best(rows: List<Row>, draft: Bool): Option<Row> =
+  List.fold(rows, None, fun(found, r) ->
+    if r.draft != draft then
+      found
+    else
+      match found with
+      | Some(other) when Bool.not(newer(r, other)) -> found
+      | _ -> Some(r))
+
+
+/// The row <param chain>'s view answers with at <param location>, and its layer's rank.
+let pick(ix: Index, chain: List<String>, location: String): Option<(Int64 * Row)> =
+  List.fold(layers(chain), None, fun(found, (rank, b, draft)) ->
+    match found with
+    | Some(_) -> found
+    | None ->
+      Dict.get(ix.names, b + "\t" + location)
+      |> Option.andThen(fun rows -> best(rows, draft))
+      |> Option.map(fun r -> (rank, r)))
+
+
+let locationKey(l: ItemLocation): String =
+  String.join(List.flatten([ [ l.owner ], l.modules, [ l.name ] ]), ".")
+
+
+let locationOf(key: String): Option<ItemLocation> =
+  match String.split(key, ".") with
+  | [owner, ...rest] ->
+    match List.reverse(rest) with
+    | [name, ...modules] ->
+      Some(ItemLocation { owner = owner, modules = List.reverse(modules), name = name })
+    | [] -> None
+  | [] -> None
+
+
+let targetOf(kind: ItemKind, hash: Hash): String =
+  LanguageTools.ProgramTypes.ItemKind.toString(kind)
+  + ":"
+  + LanguageTools.ProgramTypes.hashToString(hash)
+
+
+/// location -> hash for an item of <param kind> on <param branchId>: `pmFind`. A name bound to
+/// another kind holds no <param kind>, whatever an ancestor says.
+let find(ix: Index, branchId: Uuid, kind: ItemKind, location: ItemLocation): Option<Hash> =
+  let wanted = LanguageTools.ProgramTypes.ItemKind.toString(kind)
+  match pick(ix, chain(ix, display(branchId)), locationKey(location)) with
+  | Some((_, r)) ->
+    match String.split(r.value, ":") with
+    | [k, h] when k == wanted -> Some(LanguageTools.ProgramTypes.Hash.Hash(h))
+    | _ -> None
+  | None -> None
+
+
+/// The names <param target> holds in <param branch>'s view: the nearest layer's first, newest
+/// binding first.
+let namesHolding(ix: Index, branch: String, target: String): List<String> =
+  let chain = chain(ix, branch)
+  Dict.get(ix.targets, target)
+  |> Option.withDefault([])
+  |> List.filterMap(fun l ->
+    match pick(ix, chain, l) with
+    | Some((rank, r)) when r.value == target -> Some((rank, 0 - r.seq, l))
+    | _ -> None)
+  |> List.sortBy(fun((rank, newest, _)) -> (rank, newest))
+  |> List.map(fun((_, _, l)) -> l)
+
+
+/// Every name <param target> has ever had in <param branch>'s view, live ones first: what an old
+/// version whose name moved on is shown as.
+let namesEverHolding(ix: Index, branch: String, target: String): List<String> =
+  let layers = layers(chain(ix, branch))
+  Dict.get(ix.targets, target)
+  |> Option.withDefault([])
+  |> List.flatMap(fun l ->
+    List.flatMap(layers, fun((rank, b, draft)) ->
+      let rows = Dict.get(ix.names, b + "\t" + l) |> Option.withDefault([])
+      let live = best(rows, draft) |> Option.map(fun r -> r.seq) |> Option.withDefault(-1)
+      rows
+      |> List.filterMap(fun r ->
+        if r.draft == draft && r.value == target then
+          Some((if r.seq == live then 0 else 1, rank, 0 - r.seq, l))
+        else
+          None)))
+  |> List.sortBy(fun((notLive, rank, newest, _)) -> (notLive, rank, newest))
+  |> List.map(fun((_, _, _, l)) -> l)
+  |> List.unique
+
+
+/// Every name a hash of <param kind> is bound to on <param branchId>: `pmLocations`. Main's names
+/// first, then the ones the branch adds; with none, the names it used to have.
+let locations(ix: Index, branchId: Uuid, kind: ItemKind, hash: Hash): List<ItemLocation> =
+  let target = targetOf(kind, hash)
+  let branch = display(branchId)
+  let main = __main()
+  let first = namesHolding(ix, main, target)
+  let more =
+    if branch == main then
+      []
+    else
+      namesHolding(ix, branch, target) |> List.filter(fun l -> Bool.not(List.contains(first, l)))
+
+  let named = List.concat(first, more)
+  (if List.isEmpty(named) then namesEverHolding(ix, branch, target) else named)
+  |> List.filterMap(locationOf)
+
+
+// -- items ------------------------------------------------------------------------------
+
+/// The op that added item <param hash> of <param kind>, if the store holds one.
+let addedBy(r: Reader, kind: ItemKind, hash: Hash): Option<LanguageTools.ProgramTypes.PackageOp> =
+  let wanted = LanguageTools.ProgramTypes.ItemKind.toString(kind)
+  match Dict.get(r.index.items, LanguageTools.ProgramTypes.hashToString(hash)) with
+  | Some((k, offset, length)) when k == wanted ->
+    let blob =
+      match r.source with
+      | Live -> Builtin.storeFileRead("pack", offset, length)
+      | Dir(path) -> Store.Log.readAt(path + "/pack", offset, length)
+
+    blob
+    |> Result.toOption
+    |> Option.andThen(LanguageTools.BinarySerialization.opOfBlob)
+  | _ -> None
+
+
+let getType(r: Reader, hash: Hash): Option<LanguageTools.ProgramTypes.PackageType.PackageType> =
+  match addedBy(r, ItemKind.Type, hash) with
+  | Some(AddType(t)) -> Some(t)
+  | _ -> None
+
+
+let getValue(r: Reader, hash: Hash): Option<LanguageTools.ProgramTypes.PackageValue.PackageValue> =
+  match addedBy(r, ItemKind.Value, hash) with
+  | Some(AddValue(v)) -> Some(v)
+  | _ -> None
+
+
+let getFn(r: Reader, hash: Hash): Option<LanguageTools.ProgramTypes.PackageFn.PackageFn> =
+  match addedBy(r, ItemKind.Fn, hash) with
+  | Some(AddFn(f)) -> Some(f)
+  | _ -> None
+
+
+let getTrait(r: Reader, hash: Hash): Option<LanguageTools.ProgramTypes.Trait.Trait> =
+  match addedBy(r, ItemKind.Trait, hash) with
+  | Some(AddTrait(t)) -> Some(t)
+  | _ -> None
+
+
+let getTraitImpl(r: Reader, hash: Hash): Option<LanguageTools.ProgramTypes.TraitImpl.TraitImpl> =
+  match addedBy(r, ItemKind.TraitImpl, hash) with
+  | Some(AddTraitImpl(i)) -> Some(i)
+  | _ -> None
+
+
+let getTest(r: Reader, hash: Hash): Option<LanguageTools.ProgramTypes.PackageTest.PackageTest> =
+  match addedBy(r, ItemKind.Test, hash) with
+  | Some(AddTest(t)) -> Some(t)
+  | _ -> None
+
+
+let getSecret(r: Reader, hash: Hash): Option<LanguageTools.ProgramTypes.PackageSecret.PackageSecret> =
+  match addedBy(r, ItemKind.Secret, hash) with
+  | Some(AddSecret(s)) -> Some(s)
+  | _ -> None
+
+
+// -- opening ----------------------------------------------------------------------------
+
+/// The open store's mirror, folded.
+let load(): Result<Reader, String> =
+  Builtin.storeFileSize("log")
+  |> Result.andThen(fun size -> Builtin.storeFileRead("log", 0, size))
+  |> Result.map(fun log -> Reader { index = fold(Store.Log.records(log)), source = Source.Live })
+
+
+/// The mirror in <param dir>, folded.
+let loadDir(dir: String): Result<Reader, String> =
+  Store.Log.read(dir)
+  |> Result.map(fun records -> Reader { index = fold(records), source = Source.Dir(dir) })

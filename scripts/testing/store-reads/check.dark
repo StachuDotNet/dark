@@ -1,0 +1,88 @@
+// every read `Store.View` answers from the mirror, against the F# builtin's answer
+// check.dark
+/// (what, asked, differences), each difference a line
+type Check = { what: String, asked: Int64, differ: List<String> }
+
+let ms(): Int64 = Stdlib.DateTime.__monotonicMilliseconds()
+
+let kinds =
+  [ Darklang.LanguageTools.ProgramTypes.ItemKind.Fn
+    Darklang.LanguageTools.ProgramTypes.ItemKind.Type
+    Darklang.LanguageTools.ProgramTypes.ItemKind.Value
+    Darklang.LanguageTools.ProgramTypes.ItemKind.Trait
+    Darklang.LanguageTools.ProgramTypes.ItemKind.TraitImpl
+    Darklang.LanguageTools.ProgramTypes.ItemKind.Test
+    Darklang.LanguageTools.ProgramTypes.ItemKind.Secret ]
+
+let check(what: String, cases: List<'a>, same: 'a -> Option<String>): Check =
+  let differ = Stdlib.List.filterMap(cases, same)
+  Check { what = what, asked = Stdlib.List.length(cases), differ = differ }
+
+let report(c: Check): Bool =
+  Stdlib.printLine($"{c.what}: {Stdlib.List.length(c.differ)} of {c.asked} differ")
+  Stdlib.List.iter(Stdlib.List.take(c.differ, 5), fun d -> Stdlib.printLine("  " + d))
+  Stdlib.List.isEmpty(c.differ)
+
+let findCases(ix: Darklang.Store.View.Index, branches: List<Uuid>): List<(Uuid * Darklang.LanguageTools.ProgramTypes.ItemKind * Darklang.LanguageTools.ProgramTypes.ItemLocation)> =
+  let locations =
+    Stdlib.Dict.keys(ix.names)
+    |> Stdlib.List.filterMap(fun k ->
+      match Stdlib.String.split(k, "\t") with
+      | [_, l] -> Darklang.Store.View.locationOf(l)
+      | _ -> None)
+    |> Stdlib.List.unique
+  Stdlib.List.flatMap(branches, fun b ->
+    Stdlib.List.flatMap(locations, fun l -> Stdlib.List.map(kinds, fun k -> (b, k, l))))
+
+let locationCases(ix: Darklang.Store.View.Index, branches: List<Uuid>): List<(Uuid * Darklang.LanguageTools.ProgramTypes.ItemKind * Darklang.LanguageTools.ProgramTypes.Hash)> =
+  let targets =
+    Stdlib.Dict.keys(ix.targets)
+    |> Stdlib.List.filterMap(fun t ->
+      match Stdlib.String.split(t, ":") with
+      | [k, h] ->
+        Darklang.LanguageTools.ProgramTypes.ItemKind.fromString(k)
+        |> Stdlib.Option.map(fun kind -> (kind, Darklang.LanguageTools.ProgramTypes.Hash.Hash(h)))
+      | _ -> None)
+  Stdlib.List.flatMap(branches, fun b -> Stdlib.List.map(targets, fun((k, h)) -> (b, k, h)))
+
+let shown(x: 'a): String = Stdlib.inspect(x)
+
+match Darklang.Store.View.load() with
+| Error(e) ->
+  Stdlib.printLine("cannot read the mirror: " + e)
+  2
+| Ok(r) ->
+  let ix = r.index
+  let branches =
+    Stdlib.List.prepend(
+      Stdlib.Dict.keys(ix.parents) |> Stdlib.List.filterMap(fun b -> Stdlib.Uuid.parse(b) |> Stdlib.Result.toOption),
+      Darklang.SCM.Branch.mainBranchId)
+  Stdlib.printLine($"mirror: {ix.ops} ops, {Stdlib.Dict.size(ix.items)} items, {Stdlib.List.length(branches)} branches")
+  let t0 = ms()
+  let finds =
+    check("find", findCases(ix, branches), fun((b, k, l)) ->
+      let mine = Darklang.Store.View.find(ix, b, k, l)
+      let theirs = Builtin.pmFind(b, k, l)
+      if mine == theirs then None else Some($"{shown(b)} {shown(k)} {shown(l)}: {shown(mine)} vs {shown(theirs)}"))
+  let t1 = ms()
+  let locs =
+    check("locations", locationCases(ix, branches), fun((b, k, h)) ->
+      let mine = Darklang.Store.View.locations(ix, b, k, h)
+      let theirs = Builtin.pmLocations(b, k, h)
+      if mine == theirs then None else Some($"{shown(b)} {shown(k)} {shown(h)}: {shown(mine)} vs {shown(theirs)}"))
+  let t2 = ms()
+  let hashes = Stdlib.Dict.keys(ix.items) |> Stdlib.List.map(fun h -> Darklang.LanguageTools.ProgramTypes.Hash.Hash(h))
+  let gets =
+    check("get", hashes, fun h ->
+      let same =
+        Darklang.Store.View.getFn(r, h) == Darklang.LanguageTools.PackageManager.Function.get(h)
+        && Darklang.Store.View.getType(r, h) == Darklang.LanguageTools.PackageManager.Type.get(h)
+        && Darklang.Store.View.getValue(r, h) == Darklang.LanguageTools.PackageManager.Value.get(h)
+        && Darklang.Store.View.getTrait(r, h) == Darklang.LanguageTools.PackageManager.Trait.get(h)
+        && Darklang.Store.View.getTraitImpl(r, h) == Darklang.LanguageTools.PackageManager.TraitImpl.get(h)
+        && Darklang.Store.View.getTest(r, h) == Darklang.LanguageTools.PackageManager.Test.get(h)
+      if same then None else Some(shown(h)))
+  let t3 = ms()
+  Stdlib.printLine($"find {t1 - t0} ms, locations {t2 - t1} ms, get {t3 - t2} ms")
+  let ok = Stdlib.List.map([ finds, locs, gets ], report)
+  if Stdlib.List.all(ok, fun x -> x) then 0 else 1

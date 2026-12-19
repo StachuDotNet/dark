@@ -325,7 +325,7 @@ let position(records: List<Record>): Option<Position> =
 
 
 /// The bytes at <param offset> in the file at <param path>.
-let __readAt(path: String, offset: Int64, length: Int64): Result<Bytes, String> =
+let readAt(path: String, offset: Int64, length: Int64): Result<Bytes, String> =
   match Cli.Posix.openFile(path, Cli.Posix.OpenFlags.rdonly(), Cli.Posix.Modes.none) with
   | Error(e) -> Error("cannot open " + path + ": " + display(e))
   | Ok(fd) ->
@@ -344,6 +344,6 @@ let __readAt(path: String, offset: Int64, length: Int64): Result<Bytes, String> 
 /// The blob of <param op>, from <param record> in the mirror in <param dir>.
 let blob(dir: String, record: Record, op: OpLine): Result<Bytes, String> =
   match op.blob with
-  | InRecord(offset, length) -> __readAt(dir + "/log", record.data + offset, length)
-  | InPack(offset, length) -> __readAt(dir + "/pack", offset, length)
+  | InRecord(offset, length) -> readAt(dir + "/log", record.data + offset, length)
+  | InPack(offset, length) -> readAt(dir + "/pack", offset, length)
   | Nowhere -> Error("op " + op.id + " names no blob")
