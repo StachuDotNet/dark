@@ -109,33 +109,52 @@ let private triggers : string =
   |> String.concat "\n"
 
 
-/// Where the store stands, as the `at` line says it: the last op seq handed out, how many op rows
-/// there are, the last commit row, how many name bases, and a digest of the branches and
-/// conflicts. Every write of the truth moves one of them. Cheap: no scan of `package_ops`.
+/// Where the store stands, as the `at` line says it: the newest op row, how many op rows there
+/// are, the newest commit row, how many name bases, and a digest of the branches and conflicts.
+/// Every write of the truth moves one of them. Cheap: no scan of `package_ops`.
+let positionSql =
+  "SELECT
+     coalesce((SELECT max(seq) FROM package_ops), 0) AS seq,
+     (SELECT count(*) FROM package_ops) AS ops,
+     coalesce((SELECT max(rowid) FROM commits), 0) AS commits,
+     (SELECT count(*) FROM branch_name_bases) AS bases,
+     coalesce((SELECT group_concat(id || ' ' || name || ' ' || parent_id || ' '
+                 || coalesce(merged_at, '') || ' ' || coalesce(archived_at, ''), '|')
+               FROM branches), '')
+     || '/' || coalesce((SELECT group_concat(id || ' ' || status || ' ' || branch_id
+                 || ' ' || coalesce(resolved_by, ''), '|') FROM conflicts), '') AS rest"
+
+/// The position <param positionSql>'s row says.
+let positionOf
+  (seq : int64)
+  (ops : int64)
+  (commits : int64)
+  (bases : int64)
+  (rest : string)
+  : string =
+  let digest =
+    Security.Cryptography.SHA256.HashData(Text.Encoding.UTF8.GetBytes rest)
+    |> Array.take 8
+    |> Convert.ToHexString
+  line
+    [ string seq
+      string ops
+      string commits
+      string bases
+      digest.ToLowerInvariant() ]
+
 let position (conn : SqliteConnection) : string =
-  let found =
-    rows
-      conn
-      "SELECT
-         coalesce((SELECT seq FROM sqlite_sequence WHERE name = 'package_ops'), 0),
-         (SELECT count(*) FROM package_ops),
-         coalesce((SELECT max(rowid) FROM commits), 0),
-         (SELECT count(*) FROM branch_name_bases),
-         coalesce((SELECT group_concat(id || ' ' || name || ' ' || parent_id || ' '
-                     || coalesce(merged_at, '') || ' ' || coalesce(archived_at, ''), '|')
-                   FROM branches), '')
-         || '/' || coalesce((SELECT group_concat(id || ' ' || status || ' ' || branch_id
-                     || ' ' || coalesce(resolved_by, ''), '|') FROM conflicts), '')"
-      []
-      texts
-  match found with
-  | [ [ seq; ops; commits; bases; rest ] ] ->
-    let digest =
-      Security.Cryptography.SHA256.HashData(Text.Encoding.UTF8.GetBytes rest)
-      |> Array.take 8
-      |> Convert.ToHexString
-    line [ seq; ops; commits; bases; digest.ToLowerInvariant() ]
-  | _ -> Exception.raiseInternal "the store's position" [ "rows", found ]
+  match
+    rows conn positionSql [] (fun r ->
+      positionOf
+        (r.GetInt64 0)
+        (r.GetInt64 1)
+        (r.GetInt64 2)
+        (r.GetInt64 3)
+        (r.GetString 4))
+  with
+  | [ p ] -> p
+  | found -> Exception.raiseInternal "the store's position" [ "rows", found ]
 
 
 // -- lines ------------------------------------------------------------------------------
@@ -851,38 +870,44 @@ let commit (w : Watch) (doCommit : unit -> unit) : unit =
   finally
     pending |> Option.iter (fun (log, _, _, _) -> log.Dispose())
 
-/// Make the mirror of the store <param conn> is open on, at <param dbPath>, if there is none, and
-/// rebuild it if it is not where the store stands. A look without a lock first, since nearly
-/// every start finds it current.
-let ensure (conn : SqliteConnection) (dbPath : string) : unit =
+/// Is the mirror of the store at <param dbPath> where the store stands, at <param now>? A look
+/// without a lock, since nearly every start finds it so.
+let isCurrent (dbPath : string) (now : string) : bool =
+  try
+    let dir = dirOf dbPath
+    File.Exists(Path.Combine(dir, "log"))
+    && (use log = openLog dir
+        (readTail log dir).position = now)
+  with e ->
+    failed e
+    false
+
+/// Make the mirror of the store <param conn> is open on, at <param dbPath>, afresh from what the
+/// store holds, unless it turns out to be current once the locks are held.
+let rebuild (conn : SqliteConnection) (dbPath : string) : unit =
   try
     let dir = dirOf dbPath
     Directory.CreateDirectory dir |> ignore<DirectoryInfo>
-    let current =
-      File.Exists(Path.Combine(dir, "log"))
-      && (use log = openLog dir
-          (readTail log dir).position = position conn)
-    if not current then
-      exec conn "PRAGMA busy_timeout=5000; BEGIN IMMEDIATE"
-      let log =
-        try
-          lockLog dir
-        with e ->
-          exec conn "ROLLBACK"
-          raise e
+    exec conn "PRAGMA busy_timeout=5000; BEGIN IMMEDIATE"
+    let log =
       try
-        let plan =
-          try
-            let now = position conn
-            if (readTail log dir).position = now then
-              None
-            else
-              Some(everything conn, now)
-          finally
-            exec conn "ROLLBACK"
-        plan
-        |> Option.iter (fun (records, now) -> append log dir emptyTail records now)
-      finally
-        log.Dispose()
+        lockLog dir
+      with e ->
+        exec conn "ROLLBACK"
+        raise e
+    try
+      let plan =
+        try
+          let now = position conn
+          if (readTail log dir).position = now then
+            None
+          else
+            Some(everything conn, now)
+        finally
+          exec conn "ROLLBACK"
+      plan
+      |> Option.iter (fun (records, now) -> append log dir emptyTail records now)
+    finally
+      log.Dispose()
   with e ->
     failed e

@@ -248,7 +248,7 @@ let private freshStore () : Store =
     use cmd = conn.CreateCommand()
     cmd.CommandText <- sql
     cmd.ExecuteNonQuery() |> ignore<int>
-  LibDB.Sqlite.ensureMirror store
+  LibDB.Sqlite.Sql.ensureMirror store
   store
 
 let private dispose (store : Store) : unit =
@@ -455,7 +455,7 @@ let private rebuildSaysTheSame =
       expectMirrorsTruth store "appended"
       let appended = fold (read (Mirror.dirOf store.path))
       Directory.Delete(Mirror.dirOf store.path, true)
-      LibDB.Sqlite.ensureMirror store
+      LibDB.Sqlite.Sql.ensureMirror store
       expectMirrorsTruth store "rebuilt"
       Expect.equal (fold (read (Mirror.dirOf store.path))) appended "the same state"
       Expect.equal
@@ -476,7 +476,7 @@ let private behindIsCaughtUp =
         "INSERT INTO branches (id, name, parent_id, created_at)
          VALUES ('00000000-0000-0000-0000-0000000000f2', 'missed', '00000000-0000-0000-0000-000000000001',
                  '2026-12-19 00:00:20')"
-      LibDB.Sqlite.ensureMirror store
+      LibDB.Sqlite.Sql.ensureMirror store
       expectMirrorsTruth store "after a start"
       writeAround store "DELETE FROM package_ops WHERE seq = 1"
       write
@@ -497,13 +497,13 @@ let private missingIsMade =
       Directory.Delete(dir, true)
       scenario store
       Expect.isFalse (Directory.Exists dir) "no mirror until a start makes one"
-      LibDB.Sqlite.ensureMirror store
+      LibDB.Sqlite.Sql.ensureMirror store
       expectMirrorsTruth store "made"
       // a reload's purge empties the op log, and the refill that follows is the whole store
       write store [ "DELETE FROM package_ops", [] ]
       Expect.isFalse (Directory.Exists dir) "emptying the op log removes the mirror"
       write store (insertOps main 30 [ addSeven ])
-      LibDB.Sqlite.ensureMirror store
+      LibDB.Sqlite.Sql.ensureMirror store
       expectMirrorsTruth store "made after the refill"
     finally
       dispose store
@@ -561,7 +561,7 @@ let private cliWritesAreMirrored =
       let store = Store.at (Path.GetDirectoryName i.dir)
       expectMirrorsTruth store "as written"
       Directory.Delete(Mirror.dirOf store.path, true)
-      LibDB.Sqlite.ensureMirror store
+      LibDB.Sqlite.Sql.ensureMirror store
       expectMirrorsTruth store "rebuilt"
     finally
       CliInstance.dispose i

@@ -255,19 +255,6 @@ let isReadOnly (path : string) : bool =
     (System.IO.File.GetUnixFileMode path).HasFlag System.IO.UnixFileMode.UserWrite
   )
 
-/// Make <param store>'s mirror (`StoreMirror`) if it has none, and bring it up to the store. Not
-/// for a layer: a test's store is thrown away, and building one per test would cost the suite.
-let ensureMirror (store : Store) : unit =
-  if
-    store.layerOver.IsNone
-    && System.IO.File.Exists store.path
-    && not (isLayer store.path)
-    && not (isReadOnly store.path)
-  then
-    WriteGate.hold store (fun () ->
-      use conn = openConnection (connString store)
-      StoreMirror.ensure conn store.path)
-
 module Sql =
   // Initialize connection with PRAGMA settings that can't be set in the connection string.
   // A read-only store keeps its journal mode: switching it to WAL is a write.
@@ -352,6 +339,35 @@ module Sql =
     |> Sql.executeNonQuery
     |> ignore<Result<int, exn>>
     c.heldOpen.Force() |> ignore<SqliteConnection>
+
+  /// Make <param store>'s mirror (`StoreMirror`) if it has none, and rebuild it if it is not
+  /// where the store stands. The look goes through this module's own connection, which the
+  /// command's queries share. Not for a layer: a test's store is thrown away, and building one per
+  /// test would cost the suite.
+  let ensureMirror (store : Store) : unit =
+    if
+      store.layerOver.IsNone
+      && System.IO.File.Exists store.path
+      && not (isLayer store.path)
+      && not (isReadOnly store.path)
+    then
+      Telemetry.count "sql.mirror"
+      let now =
+        (connection.Get store).props
+        |> Sql.query StoreMirror.positionSql
+        |> Sql.execute (fun r ->
+          StoreMirror.positionOf
+            (r.int64 "seq")
+            (r.int64 "ops")
+            (r.int64 "commits")
+            (r.int64 "bases")
+            (r.string "rest"))
+      match now with
+      | Ok [ now ] when StoreMirror.isCurrent store.path now -> ()
+      | _ ->
+        WriteGate.hold store (fun () ->
+          use conn = openConnection (connString store)
+          StoreMirror.rebuild conn store.path)
 
   /// Count and time every SQL statement this process runs. Each path counts under a `sql.` name
   /// of its own; together they are every statement (`scripts/perf/_ui.py` sums them).

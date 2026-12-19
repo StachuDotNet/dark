@@ -424,7 +424,8 @@ let private runCli (store : Store) (args : string[]) : int =
     // the store's mirror, made or caught up. after the grow, which can write what it mirrors. not
     // for a test worker, whose store is thrown away
     if testWorker.IsNone && cliUnderTest.IsNone then
-      Telemetry.time "cli.storeMirror" [] (fun () -> LibDB.Sqlite.ensureMirror store)
+      Telemetry.time "cli.storeMirror" [] (fun () ->
+        LibDB.Sqlite.Sql.ensureMirror store)
 
     // After the grow, never before: see the comment on `builtins`. Forced explicitly so its cost
     // lands in a span of its own rather than inside `cli.execute`.
