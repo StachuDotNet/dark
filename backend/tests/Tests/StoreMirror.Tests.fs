@@ -478,12 +478,19 @@ let private behindIsCaughtUp =
                  '2026-12-19 00:00:20')"
       LibDB.Sqlite.Sql.ensureMirror store
       expectMirrorsTruth store "after a start"
-      writeAround store "DELETE FROM package_ops WHERE seq = 1"
-      write
+      writeAround
         store
-        [ "UPDATE branches SET name = 'renamed' WHERE id = @feature",
-          [ "@feature", box feature ] ]
+        ("UPDATE branches SET name = 'missed again' WHERE id = '" + feature + "'")
+      write store [ "DELETE FROM package_ops WHERE seq = 1", [] ]
       expectMirrorsTruth store "after the next write"
+      // a crash between a commit and its record: the `pending` file says so
+      writeAround store "DELETE FROM package_ops WHERE seq = 2"
+      File.WriteAllText(Path.Combine(Mirror.dirOf store.path, "pending"), "")
+      LibDB.Sqlite.Sql.ensureMirror store
+      expectMirrorsTruth store "after a crash"
+      Expect.isFalse
+        (File.Exists(Path.Combine(Mirror.dirOf store.path, "pending")))
+        "the rebuild clears it"
     finally
       dispose store
   }

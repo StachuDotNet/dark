@@ -81,15 +81,13 @@ type Conflict =
 
 
 /// Where the SQLite store stood when a record was written. A store standing anywhere else holds
-/// writes the mirror does not have yet.
+/// writes the mirror does not have yet. (A removal alone does not move it; the writer covers a
+/// crash after one with a `pending` file beside the log.)
 type Position =
-  { /// The last op seq handed out
+  { /// The newest op row's seq
     seq: Int64
 
-    /// How many op rows there are
-    ops: Int64
-
-    /// The last commit row
+    /// The newest commit row
     commits: Int64
 
     /// How many name bases there are
@@ -263,14 +261,10 @@ let line(text: String): Line =
   | ["conflict-drop", id] -> Line.ConflictDrop(__unhex(id))
   | ["base", branch, location, hash] -> Line.Base(branch, location, hash)
   | ["base-drop", branch, location] -> Line.BaseDrop(branch, location)
-  | ["at", seq, ops, commits, bases, digest] ->
+  | ["at", seq, commits, bases, digest] ->
     Line.At(
       Position
-        { seq = __int(seq)
-          ops = __int(ops)
-          commits = __int(commits)
-          bases = __int(bases)
-          digest = digest })
+        { seq = __int(seq), commits = __int(commits), bases = __int(bases), digest = digest })
   | _ -> Line.Unknown(text)
 
 

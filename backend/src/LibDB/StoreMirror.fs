@@ -15,8 +15,9 @@
 /// triggers note the truth rows a transaction touches, its lines are read from those rows before it
 /// commits, and its record is appended after, under a flock on `log`, so records land in commit
 /// order. A record ends with an `at` line: where the store stood once it was written (`position`).
-/// When the store stands anywhere else when a transaction starts (a crash between a commit and its
-/// append, a build without this), the mirror is rebuilt instead of appended to. A transaction that
+/// When the store stands anywhere else when a transaction starts (a build without this wrote it),
+/// or a `pending` file says a transaction committed and its record never landed, the mirror is
+/// rebuilt instead of appended to. A transaction that
 /// empties the op log (a reload's purge) removes the mirror, and the next start makes it again.
 module LibDB.StoreMirror
 
@@ -109,13 +110,13 @@ let private triggers : string =
   |> String.concat "\n"
 
 
-/// Where the store stands, as the `at` line says it: the newest op row, how many op rows there
-/// are, the newest commit row, how many name bases, and a digest of the branches and conflicts.
-/// Every write of the truth moves one of them. Cheap: no scan of `package_ops`.
+/// Where the store stands, as the `at` line says it: the newest op row, the newest commit row, how
+/// many name bases there are, and a digest of the branches and conflicts. An insert, a commit, a
+/// merge, an archive, a rename, a conflict or a name base moves it; a removal alone does not, and
+/// the `pending` file covers a crash after one. Cheap: nothing here reads more than a few pages.
 let positionSql =
   "SELECT
      coalesce((SELECT max(seq) FROM package_ops), 0) AS seq,
-     (SELECT count(*) FROM package_ops) AS ops,
      coalesce((SELECT max(rowid) FROM commits), 0) AS commits,
      (SELECT count(*) FROM branch_name_bases) AS bases,
      coalesce((SELECT group_concat(id || ' ' || name || ' ' || parent_id || ' '
@@ -124,34 +125,25 @@ let positionSql =
      || '/' || coalesce((SELECT group_concat(id || ' ' || status || ' ' || branch_id
                  || ' ' || coalesce(resolved_by, ''), '|') FROM conflicts), '') AS rest"
 
-/// The position <param positionSql>'s row says.
+/// The position <param positionSql>'s row says. The digest is FNV-1a: it only has to change when
+/// the rows do, and SHA-256's first use costs a start more than the rest of this together.
 let positionOf
   (seq : int64)
-  (ops : int64)
   (commits : int64)
   (bases : int64)
   (rest : string)
   : string =
   let digest =
-    Security.Cryptography.SHA256.HashData(Text.Encoding.UTF8.GetBytes rest)
-    |> Array.take 8
-    |> Convert.ToHexString
-  line
-    [ string seq
-      string ops
-      string commits
-      string bases
-      digest.ToLowerInvariant() ]
+    Text.Encoding.UTF8.GetBytes rest
+    |> Array.fold
+      (fun h b -> (h ^^^ uint64 b) * 1099511628211UL)
+      14695981039346656037UL
+  line [ string seq; string commits; string bases; digest.ToString("x16") ]
 
 let position (conn : SqliteConnection) : string =
   match
     rows conn positionSql [] (fun r ->
-      positionOf
-        (r.GetInt64 0)
-        (r.GetInt64 1)
-        (r.GetInt64 2)
-        (r.GetInt64 3)
-        (r.GetString 4))
+      positionOf (r.GetInt64 0) (r.GetInt64 1) (r.GetInt64 2) (r.GetString 3))
   with
   | [ p ] -> p
   | found -> Exception.raiseInternal "the store's position" [ "rows", found ]
@@ -538,7 +530,7 @@ let private scan (tail : Tail) (bytes : byte[]) : Tail =
               (fun (t : Tail) l ->
                 let fields = l.Split('\t')
                 match fields with
-                | [| "at"; _; _; _; _; _ |] -> { t with position = l.Substring 3 }
+                | [| "at"; _; _; _; _ |] -> { t with position = l.Substring 3 }
                 | _ when fields.Length = 12 && fields[0] = "op" ->
                   match fields[10].Split(':') with
                   | [| "pack"; offset; length |] ->
@@ -794,10 +786,14 @@ let private readChanges (conn : SqliteConnection) : List<Change> =
   if not (List.isEmpty found) then exec conn "DELETE FROM temp.mirror_changes"
   found
 
-let private opsAt (position : string) : string =
+let private seqAt (position : string) : string =
   match position.Split('\t') with
-  | [| _; ops; _; _; _ |] -> ops
+  | [| seq; _; _; _ |] -> seq
   | _ -> ""
+
+/// Set before a transaction commits and cleared once its record is in: a crash between the two
+/// leaves it, and the next start rebuilds.
+let private pendingIn (dir : string) : string = Path.Combine(dir, "pending")
 
 let private failed (e : exn) : unit =
   Telemetry.event "storeMirror.failed" [ "error", e.Message ]
@@ -840,12 +836,15 @@ let commit (w : Watch) (doCommit : unit -> unit) : unit =
         try
           let tail = readTail log w.dir
           let after = position w.conn
-          if opsAt after = "0" then
+          let current =
+            tail.position = w.before && not (File.Exists(pendingIn w.dir))
+          File.WriteAllText(pendingIn w.dir, "")
+          if seqAt after = "0" then
             // emptied, as a reload's purge empties it before it fills it again: what follows is
             // the whole store, so the next start makes the mirror afresh rather than every
             // write of the refill appending to it
             Some(log, tail, None, after)
-          elif tail.position = w.before then
+          elif current then
             Some(log, tail, Some(delta w.conn changes), after)
           else
             // behind: start again from what the store holds
@@ -862,7 +861,9 @@ let commit (w : Watch) (doCommit : unit -> unit) : unit =
     | Some(log, tail, records, after) ->
       try
         match records with
-        | Some records -> append log w.dir tail records after
+        | Some records ->
+          append log w.dir tail records after
+          File.Delete(pendingIn w.dir)
         | None -> Directory.Delete(w.dir, true)
       with e ->
         failed e
@@ -876,6 +877,7 @@ let isCurrent (dbPath : string) (now : string) : bool =
   try
     let dir = dirOf dbPath
     File.Exists(Path.Combine(dir, "log"))
+    && not (File.Exists(pendingIn dir))
     && (use log = openLog dir
         (readTail log dir).position = now)
   with e ->
@@ -899,14 +901,18 @@ let rebuild (conn : SqliteConnection) (dbPath : string) : unit =
       let plan =
         try
           let now = position conn
-          if (readTail log dir).position = now then
+          if
+            (readTail log dir).position = now && not (File.Exists(pendingIn dir))
+          then
             None
           else
             Some(everything conn, now)
         finally
           exec conn "ROLLBACK"
       plan
-      |> Option.iter (fun (records, now) -> append log dir emptyTail records now)
+      |> Option.iter (fun (records, now) ->
+        append log dir emptyTail records now
+        File.Delete(pendingIn dir))
     finally
       log.Dispose()
   with e ->

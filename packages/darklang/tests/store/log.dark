@@ -129,11 +129,7 @@ test saysWhereTheStoreStood =
   |> Test.equal(
     Some(
       Store.Log.Position
-        { seq = 9
-          ops = 8
-          commits = 1
-          bases = 0
-          digest = "7abd68559025555d" }))
+        { seq = 9, commits = 1, bases = 0, digest = "06a2e9fce64b0903" }))
 
 
 /// the first 8 bytes of the SHA-256 of each op's blob, as F# stored it

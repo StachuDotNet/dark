@@ -358,7 +358,6 @@ module Sql =
         |> Sql.execute (fun r ->
           StoreMirror.positionOf
             (r.int64 "seq")
-            (r.int64 "ops")
             (r.int64 "commits")
             (r.int64 "bases")
             (r.string "rest"))
