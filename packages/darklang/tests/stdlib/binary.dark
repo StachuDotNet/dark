@@ -1,0 +1,89 @@
+module Darklang.Stdlib.Binary.Tests
+
+let written(write: List<Bytes> -> List<Bytes>): String =
+  write([])
+  |> Stdlib.Binary.Write.toBytes
+  |> Stdlib.Base16.encode
+  |> Stdlib.String.toLowercase
+
+
+let bytes(hex: String): Bytes =
+  Stdlib.Base16.decode(hex) |> Stdlib.Result.withDefault(Stdlib.Bytes.empty)
+
+
+test writes =
+  Stdlib.Test.all(
+    [ written(fun o -> Stdlib.Binary.Write.u8(o, 255))
+      |> Stdlib.Test.equal("ff")
+
+      written(fun o -> Stdlib.Binary.Write.u16(o, 258))
+      |> Stdlib.Test.equal("0201")
+
+      written(fun o -> Stdlib.Binary.Write.u32(o, -2))
+      |> Stdlib.Test.equal("feffffff")
+
+      written(fun o -> Stdlib.Binary.Write.i64(o, -2))
+      |> Stdlib.Test.equal("feffffffffffffff")
+
+      written(fun o -> Stdlib.Binary.Write.u64(o, 18446744073709551614u64))
+      |> Stdlib.Test.equal("feffffffffffffff")
+
+      written(fun o -> Stdlib.Binary.Write.u64(o, 1))
+      |> Stdlib.Test.equal("0100000000000000")
+
+      written(fun o -> Stdlib.Binary.Write.varint(o, 127))
+      |> Stdlib.Test.equal("7f")
+
+      written(fun o -> Stdlib.Binary.Write.varint(o, 300))
+      |> Stdlib.Test.equal("ac02")
+
+      written(fun o -> Stdlib.Binary.Write.string(o, "é"))
+      |> Stdlib.Test.equal("02c3a9")
+
+      written(fun o ->
+        Stdlib.Binary.Write.option(o, Some(1), Stdlib.Binary.Write.u8))
+      |> Stdlib.Test.equal("0101")
+
+      written(fun o ->
+        Stdlib.Binary.Write.list(o, [ 1, 2 ], Stdlib.Binary.Write.u8))
+      |> Stdlib.Test.equal("020102") ])
+
+
+test reads =
+  Stdlib.Test.all(
+    [ Stdlib.Binary.Read.u16(bytes("0201"), 0) |> Stdlib.Test.equal((258, 2))
+
+      Stdlib.Binary.Read.i32(bytes("feffffff"), 0) |> Stdlib.Test.equal((-2, 4))
+
+      Stdlib.Binary.Read.u32(bytes("feffffff"), 0)
+      |> Stdlib.Test.equal((4294967294, 4))
+
+      Stdlib.Binary.Read.i64(bytes("feffffffffffffff"), 0)
+      |> Stdlib.Test.equal((-2, 8))
+
+      Stdlib.Binary.Read.u64(bytes("feffffffffffffff"), 0)
+      |> Stdlib.Test.equal((18446744073709551614u64, 8))
+
+      Stdlib.Binary.Read.varint(bytes("ac02"), 0) |> Stdlib.Test.equal((300, 2))
+
+      Stdlib.Binary.Read.string(bytes("02c3a9"), 0)
+      |> Stdlib.Test.equal(("é", 3))
+
+      Stdlib.Binary.Read.list(bytes("020102"), 0, Stdlib.Binary.Read.u8)
+      |> Stdlib.Test.equal(([ 1, 2 ], 3)) ])
+
+
+test aReadPastTheEndIsMinusOne =
+  Stdlib.Test.all(
+    [ Stdlib.Binary.Read.u32(bytes("010203"), 0) |> Stdlib.Test.equal((0, -1))
+
+      Stdlib.Binary.Read.string(bytes("05616263"), 0)
+      |> Stdlib.Test.equal(("", -1))
+
+      Stdlib.Binary.Read.varint(bytes("ff"), 0) |> Stdlib.Test.equal((0, -1))
+
+      Stdlib.Binary.Read.option(bytes("02"), 0, Stdlib.Binary.Read.u8)
+      |> Stdlib.Test.equal((None, -1))
+
+      // every reader given -1 returns -1
+      Stdlib.Binary.Read.u8(bytes("01"), -1) |> Stdlib.Test.equal((0, -1)) ])

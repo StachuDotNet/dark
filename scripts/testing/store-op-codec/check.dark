@@ -1,0 +1,45 @@
+// check.dark <ops.bin>: each blob a u32 length then the bytes (see `check`)
+let blobs(b: Bytes, at: Int64, acc: List<Bytes>): List<Bytes> =
+  if at >= Stdlib.Bytes.length(b) then
+    Stdlib.List.reverse(acc)
+  else
+    let (length, a1) = Stdlib.Binary.Read.u32(b, at)
+    let (blob, a2) = Stdlib.Binary.Read.bytes(b, a1, length)
+    if a2 < 0 then Stdlib.List.reverse(acc) else blobs(b, a2, [ blob, ...acc ])
+
+let ms(): Int64 = Stdlib.DateTime.__monotonicMilliseconds()
+
+/// Microseconds per op, from a total in milliseconds.
+let perOp(total: Int64, count: Int64): String =
+  if count == 0 then "-" else $"{total * 1000 / count} us"
+
+match args with
+| [ path ] ->
+  match Stdlib.Cli.File.readBytes(path) with
+  | Error(e) ->
+    Stdlib.printLine("cannot read " + path + ": " + Stdlib.display(e))
+    2
+  | Ok(b) ->
+    let all = blobs(b, 0, [])
+    let t0 = ms()
+    let decoded =
+      Stdlib.List.map(all, fun blob -> (blob, Darklang.LanguageTools.BinarySerialization.opOfBlob(blob)))
+    let t1 = ms()
+    let ops = Stdlib.List.filterMap(decoded, fun ((blob, op)) -> op |> Stdlib.Option.map(fun o -> (blob, o)))
+    let undecodable = Stdlib.List.length(all) - Stdlib.List.length(ops)
+    let t2 = ms()
+    let written =
+      Stdlib.List.map(ops, fun ((blob, op)) -> (blob, Darklang.LanguageTools.BinarySerialization.opToBlob(op)))
+    let t3 = ms()
+    let differ = Stdlib.List.filter(written, fun ((blob, again)) -> blob != again)
+    Stdlib.List.iter(Stdlib.List.take(differ, 3), fun ((blob, again)) ->
+      Stdlib.printLine("differs: " + Stdlib.Base16.encode(blob) + "\n   wrote: " + Stdlib.Base16.encode(again)))
+    Stdlib.List.iter(
+      Stdlib.List.take(Stdlib.List.filter(decoded, fun ((_, op)) -> op == None), 3),
+      fun ((blob, _)) -> Stdlib.printLine("does not read: " + Stdlib.Base16.encode(blob)))
+    Stdlib.printLine($"ops {Stdlib.List.length(all)}, do not read {undecodable}, differ when written back {Stdlib.List.length(differ)}")
+    Stdlib.printLine("read " + perOp(t1 - t0, Stdlib.List.length(all)) + " per op, write " + perOp(t3 - t2, Stdlib.List.length(ops)) + " per op")
+    if undecodable == 0 && Stdlib.List.isEmpty(differ) && Stdlib.List.length(all) > 0 then 0 else 1
+| _ ->
+  Stdlib.printLine("usage: check.dark <ops.bin>")
+  2
