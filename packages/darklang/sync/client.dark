@@ -699,13 +699,29 @@ let behind(): Int64 =
   | None -> 0
 
 
+/// Whether <param pid> is a watcher: after a restart its id may be another program's.
+let isWatcher(pid: Cli.Posix.Pid): Bool =
+  let id = display(Cli.Posix.Pid.toInt64(pid))
+  let command =
+    match Cli.File.readText($"/proc/{id}/cmdline") with
+    | Ok(args) -> args
+    | Error(_) ->
+      // no /proc on macOS
+      Cli.Process.run("ps", [ "-o", "args=", "-p", id ])
+      |> Result.map(fun out -> out.stdout)
+      |> Result.withDefault("")
+
+  String.contains(command, "sync") && String.contains(command, "watch")
+
+
 /// The running watcher's process id, if one runs.
 let watcherPid(): Option<Cli.Posix.Pid> =
   Cli.File.readText(pidPath())
   |> Result.toOption
   |> Option.andThen(fun t -> Int64.parse(String.trim(t)) |> Result.toOption)
   |> Option.andThen(fun n -> Cli.Posix.Pid.fromInt64(n) |> Result.toOption)
-  |> Option.andThen(fun pid -> if Cli.Process.isRunning(pid) then Some(pid) else None)
+  |> Option.andThen(fun pid ->
+    if Cli.Process.isRunning(pid) && isWatcher(pid) then Some(pid) else None)
 
 
 /// How often the watcher looks, in milliseconds.
