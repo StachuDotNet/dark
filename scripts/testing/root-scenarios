@@ -42,6 +42,7 @@ for s in "${STORES[@]}"; do quiet "$s"; done
 same "alice is on her root" alice.root "$(on alice)"
 same "and so is her second machine" alice.root "$(on alice2)"
 same "carol's draft is in front of her" 70 "$(value carol 'Team.Early.c()')"
+want "her root is there already" 'carol\.root' "$(d carol branches)"
 commit carol "early"; d carol switch carol.root >/dev/null
 same "carol goes to her root once it's committed" carol.root "$(on carol)"
 syncAll

@@ -525,7 +525,9 @@ let extract (store : Prelude.Store) : Extracted =
                 [ tables; releases; indexes ]
               | None -> []
             with e ->
-              if preStable && Result.isOk (LibDB.StoreBackups.putBack dbPath backup) then
+              if
+                preStable && Result.isOk (LibDB.StoreBackups.putBack dbPath backup)
+              then
                 refuseTooOld dbPath backup e.Message
               else
                 refuseToOpen

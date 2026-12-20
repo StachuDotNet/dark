@@ -605,10 +605,7 @@ let restoreKeepsWhatItIsTold =
           string (cmd.ExecuteScalar()))
       Expect.equal held "changed=b joined=hub other=then" "kept as they are now"
       Expect.equal
-        (System.IO.Directory.GetFiles(
-          LibDB.StoreBackups.dirFor db,
-          "restoring.db*"
-        ))
+        (System.IO.Directory.GetFiles(LibDB.StoreBackups.dirFor db, "restoring.db*"))
         [||]
         "and nothing is left behind"
     finally

@@ -473,6 +473,7 @@ test aTokenTheHubDoesNotKnowIsRefused = Instance.withProcess(fun h ->
 test aRefusedAddKeepsTheWorkingLink = withHub(("me", "me"), fun(hub, a, _) ->
   // sends the root that joining made
   let _ = client(a, [ "sync", "now" ], None)
+
   let out =
     client(a, [ "sync", "add", hub.url ], Some(token(hub, "someone-else", [])))
 
