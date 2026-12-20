@@ -1,0 +1,75 @@
+/// A person's root, `<person>.root`, on stores that sync: where joining puts you, and that it goes on
+/// after it merges. `scripts/testing/root-scenarios` has the rest, each store on a machine of its own.
+///
+/// Part of `Darklang.Cli.Tests`.
+module Darklang.Cli.Tests.Roots
+
+/// Join <param i> to <param hub> as <param person>, as someone would: what it said.
+let join(hub: Sync.Hub, i: Instance.T, person: String): String =
+  let token = Sync.token(hub, person, [])
+  let out = Sync.client(i, [ "sync", "add", hub.url ], Some(token))
+  let _ = Sync.stopWatcher(i)
+  Sync.said(out)
+
+
+/// A hub and two stores that haven't joined it yet.
+let withHub(
+  f: (Sync.Hub, Instance.T, Instance.T) -> Stdlib.Test.Result)
+  : Stdlib.Test.Result =
+  Instance.withProcess(fun h ->
+    Sync.withTwo(fun(a, b) ->
+      let hub = Sync.startHub(h)
+      let result = f(hub, a, b)
+      let _ = Sync.stopHub(hub)
+      result))
+
+
+/// Commit `Me.Synced.<name>` as <param n> on <param i>, and sync.
+let commitFn(i: Instance.T, name: String, n: Int64): Unit =
+  let _ = Sync.define(i, $"let {name}(): Int64 = {Stdlib.display(n)}\n")
+  let _ = Instance.run(i, [ "commit", name, "--yes" ])
+  let _ = Sync.now(i)
+  ()
+
+
+test joiningPutsYouOnYourRoot = withHub(fun(hub, a, b) ->
+  let _ = Sync.define(b, "let early(): Int64 = 1\n")
+  let joinedA = join(hub, a, "ann")
+  let joinedB = join(hub, b, "ben")
+  Stdlib.Test.all(
+    [ Instance.says(joinedA, "now on ann.root", "ann is told where she is")
+      Instance.says(
+        Instance.said(a, [ "branches" ]),
+        "ann.root",
+        "and the root is there")
+
+      Instance.says(
+        joinedB,
+        "still on main",
+        "ben's draft on main keeps him there")
+
+      Stdlib.Test.equal(Sync.value(b, "Me.Synced.early()"), "1") ]))
+
+
+test aRootIsReadByNameAndMergesMoreThanOnce = withHub(fun(hub, a, b) ->
+  let _ = join(hub, a, "ann")
+  let _ = join(hub, b, "ben")
+  let _ = commitFn(a, "f", 1)
+  let _ = Sync.now(b)
+  let unmerged = Sync.value(b, "Me.Synced.f()")
+  let read = Sync.value(b, "ann.root.Me.Synced.f()")
+  let _ = Instance.run(a, [ "merge", "ann.root", "--yes" ])
+  let _ = commitFn(a, "f", 2)
+  let again = Instance.said(a, [ "merge", "ann.root", "--yes" ])
+  let _ = Sync.now(a)
+  let _ = Sync.now(b)
+  Stdlib.Test.all(
+    [ Stdlib.Test.expect(
+        unmerged != "1",
+        "ben's main has nothing until ann merges")
+
+      Stdlib.Test.equal(read, "1")
+      Instance.says(again, "Merged", "a root merges again")
+      Stdlib.Test.equal(Sync.value(b, "Me.Synced.f()"), "2")
+      Stdlib.Test.equal(Sync.pendingIds(a), [])
+      Stdlib.Test.equal(Sync.pendingIds(b), []) ]))

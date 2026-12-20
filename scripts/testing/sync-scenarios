@@ -40,11 +40,11 @@ seconds() { local s=$SECONDS; "$@" >/dev/null; echo $((SECONDS - s)); }
 s_joining() {
   echo "== joining: no setting to turn on first"
   serve
-  want "alice joins" 'took|nothing new|up to date' "$(join alice)"
-  want "alice's second machine joins as alice" 'took|nothing new|up to date' "$(join alice2 alice)"
+  want "alice joins" 'took|nothing new|up to date' "$(joinOnMain alice)"
+  want "alice's second machine joins as alice" 'took|nothing new|up to date' "$(joinOnMain alice2 alice)"
   d bob backups now >/dev/null  # from before he joined, for `restored`
-  want "bob joins" 'took|nothing new|up to date' "$(join bob)"
-  want "carol joins" 'took|nothing new|up to date' "$(join carol)"
+  want "bob joins" 'took|nothing new|up to date' "$(joinOnMain bob)"
+  want "carol joins" 'took|nothing new|up to date' "$(joinOnMain carol)"
   # the watchers would race the checks below; each check syncs when it means to
   for s in "${STORES[@]}"; do docker exec "$P-$s" sh -c 'pkill -f "[s]ync watch"; rm -f /work/home/.darklang/sync/watch.pid' ; done
 }
@@ -158,7 +158,7 @@ s_token() {
   echo wrong-token > "$W/carol.bad"
   out=$(d carol sync add "http://$SUB.10:7750" < "$W/carol.bad")
   want "a wrong token is refused" "token" "$out"
-  want "carol rejoins with a new token" 'took|nothing new|up to date' "$(join carol)"
+  want "carol rejoins with a new token" 'took|nothing new|up to date' "$(joinOnMain carol)"
   docker exec "$P-carol" sh -c 'pkill -f "[s]ync watch"; rm -f /work/home/.darklang/sync/watch.pid'
   syncAll
   same "and her work from while she was out arrives" 1 "$(value bob Tok.t)"
@@ -205,7 +205,7 @@ s_again() {
 s_reboot() {
   echo "== a machine that restarts: sync comes back on its own"
   d carol sync off >/dev/null
-  join carol >/dev/null
+  joinOnMain carol >/dev/null
   docker restart "$P-carol" >/dev/null
   wantNot "the restart stopped the watcher" 'watch' "$(docker exec "$P-carol" ps -eo args)"
   d carol status >/dev/null
@@ -306,7 +306,7 @@ s_newcomer() {
   echo "== a newcomer joins a hub that holds everything above: time and bytes"
   person dave "$SUB.25"
   local s=$SECONDS out
-  out=$(join dave)
+  out=$(joinOnMain dave)
   echo "  dave's first sync: $((SECONDS - s))s, $(( $(docker exec "$P-dave" sh -c "awk '/eth0/ {print \$2}' /proc/net/dev") / 1024 )) KiB received"
   want "dave joins" 'took|up to date' "$out"
   docker exec "$P-dave" sh -c 'pkill -f "[s]ync watch"; rm -f /work/home/.darklang/sync/watch.pid'

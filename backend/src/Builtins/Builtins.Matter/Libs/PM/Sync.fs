@@ -157,7 +157,8 @@ let private applyOn
       "SELECT 1 FROM temp.sqlite_master WHERE name = 'mirror_changes'"
       []
       ignore<SqliteDataReader>
-  if str changes "from" <> "" && not (List.isEmpty mirrored) then
+  let mirrored = str changes "from" <> "" && not (List.isEmpty mirrored)
+  if mirrored then
     exec
       conn
       "INSERT INTO temp.mirror_changes (what, a) VALUES ('from', $from)"
@@ -367,7 +368,8 @@ let private applyOn
 
   // Gone over there, so gone here, as a local discard drops them: what each op wrote on its
   // branch, then the op. A discard takes only a draft, or anything on a branch archived or merged
-  // here; a merge's move only what the parent now holds.
+  // here; a merge's move only what the parent now holds, or anything on a root: what of it the
+  // parent doesn't hold was superseded there, and dropped by the store that merged.
   let ctx = LibDB.PreparedBatch.newCtx conn
   let dropped =
     try
@@ -376,7 +378,8 @@ let private applyOn
         let still =
           match field g "into" with
           | DEnum(_, _, _, "Some", _) ->
-            "id IN (SELECT id FROM package_ops WHERE branch_id = $into)"
+            "(id IN (SELECT id FROM package_ops WHERE branch_id = $into)
+              OR EXISTS (SELECT 1 FROM branches WHERE id = $branch AND name LIKE '%.root'))"
           | _ ->
             "(commit_hash IS NULL
               OR EXISTS (SELECT 1 FROM branches WHERE id = $branch
@@ -395,11 +398,21 @@ let private applyOn
           (PT.BranchId.Id(System.Guid.Parse branch))
           "op_id IN (SELECT value FROM json_each($ids))"
           (fun cmd -> LibDB.PreparedBatch.p cmd "$ids" ids)
-        exec
-          conn
-          "DELETE FROM package_ops
-           WHERE branch_id = $branch AND id IN (SELECT value FROM json_each($ids))"
-          [ "$branch", box branch; "$ids", box ids ])
+        let n =
+          exec
+            conn
+            "DELETE FROM package_ops
+             WHERE branch_id = $branch AND id IN (SELECT value FROM json_each($ids))"
+            [ "$branch", box branch; "$ids", box ids ]
+        if n > 0L && mirrored then
+          exec
+            conn
+            "INSERT INTO temp.mirror_changes (what, a, b, c)
+             SELECT 'moved', $branch, $into, group_concat(value) FROM json_each($ids)
+             WHERE $into IS NOT NULL"
+            (("$ids", box ids) :: ps g [ "branch"; "into" ])
+          |> ignore<int64>
+        n)
     finally
       LibDB.PreparedBatch.disposeCtx ctx
 

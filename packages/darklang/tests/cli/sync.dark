@@ -288,6 +288,8 @@ let joinWith(
   // no `http.loopback`: the hub a store names in `add` is reachable on this machine without it
   let out = client(i, [ "sync", "add", hub.url ], Some(secret))
   let _ = stopWatcher(i)
+  // `add` goes to the person's root; these are about main (`Roots` has the rest)
+  let _ = client(i, [ "switch", "main" ], None)
   out
 
 
@@ -1572,6 +1574,7 @@ test aBackgroundConflictWaitsInTheInbox = withHub(
     let _ = now(a)
     let _ = now(b)
     let _ = client(b, [ "sync", "add", hub.url ], Some(token(hub, "bob", [])))
+    let _ = client(b, [ "switch", "main" ], None)
     let _ = edit(b, "f", "let f(): Int64 = 3\n")
     let _ = edit(a, "f", "let f(): Int64 = 2\n")
     let _ = Instance.run(a, [ "commit", "f again", "--yes" ])

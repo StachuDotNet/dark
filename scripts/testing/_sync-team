@@ -7,6 +7,7 @@
 #   d <who> <args...>          dark in <who>'s container, colours stripped
 #   serve / stopHub            the hub's `dark sync serve` on port 7750
 #   join <who> [<person>]      a token for <person> (default <who>), then `dark sync add`
+#   joinOnMain <who> [<person>] the same, then `switch main`: `add` goes to the person's root
 #   want / same / ok / bad     checks; `report` prints the tally and fails on any FAIL
 
 team() {
@@ -23,8 +24,8 @@ team() {
 }
 
 teamDown() {
-  docker rm -f $(docker ps -aq --filter "name=^$P-") >/dev/null 2>&1
-  docker network rm "$NET" >/dev/null 2>&1
+  docker rm -f $(docker ps -aq --filter "name=^$P-") >/dev/null 2>&1 || true
+  docker network rm "$NET" >/dev/null 2>&1 || true
 }
 
 person() {
@@ -37,7 +38,7 @@ person() {
 }
 
 upgrade() { docker exec "$P-$1" ln -sf /bin-dark/new /work/bin/dark; }
-d() { local who=$1; shift; docker exec -i "$P-$who" /work/bin/dark "$@" 2>&1 | sed 's/\x1b\[[0-9;]*m//g'; }
+d() { local who=$1; shift; docker exec -i "$P-$who" /work/bin/dark "$@" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' || true; }
 sq() { docker exec "$P-$1" sqlite3 /work/home/.darklang/data.db "$2"; }
 
 serve() {
@@ -62,6 +63,9 @@ join() {  # join <who> [<person>]: what `dark sync add` said, run as `token new`
   # shellcheck disable=SC2086  # the printed command, word for word
   d "$1" ${add#dark } < "$W/$1.tok"
 }
+
+# joins, then goes to main: where the scripts about main work
+joinOnMain() { join "$@"; d "$1" switch main >/dev/null; }
 
 ok() { pass=$((pass+1)); printf '  ok   %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL %s\n       got: %s\n' "$1" "$(head -c 400 <<<"$2" | tr '\n' ' ')"; }

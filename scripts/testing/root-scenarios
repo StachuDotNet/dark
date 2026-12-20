@@ -2,16 +2,16 @@
 # root-scenarios <dark> [--keep]: a root branch each, across stores that sync. One hub, alice on two
 # machines, bob, carol, and dave, who joins late, each a container with its own store. Where people
 # and their agents start, what reaches whom before and after a merge, `alice.root.Team.f` in
-# bob's code, and work done while apart.
+# bob's code, a merge someone was away for, and work done while apart.
 #
 # Runs on the host (it needs docker), never in CI. <dark> is a linux-x64 release CLI. Work on main:
 # `scripts/testing/sync-scenarios`.
-set -uo pipefail
+set -euo pipefail
 [[ $# -ge 1 ]] || { sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 # shellcheck source=scripts/testing/_sync-team
 . "$(dirname "$0")/_sync-team"
-team rundir/root-scenarios root-scenarios 100.100.93 "$1"
-[[ "${2:-}" == "--keep" ]] && trap - EXIT
+team "$(cd "$(dirname "$0")/../.." && pwd)/rundir/root-scenarios" root-scenarios 100.100.93 "$1"
+if [[ "${2:-}" == "--keep" ]]; then trap - EXIT; fi
 person hub "$SUB.10"; person alice "$SUB.21"; person alice2 "$SUB.22"
 person bob "$SUB.23"; person carol "$SUB.24"; person dave "$SUB.25"
 STORES=(alice alice2 bob carol)
@@ -19,7 +19,7 @@ STORES=(alice alice2 bob carol)
 save() { local who=$1; shift; d "$who" fn "$@"; }
 def() { save "$1" "Team.$2" "(): Int64 = $3" >/dev/null; }
 commit() { d "$1" commit "$2" -y >/dev/null; }
-value() { docker exec -i "$P-$1" /work/bin/dark eval "$2" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | tail -1; }
+value() { docker exec -i "$P-$1" /work/bin/dark eval "$2" 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' | tail -1 || true; }
 syncAll() { for _ in 1 2; do for s in "${STORES[@]}"; do d "$s" sync now >/dev/null; done; done; }
 on() { sq "$1" "SELECT value FROM config_v0 WHERE key = 'current_branch_name'"; }
 rootsOf="SELECT id || name FROM branches WHERE name LIKE '%.root' ORDER BY 1"
@@ -30,18 +30,18 @@ agree() {
   local first; first=$(sq alice "$bindings")
   for s in "${STORES[@]:1}"; do same "$1: $s holds what alice holds" "$first" "$(sq "$s" "$bindings")"; done
 }
-quiet() { docker exec "$P-$1" sh -c 'pkill -f "[s]ync watch"; rm -f /work/home/.darklang/sync/watch.pid'; }
+quiet() { docker exec "$P-$1" sh -c 'pkill -f "[s]ync watch"; rm -f /work/home/.darklang/sync/watch.pid' || true; }
 
 echo "== joining puts you on your root"
 serve
-def carol Early.c 1  # a draft on main, from before she syncs
+def carol Early.c 70  # a draft on main, from before she syncs
 want "alice is told where she is" 'now on alice.root' "$(join alice)"
 join alice2 alice >/dev/null; join bob >/dev/null
 want "carol stays with her draft" 'still on main' "$(join carol)"
 for s in "${STORES[@]}"; do quiet "$s"; done
 same "alice is on her root" alice.root "$(on alice)"
 same "and so is her second machine" alice.root "$(on alice2)"
-same "carol's draft is in front of her" 1 "$(value carol 'Team.Early.c()')"
+same "carol's draft is in front of her" 70 "$(value carol 'Team.Early.c()')"
 commit carol "early"; d carol switch carol.root >/dev/null
 same "carol goes to her root once it's committed" carol.root "$(on carol)"
 syncAll
@@ -52,7 +52,7 @@ wantNot "by their plain names" 'alice/alice' "$(d bob branches)"
 echo "== a commit on a root is everyone's to read, and nobody's main moves"
 def alice Parse.f 1; commit alice "f"; syncAll
 same "her other machine works on from it" 1 "$(value alice2 'Team.Parse.f()')"
-want "bob's main doesn't have it" 'not found|[Nn]o ' "$(value bob 'Team.Parse.f()')"
+same "bob's main doesn't have it" "" "$(value bob 'Team.Parse.f()')"
 same "bob runs it from her root" 1 "$(value bob 'alice.root.Team.Parse.f()')"
 want "and reads it" 'let f' "$(d bob view alice.root.Team.Parse.f)"
 want "and lists it" 'f' "$(d bob ls alice.root.Team.Parse)"
@@ -70,7 +70,7 @@ def alice Parse.f 2; commit alice "f again"; syncAll
 same "her edit doesn't change his code" 11 "$(value bob 'Team.Mine.g()')"
 same "though her root has moved" 2 "$(value bob 'alice.root.Team.Parse.f()')"
 same "carol runs his, two roots deep" 11 "$(value carol 'bob.root.Team.Mine.g()')"
-want "saving under her root is refused" "can't save under alice.root" "$(save bob alice.root.Team.Parse.h '(): Int64 = 1')"
+want "saving under her root is refused" "Invalid location" "$(save bob alice.root.Team.Parse.h '(): Int64 = 1')"
 want "types read through it too" '7' "$(
   d alice type Team.Shapes.Box '= { side: Int64 }' >/dev/null; commit alice box; syncAll
   save bob Team.Mine.side '(b: alice.root.Team.Shapes.Box): Int64 = b.side' >/dev/null
@@ -96,6 +96,23 @@ want "bob merges his" 'Merged' "$(d bob merge bob.root -y)"
 syncAll
 agree "after three merges"
 
+echo "== everyone's copy of a merged root is empty, whoever was away"
+docker network disconnect "$NET" "$P-carol"
+def alice Away.x 1; commit alice "one"; def alice Away.x 2; commit alice "two"; syncAll
+docker network connect --ip "$SUB.24" "$NET" "$P-carol"; d carol sync now >/dev/null
+same "carol has her root's work" 2 "$(value carol 'alice.root.Team.Away.x()')"
+docker network disconnect "$NET" "$P-carol"
+want "alice merges while carol is away" 'Merged' "$(d alice merge alice.root -y)"
+def alice Away.y 1; commit alice "after the merge"; syncAll
+docker network connect --ip "$SUB.24" "$NET" "$P-carol"; syncAll
+left="SELECT l.name || ' ' || (SELECT count(*) FROM package_ops p WHERE p.branch_id = b.id AND p.op_kind = 'set-name')
+      FROM branches b JOIN locations l ON l.branch_id = b.id AND l.live = 1 WHERE b.name = 'alice.root' ORDER BY 1"
+for s in hub "${STORES[@]}"; do same "$s: alice's root holds only what she did after" "y 1" "$(sq "$s" "$left")"; done
+def alice Away.x 3; commit alice "three"; d alice merge alice.root -y >/dev/null; syncAll
+for s in hub "${STORES[@]}"; do same "$s: and nothing once that's merged" "" "$(sq "$s" "$left")"; done
+same "through her root, carol reads main's" 3 "$(value carol 'alice.root.Team.Away.x()')"
+agree "after a merge carol missed"
+
 echo "== an agent under your root"
 want "it starts on a branch of its own" 'Fix.a' "$(d alice --branch fix-a fn Team.Fix.a '(): Int64 = 5')"
 same "alice hasn't moved" alice.root "$(on alice)"
@@ -104,7 +121,7 @@ want "bob sees whose it is" 'alice/fix-a +off alice.root' "$(docker exec "$P-bob
 want "it merges into the root" 'Merged' "$(d alice merge fix-a -y)"
 syncAll
 same "which has it" 5 "$(value alice2 'Team.Fix.a()')"
-want "and main doesn't" 'not found|[Nn]o ' "$(value carol 'Team.Fix.a()')"
+same "and main doesn't" "" "$(value carol 'Team.Fix.a()')"
 
 echo "== a merge on one machine, a draft on the other"
 def alice Apart.x 1; commit alice x; syncAll

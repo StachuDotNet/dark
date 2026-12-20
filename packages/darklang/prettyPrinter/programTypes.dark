@@ -965,6 +965,22 @@ let primitiveDoc(ctx: Context, name: String): Pretty.Doc =
   if ctx.linkNames then Pretty.tagged("primitive", name) else Pretty.text(name)
 
 
+/// A name written through a person's root (`feriel.root.Team.parse`), as the plain one once
+/// <param branchId> has the same version there. Any other name as it is.
+let __plainOnce(
+  branchId: Uuid,
+  kind: LanguageTools.ProgramTypes.ItemKind,
+  hash: LanguageTools.ProgramTypes.Hash,
+  l: LanguageTools.ProgramTypes.ItemLocation)
+  : LanguageTools.ProgramTypes.ItemLocation =
+  match l.modules with
+  | ["root", owner, ...modules] ->
+    let plain = { l with owner = owner, modules = modules }
+    let here = LanguageTools.PackageManager.itemLocations(branchId, kind, hash)
+    if List.contains(here, plain) then plain else l
+  | _ -> l
+
+
 /// Resolve once so the label and its link always refer to the same binding.
 let referenceDoc(
   ctx: Context,
@@ -975,13 +991,11 @@ let referenceDoc(
   : Pretty.Doc =
   let location =
     match recorded with
-    | Some(l) when List.head(l.modules) != Some("root") -> recorded
-    | _ ->
-      // one written through a person's root goes by its plain name once this branch has it
+    | Some(l) -> Some(__plainOnce(ctx.branchId, kind, hash, l))
+    | None ->
       LanguageTools.PackageManager.pickLocation(
         Context.toPickContext(ctx),
         LanguageTools.PackageManager.itemLocations(ctx.branchId, kind, hash))
-      |> Option.or(recorded)
 
   match location with
   | Some(loc) ->

@@ -848,6 +848,9 @@ let private delta
         Some(Choice3Of4(branch, id))
       // a sync's apply names the store what it wrote came from (`syncApply`)
       | "from", peer :: _ -> Some(Choice4Of4 [ Line(line [ "from"; peer ]) ])
+      // and says where the ops it dropped were merged
+      | "moved", from :: into :: ids :: _ ->
+        Some(Choice4Of4 [ Line(line [ "moved"; from; into; ids ]) ])
       | ("blob" | "blob-delete"), hash :: _ when Map.tryFind c lastWrite = Some i ->
         Some(Choice4Of4 [ blobPiece conn hash ])
       | name, keys when Map.tryFind c lastWrite = Some i ->

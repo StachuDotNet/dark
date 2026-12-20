@@ -868,7 +868,14 @@ let resolve
   (path : PT.NamePath)
   : List<PT.PackageLocation> =
   match Branches.throughRoot store path with
-  | None -> PMPT.resolve store branch path
+  | None ->
+    match PMPT.resolve store branch path, path with
+    // the way to `<person>.root`
+    | [], [ person ] when
+      Branches.liveIdForName store (Branches.rootName person) |> Option.isSome
+      ->
+      [ PT.PackageLocation.Module { owner = person; modules = [] } ]
+    | found, _ -> found
   | Some(_, []) ->
     [ PT.PackageLocation.Module { owner = path[0]; modules = [ path[1] ] } ]
   | Some(view, rest) ->

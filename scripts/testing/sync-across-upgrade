@@ -26,7 +26,7 @@ author() {  # author <who> <name> <n>: a fn Team.Work.<name>() = <n>, committed
 echo "== a hub, alice and bob, each a container with its own store, on $(basename "$1")"
 serve
 for who in alice bob; do
-  want "$who joins the hub" 'took|nothing new|up to date' "$(join "$who")"
+  want "$who joins the hub" 'took|nothing new|up to date' "$(joinOnMain "$who")"
 done
 
 echo "== they author and sync"
@@ -81,11 +81,11 @@ same "and so has alice" "1 2 3 4" \
 want "his commit made on the older dark is on alice's machine" '\bk\b' "$(d alice commits)"
 
 echo "== a newcomer on the older dark can't join the newer hub until he upgrades"
-out=$(join dave)
+out=$(joinOnMain dave)
 want "dave is turned away, and told to update" "update dark on this machine" "$out"
 want "and nothing was kept: sync is off" 'off' "$(d dave sync)"
 upgrade dave
-want "after he upgrades he joins" 'took|up to date' "$(join dave)"
+want "after he upgrades he joins" 'took|up to date' "$(joinOnMain dave)"
 same "and has everything" "1 2 3 4" \
   "$(value dave 'Team.Work.f()') $(value dave 'Team.Work.g()') $(value dave 'Team.Work.h()') $(value dave 'Team.Work.k()')"
 

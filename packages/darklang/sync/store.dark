@@ -481,6 +481,12 @@ let __optional(s: String): Option<String> =
   if s == "" then None else Some(s)
 
 
+let __moved(f: __Fold, from: String, into: String, ids: List<String>): __Fold =
+  List.fold(ids, f, fun(f, id) ->
+    let key = from + "\t" + id
+    { f with ops = Dict.remove(f.ops, key), gone = Dict.set(f.gone, key, into) })
+
+
 let __line(f: __Fold, r: Store.Log.Record, line: Store.Log.Line): __Fold =
   let f = { f with lines = f.lines + 1 }
   match line with
@@ -508,10 +514,7 @@ let __line(f: __Fold, r: Store.Log.Record, line: Store.Log.Line): __Fold =
     List.fold(ids, f, fun(f, id) ->
       let key = branch + "\t" + id
       { f with ops = Dict.remove(f.ops, key), gone = Dict.set(f.gone, key, "") })
-  | Move(from, into, ids) ->
-    List.fold(ids, f, fun(f, id) ->
-      let key = from + "\t" + id
-      { f with ops = Dict.remove(f.ops, key), gone = Dict.set(f.gone, key, into) })
+  | Move(from, into, ids) -> __moved(f, from, into, ids)
   | Branch(id, parent, name, created, owner) ->
     __branch(f, id, fun b ->
       { b with
@@ -566,7 +569,11 @@ let __line(f: __Fold, r: Store.Log.Record, line: Store.Log.Line): __Fold =
             createdAt = createdAt }
 
       { f with verdicts = Dict.set(f.verdicts, __verdictKey(v), v) }
-    | _ -> f
+    | _ ->
+      // after the `drop` of the same ops: where the merge that took them put them
+      match String.split(text, "\t") with
+      | ["moved", from, into, ids] -> __moved(f, from, into, String.split(ids, ","))
+      | _ -> f
   | Base(branch, location, hash) ->
     let (owner, modules, name) = __name(location)
     let b =
