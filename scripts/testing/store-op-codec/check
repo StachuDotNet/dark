@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Every op blob of a store through the Dark op codec (LanguageTools.BinarySerialization): read,
+# written back, and compared with the bytes F# wrote. Prints the count, the blobs that don't read
+# or don't come back byte for byte, and the time per op each way. Exits 1 on any difference.
+#
+# The store is copied into a throwaway HOME, so the one given is only read.
+#
+# Usage: scripts/testing/store-op-codec/check [store.db] [cli]
+set -euo pipefail
+
+STORE="${1:-rundir/data.db}"
+CLI="${2:-backend/Build/out/Cli/Debug/net11.0/Cli}"
+[[ -x "$CLI" ]] || { echo "check: no CLI at $CLI" >&2; exit 2; }
+
+home=$(mktemp -d)
+trap 'rm -rf "$home"' EXIT
+mkdir "$home/.darklang"
+
+python3 - "$STORE" "$home/.darklang/data.db" "$home/ops.bin" <<'PY'
+import sqlite3, struct, sys
+src = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True)
+dst = sqlite3.connect(sys.argv[2])
+src.backup(dst)
+dst.close()
+with open(sys.argv[3], "wb") as f:
+    for (blob,) in src.execute("select op_blob from package_ops order by seq"):
+        f.write(struct.pack("<I", len(blob)) + blob)
+PY
+
+export HOME="$home"
+"$CLI" permissions allow "file read '$home'" for 10m > /dev/null
+"$CLI" run-script "$(dirname "$0")/check.dark" "$home/ops.bin" < /dev/null
