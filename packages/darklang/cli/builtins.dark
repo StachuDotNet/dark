@@ -48,6 +48,7 @@ val knownGroups =
     ("config", "Config")
     ("pm", "Package Manager")
     ("scm", "SCM")
+    ("store", "Store")
     ("sync", "Sync")
     ("traces", "Traces")
     ("test", "Test")

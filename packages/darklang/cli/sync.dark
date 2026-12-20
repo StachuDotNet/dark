@@ -123,11 +123,12 @@ let executeServe(state: AppState, args: List<String>): AppState =
       let url = $"http://{LanguageTools.Permissions.urlHost(address)}:{display(n)}"
       let announce = fun _ ->
         // what `token new` tells the person to run; an any-address bind has no one url
-        let _ =
-          if address == "0.0.0.0" || address == "::" then
-            Cli.File.delete(hubUrlPath())
-          else
-            Sync.Hub.writePrivate(hubUrlPath(), url)
+        if address == "0.0.0.0" || address == "::" then
+          let _ = Cli.File.delete(hubUrlPath())
+          ()
+        else
+          let _ = Sync.Hub.writePrivate(hubUrlPath(), url)
+          ()
 
         Stderr.ok($"syncing through {url} until stopped; one JSON line per request on stdout")
 

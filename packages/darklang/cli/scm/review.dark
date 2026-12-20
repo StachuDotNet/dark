@@ -1211,7 +1211,7 @@ let execute(state: AppState, args: List<String>): AppState =
 
 
 let help(_state: AppState): String =
-  [ "Usage: review [html | walk] [<branch>] [--json]"
+  [ "Usage: review [html | walk] [<branch>] [--json] [--all]"
     "Everything needed to say yes or no to a branch, item by item, what each uses first:"
     "its source change, whether it was edited or followed an edit, a risk from the facts,"
     "the tests that use it (run, reusing cached passes), the source of the unchanged code it"
@@ -1225,6 +1225,8 @@ let help(_state: AppState): String =
     "         card: y yes, n no (with a note), r later, s skip, u undo, space the diff,"
     "         e edit, q quit. Verdicts stay with the branch under your name, per item"
     "         version, so an edit asks again; they grant and merge nothing."
+    "  --all  every branch waiting for approval, the riskiest first, and how many conflicts"
+    "         wait; with walk, go through them all"
     ""
     "Example: review feature" ]
   |> String.join("\n")

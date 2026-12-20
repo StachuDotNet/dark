@@ -39,13 +39,17 @@ let executeCliCommand(args: List<String>): UInt8 =
     let nonInteractiveState = { initialState with nonInteractive = true }
     let resultState = Registry.executeCommand(commandName, nonInteractiveState, commandArgs)
 
+    // A store that doesn't sync reads none of sync's files: a script allowed no file reads can
+    // still run commands.
+    let syncs = commandName != "sync" && Sync.Client.on()
+
     // the watcher comes back after a restart or a crash
-    let _ = if commandName != "sync" then Sync.Client.revive() else false
+    let _ = if syncs then Sync.Client.revive() else false
 
     // What background sync did that a person or an agent should hear once, after whatever they
     // ran. It stays in `dark sync inbox` until listed.
     let _ =
-      if commandName != "sync" then
+      if syncs then
         match Sync.Client.notice() with
         // `status` already said how sync stands.
         | Some(TurnedAway(_, _)) when commandName == "status" -> ()

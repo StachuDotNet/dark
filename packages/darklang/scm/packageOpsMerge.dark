@@ -40,10 +40,14 @@ let committedAs(
       draftOpIdsFor(branchId) |> List.filter(fun id -> Bool.not(List.contains(before, id)))
 
     // the name's earlier draft edits go too, or they would sit above the choice
+    let name = Conflicts.fqn(c.owner, c.modules, c.name)
     let earlier =
-      match PartialCommit.plan(branchId, [ Conflicts.fqn(c.owner, c.modules, c.name) ]) with
+      match PartialCommit.plan(branchId, [ name ]) with
       | Ok((ids, _)) -> ids
-      | Error(_) -> []
+      // the draft doesn't rebind the name, but may still reword it
+      | Error(_) ->
+        draftEntriesFor(branchId)
+        |> List.filterMap(fun e -> PartialCommit.docIdIfWanted([ name ], e))
 
     match List.unique(List.concat(wrote, earlier)) with
     | [] -> Ok()

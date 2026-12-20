@@ -68,7 +68,6 @@
 1 Darklang.Cli.Run.complete Darklang.Stdlib.Cli.Dir.list
 1 Darklang.Cli.Run.executeScript Darklang.Stdlib.Cli.File.readBytes
 1 Darklang.Cli.Sync.executeExport Darklang.Stdlib.Json.serialize
-1 Darklang.Cli.Sync.executeHave Darklang.Stdlib.Json.serialize
 1 Darklang.Cli.Sync.executeLog Darklang.Stdlib.DateTime.fromSeconds
 1 Darklang.Cli.Sync.executeServe Darklang.Stdlib.Cli.File.delete
 1 Darklang.Cli.Sync.executeTokenNew Darklang.Stdlib.Cli.File.readText
@@ -129,7 +128,7 @@
 1 Darklang.Sync.Client.watch Darklang.Stdlib.Cli.File.withLock
 1 Darklang.Sync.Client.watcherPid Darklang.Stdlib.Cli.File.readText
 1 Darklang.Sync.Hub.answer Darklang.Stdlib.Cli.File.withLock
-4 Darklang.Sync.Hub.answer Darklang.Stdlib.Json.serialize
+3 Darklang.Sync.Hub.answer Darklang.Stdlib.Json.serialize
 1 Darklang.Sync.Hub.backupIfDue Darklang.Stdlib.Cli.File.readText
 1 Darklang.Sync.Hub.log Darklang.Stdlib.Json.serialize
 1 Darklang.Sync.Hub.newToken Darklang.Stdlib.List.range
@@ -142,8 +141,9 @@
 1 Darklang.Sync.Hub.savePeer Darklang.Stdlib.Json.serialize
 1 Darklang.Sync.Hub.saveTokens Darklang.Stdlib.Json.serialize
 1 Darklang.Sync.Hub.tokens Darklang.Stdlib.Cli.File.readText
-1 Darklang.Sync.Hub.trimmedTo Darklang.Stdlib.Cli.File.readText
 1 Darklang.Sync.Hub.writePrivate Darklang.Stdlib.Cli.Dir.createRecursive
 1 Darklang.Sync.Hub.writePrivate Darklang.Stdlib.Cli.File.setPermissions
 1 Darklang.Sync.Hub.writePrivate Darklang.Stdlib.Cli.File.writeAtomic
 1 Darklang.Sync.Session.name Darklang.Stdlib.Cli.Sys.hostname
+1 Darklang.Sync.Store.__ops Darklang.Stdlib.List.sort
+1 Darklang.Sync.Store.__row Darklang.Stdlib.Json.serialize

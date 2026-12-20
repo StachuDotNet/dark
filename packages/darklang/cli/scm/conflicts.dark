@@ -447,7 +447,7 @@ let executeOverride(state: AppState, idPrefix: String, choice: String): AppState
         match SCM.Conflicts.settleWording(state.currentBranchId, c, cand.text) with
         | Ok(_) ->
           printOk($"overrode #{c.id}: {dotted} now says \"{cand.text}\".")
-          printNote("  it's in your draft; commit to send it.")
+          printNote("  it's committed, so it holds here and syncs.")
           state
         | Error(e) ->
           printError($"override failed: {e}")
@@ -484,7 +484,7 @@ let executeOverride(state: AppState, idPrefix: String, choice: String): AppState
           match SCM.PackageOps.settleConflictByRemoval(state.currentBranchId, c) with
           | Ok(_) ->
             printOk($"took {choice}; {dotted} is unbound again.")
-            printNote("  it's in your draft; commit to send it.")
+            printNote("  it's committed, so it holds here and syncs.")
             state
           | Error(e) ->
             printError($"override failed: {e}")
@@ -499,7 +499,7 @@ let executeOverride(state: AppState, idPrefix: String, choice: String): AppState
           match SCM.PackageOps.settleConflict(state.currentBranchId, c, cand.hash) with
           | Ok(_) ->
             printOk(
-              $"overrode #{c.id}: {dotted} now binds {SCM.Conflicts.shortHash(cand.hash)}. Commit to send it.")
+              $"overrode #{c.id}: {dotted} now binds {SCM.Conflicts.shortHash(cand.hash)}. It's committed, so it holds here and syncs.")
 
             state
           | Error(e) ->
@@ -539,7 +539,7 @@ let help(_state: AppState): String =
     "  dark conflicts show <ref>     both versions as code, and which was kept"
     "  dark conflicts ack <ref>      the auto-pick stands; close it"
     "  dark conflicts override <ref> A|B  take the other version. It is a"
-    "                                     Resolve op in your draft."
+    "                                     commit, so the choice syncs."
     "                                     A is yours, B is what arrived."
     "  dark conflicts override <ref> -    hand-author the merge, then ack"
     "  dark conflicts branch <name>  preview a merge (records nothing)"
