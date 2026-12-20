@@ -115,6 +115,7 @@
 1 Darklang.LanguageTools.PackageManager.Test.withStoreSnapshot Builtin.pmTestWithStoreSnapshot
 1 Darklang.SCM.Deps.dependentsFor Builtin.unwrap
 1 Darklang.SCM.PartialCommit.stringGt Darklang.Stdlib.List.sort
+1 Darklang.Sync.Client.isWatcher Darklang.Stdlib.Cli.File.readText
 1 Darklang.Sync.Client.link Darklang.Stdlib.Cli.File.readText
 1 Darklang.Sync.Client.logLines Darklang.Stdlib.Cli.File.readText
 1 Darklang.Sync.Client.off Darklang.Stdlib.Cli.File.delete
