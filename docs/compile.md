@@ -30,20 +30,23 @@ what `dark eval` prints.
 
 ## What an executable can do
 
-An executable has no store, no traces and no DB. A fn that reads the package
-store, records traces or uses dark's own runtime state is refused before
-anything compiles, with the calls that lead there:
+An executable reads the package store the way `dark` does, through the store's
+mirror beside `data.db` (`Darklang.Store.View`), once the fn is approved for it:
+`dark permissions approve --for Me.Tools.nameOf 'package-read' --yes`. It can't
+change the store, read or record traces, or use dark's own runtime state. Such a
+fn is refused before anything compiles, with the calls that lead there:
 
 ```bash
-$ dark compile Me.Tools.listFns
-Me.Tools.listFns is not yet compiled: it needs the store, as it reads the package store.
-  Me.Tools.listFns -> Darklang.LanguageTools.PackageManager.Search.search -> Builtin.pmSearch
-`dark run Me.Tools.listFns` runs it here.
+$ dark compile Me.Tools.lastRun
+Me.Tools.lastRun is not yet compiled: it needs the store, as it reads traces.
+  Me.Tools.lastRun -> Darklang.Tracing.Store.query -> Builtin.tracesQuery
+`dark run Me.Tools.lastRun` runs it here.
 ```
 
 Every access is off by default, and compiled code can't limit access yet, so an
-executable gets only stdin, stdout, the clock and randomness. A fn that reads
-files, the environment or the network, or starts programs, is refused for now.
+executable gets only stdin, stdout, the clock and randomness without approval. A
+fn that reads the package store or files, uses the environment or starts programs
+compiles once that version of it is approved.
 `dark effects <fn>` lists what a fn may do.
 
 ## What compiles
@@ -59,7 +62,7 @@ gets the compiler's own answer.
 
 ```text
 compiles      Stdlib.English.toOrdinal   no effects
-needs store   Me.Tools.listFns           reads the package store, via ...
+needs store   Me.Tools.lastRun           reads traces, via ...
 not yet       Me.Tools.cat               reads files, via Darklang.Stdlib.Cli.File.readText -> ...
 ```
 
@@ -153,10 +156,10 @@ result into the exit code. Dark checks the signature first, with the rule
 `dark run` uses (`Darklang.Cli.Run.entry`).
 
 Before darkc starts, `Darklang.Compiler.Access` reads the fn's effects from the
-analysis behind `dark effects` (`Builtin.pmFnEffectReasons`). `PackageRead`,
-`PackageWrite`, `TraceRead`, `TraceWrite` and `Runtime` need an instance. Every
-other effect except `Stdin`, `Stdout`, `Clock`, `Random` and `Raise` waits until
-compiled code enforces access.
+analysis behind `dark effects` (`Builtin.pmFnEffectReasons`). `PackageWrite`,
+`TraceRead`, `TraceWrite` and `Runtime` need an instance, and `Http` and `HttpServer` a
+vetted TLS. `PackageRead`, `FileRead`, `FileWrite`, `EnvRead`, `EnvWrite`, `Process` and
+`Native` need the fn version's approval; the package store is read through its mirror.
 
 Access past stdin, stdout, the clock and randomness is approved the way `dark run`
 approves it, for the fn's name and version, and saved in the same place: at a

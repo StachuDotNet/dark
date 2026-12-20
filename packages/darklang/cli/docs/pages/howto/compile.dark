@@ -94,9 +94,10 @@ What it found about each function is kept by its hash, so a second
 ## What an executable can do
 
 An executable can read stdin, write to the terminal, read the clock, and use
-randomness. A function that also reads or writes files, uses environment
-variables, starts programs, or calls into the Dark host compiles once that
-version of it is approved on this machine, as `dark run` approves it:
+randomness. A function that also reads the package store, reads or writes
+files, uses environment variables, starts programs, or calls into the Dark host
+compiles once that version of it is approved on this machine, as `dark run`
+approves it:
 
 ```text
 $ dark compile Me.cat -o cat
@@ -117,7 +118,7 @@ a vetted TLS.
 These exist only inside Dark, so an executable will never have them. Use
 `dark run` for a function that needs them:
 
-- reading or changing the package store,
+- changing the package store,
 - reading or recording traces, and
 - using Dark's own runtime state.
 
@@ -127,16 +128,16 @@ These exist only inside Dark, so an executable will never have them. Use
 compiler:
 
 ```text
-$ dark compile --check English.toOrdinal Me.Tools.listFns
+$ dark compile --check English.toOrdinal Me.Tools.lastRun
 compiles      English.toOrdinal   no effects
-needs store   Me.Tools.listFns           reads the package store, via ...
+needs store   Me.Tools.lastRun           reads traces, via ...
 ```
 
 It exits with code 1 if any of them won't compile. `--json` gives one object
 for each function:
 
 ```bash
-dark compile --check --json English.toOrdinal Me.Tools.listFns
+dark compile --check --json English.toOrdinal Me.Tools.lastRun
 ```
 
 `--check` reads and type-checks the code; only `dark compile <fn>` runs the
