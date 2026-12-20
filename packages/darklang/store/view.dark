@@ -18,6 +18,7 @@ type Hash = LanguageTools.ProgramTypes.Hash
 /// A row an op wrote at a name, in its branch's layer.
 type Row =
   { draft: Bool
+
     ts: String
 
     /// `kind:hash`, or "" for a removal
@@ -87,28 +88,26 @@ let __pushOnce(d: Dict<String, List<String>>, key: String, x: String): Dict<Stri
 
 
 /// <param ix> once <param branch>'s op <param op> wrote <param value> at <param location>.
-let __bind(ix: Index, branch: String, op: Store.Log.OpLine, location: String, value: String): Index =
-  let row =
-    Row
-      { draft = op.draft
-        ts = op.ts
-        value = value
-        seq = ix.ops
-        op = op.id }
-
+let __bind(ix: Index, branch: String, op: Log.OpLine, location: String, value: String): Index =
+  let row = Row { draft = op.draft, ts = op.ts, value = value, seq = ix.ops, op = op.id }
   { ix with
       names = __push(ix.names, branch + "\t" + location, row)
       targets = if value == "" then ix.targets else __pushOnce(ix.targets, value, location)
       opNames = __pushOnce(ix.opNames, branch + "\t" + op.id, location) }
 
 
-let __op(before: Index, op: Store.Log.OpLine): Index =
+let __op(before: Index, op: Log.OpLine): Index =
   let ix = { before with ops = before.ops + 1 }
   match op.kind with
   | "set-name" -> __bind(ix, op.branch, op, op.location, op.target)
   | "unbind" -> __bind(ix, op.branch, op, op.location, "")
-  | "rename" -> __bind(__bind(ix, op.branch, op, op.location, ""), op.branch, op, op.location2, op.target)
-  | "decision" -> if op.target == "" then ix else __bind(ix, op.branch, op, op.location, op.target)
+  | "rename" ->
+    __bind(__bind(ix, op.branch, op, op.location, ""), op.branch, op, op.location2, op.target)
+  | "decision" ->
+    if op.target == "" then
+      ix
+    else
+      __bind(ix, op.branch, op, op.location, op.target)
   | _ ->
     // the first add of a hash is the item, as SQLite keeps it
     match String.split(op.target, ":"), op.blob with
@@ -131,7 +130,10 @@ let __rowsOf(
   | None -> names
   | Some(rows) ->
     let changed = List.filterMap(rows, fun r -> if r.op == id then f(r) else Some(r))
-    if List.isEmpty(changed) then Dict.remove(names, key) else Dict.set(names, key, changed)
+    if List.isEmpty(changed) then
+      Dict.remove(names, key)
+    else
+      Dict.set(names, key, changed)
 
 
 /// <param ix> once <param f> changed each row <param branch>'s ops <param ids> wrote.
@@ -140,7 +142,8 @@ let __eachRow(ix: Index, branch: String, ids: List<String>, f: Row -> Option<Row
     let locations = Dict.get(ix.opNames, branch + "\t" + id) |> Option.withDefault([])
     { ix with
         names =
-          List.fold(locations, ix.names, fun(names, l) -> __rowsOf(names, branch + "\t" + l, id, f)) })
+          List.fold(locations, ix.names, fun(names, l) ->
+            __rowsOf(names, branch + "\t" + l, id, f)) })
 
 
 /// <param ix> once <param branch>'s ops <param ids> moved to <param into>, as a merge moves them.
@@ -148,23 +151,21 @@ let __move(ix: Index, branch: String, into: String, ids: List<String>): Index =
   List.fold(ids, ix, fun(ix, id) ->
     let opKey = branch + "\t" + id
     let locations = Dict.get(ix.opNames, opKey) |> Option.withDefault([])
-    let names =
-      List.fold(locations, ix.names, fun(names, l) ->
-        let moved =
-          Dict.get(names, branch + "\t" + l)
-          |> Option.withDefault([])
-          |> List.filter(fun r -> r.op == id)
+    let names = List.fold(locations, ix.names, fun(names, l) ->
+      let moved =
+        Dict.get(names, branch + "\t" + l)
+        |> Option.withDefault([])
+        |> List.filter(fun r -> r.op == id)
 
-        let names = __rowsOf(names, branch + "\t" + l, id, fun _ -> None)
-        List.fold(moved, names, fun(names, r) -> __push(names, into + "\t" + l, r)))
+      let names = __rowsOf(names, branch + "\t" + l, id, fun _ -> None)
+      List.fold(moved, names, fun(names, r) -> __push(names, into + "\t" + l, r)))
 
     { ix with
         names = names
-        opNames =
-          Dict.set(Dict.remove(ix.opNames, opKey), into + "\t" + id, locations) })
+        opNames = Dict.set(Dict.remove(ix.opNames, opKey), into + "\t" + id, locations) })
 
 
-let __line(ix: Index, line: Store.Log.Line): Index =
+let __line(ix: Index, line: Log.Line): Index =
   match line with
   | Op(op) -> __op(ix, op)
   | Commit(branch, _, ids) -> __eachRow(ix, branch, ids, fun r -> Some({ r with draft = false }))
@@ -178,7 +179,7 @@ let __line(ix: Index, line: Store.Log.Line): Index =
 
 
 /// <param records>, folded.
-let fold(records: List<Store.Log.Record>): Index =
+let fold(records: List<Log.Record>): Index =
   List.fold(records, empty(), fun(ix, r) -> List.fold(r.lines, ix, __line))
 
 
@@ -210,7 +211,7 @@ let layers(chain: List<String>): List<(Int64 * String * Bool)> =
 let newer(a: Row, b: Row): Bool =
   if a.ts != b.ts then
     a.ts > b.ts
-  else if (a.value != "") != (b.value != "") then
+  else if a.value != "" != (b.value != "") then
     a.value != ""
   else if a.value != b.value then
     a.value > b.value
@@ -295,7 +296,12 @@ let namesEverHolding(ix: Index, branch: String, target: String): List<String> =
   |> List.flatMap(fun l ->
     List.flatMap(layers, fun((rank, b, draft)) ->
       let rows = Dict.get(ix.names, b + "\t" + l) |> Option.withDefault([])
-      let live = best(rows, draft) |> Option.map(fun r -> r.seq) |> Option.withDefault(-1)
+
+      let live =
+        best(rows, draft)
+        |> Option.map(fun r -> r.seq)
+        |> Option.withDefault(-1)
+
       rows
       |> List.filterMap(fun r ->
         if r.draft == draft && r.value == target then
@@ -334,8 +340,8 @@ let addedBy(r: Reader, kind: ItemKind, hash: Hash): Option<LanguageTools.Program
   | Some((k, offset, length)) when k == wanted ->
     let blob =
       match r.source with
-      | Live -> Store.Log.fileRead("pack", offset, length)
-      | Dir(path) -> Store.Log.readAt(path + "/pack", offset, length)
+      | Live -> Log.fileRead("pack", offset, length)
+      | Dir(path) -> Log.readAt(path + "/pack", offset, length)
 
     blob
     |> Result.toOption
@@ -379,7 +385,10 @@ let getTest(r: Reader, hash: Hash): Option<LanguageTools.ProgramTypes.PackageTes
   | _ -> None
 
 
-let getSecret(r: Reader, hash: Hash): Option<LanguageTools.ProgramTypes.PackageSecret.PackageSecret> =
+let getSecret(
+  r: Reader,
+  hash: Hash)
+  : Option<LanguageTools.ProgramTypes.PackageSecret.PackageSecret> =
   match addedBy(r, ItemKind.Secret, hash) with
   | Some(AddSecret(s)) -> Some(s)
   | _ -> None
@@ -389,11 +398,11 @@ let getSecret(r: Reader, hash: Hash): Option<LanguageTools.ProgramTypes.PackageS
 
 /// The open store's mirror, folded.
 let load(): Result<Reader, String> =
-  Store.Log.readStore()
+  Log.readStore()
   |> Result.map(fun records -> Reader { index = fold(records), source = Source.Live })
 
 
 /// The mirror in <param dir>, folded.
 let loadDir(dir: String): Result<Reader, String> =
-  Store.Log.read(dir)
+  Log.read(dir)
   |> Result.map(fun records -> Reader { index = fold(records), source = Source.Dir(dir) })

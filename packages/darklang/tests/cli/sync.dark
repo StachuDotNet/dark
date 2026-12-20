@@ -923,9 +923,7 @@ let problemIn(
 
 /// A receipt for more than was sent, or for less, is not taken as the hub holding it.
 test aReceiptForOtherThanWasSentIsNotTaken =
-  let sent =
-    { noChanges() with from = "me", upTo = at(12) }
-
+  let sent = { noChanges() with from = "me", upTo = at(12) }
   let receipt = fun j ->
     Sync.Session.Reply.Took(
       Sync.Session.Pushed
@@ -999,12 +997,18 @@ test theSeedsCommitIsNotNews =
         namings = []
         author = "" }
 
-  let sent = fun c -> (Sync.Session.more(Sync.Session.nothingMoved(), c, None)).commits
+  let sent = fun c ->
+    (Sync.Session.more(Sync.Session.nothingMoved(), c, None)).commits
+
   let none = noChanges()
   Stdlib.Test.all(
     [ Stdlib.Test.equal(sent({ none with commits = [ commit("seed") ] }), 0)
+
       Stdlib.Test.equal(
-        sent({ none with commits = [ commit("seed"), commit("mine") ], ops = [ op ] }),
+        sent(
+          { none with
+              commits = [ commit("seed"), commit("mine") ]
+              ops = [ op ] }),
         1) ])
 
 
@@ -1028,7 +1032,9 @@ test aRefusalOverVersionsEndsWithAnUpdate =
   let overVersions = refused(Sync.Session.Refusal.Versions(newer))
   Stdlib.Test.all(
     [ Stdlib.Test.equal(Sync.Client.stillRefused(overVersions, here), true)
+
       Stdlib.Test.equal(Sync.Client.stillRefused(overVersions, newer), false)
+
       Stdlib.Test.equal(
         Sync.Client.stillRefused(refused(Sync.Session.Refusal.Token), newer),
         true) ])

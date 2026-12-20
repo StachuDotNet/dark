@@ -874,6 +874,7 @@ let getpid () : int = if isWasm then Environment.ProcessId else getpid_raw ()
 let getuid () : uint32 = if isWasm then 1000u else getuid_raw ()
 
 /// flock operations
+let LOCK_SH = 1
 let LOCK_EX = 2
 let LOCK_UN = 8
 

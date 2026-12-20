@@ -39,6 +39,45 @@ let version = 1
 let dirOf (dbPath : string) : string = LibExecution.HostSecurity.mirrorDirOf dbPath
 
 
+let private flock (file : FileStream) (operation : int) : unit =
+  match
+    LibExecution.HostPosix.flock
+      (int (file.SafeFileHandle.DangerousGetHandle()))
+      operation
+  with
+  | Ok() -> ()
+  | Error(_, e) ->
+    file.Dispose()
+    Exception.raiseInternal "could not lock the store mirror" [ "error", e ]
+
+/// One of the mirror's files, open, waiting while a writer has it: .NET takes a lock of its own on
+/// every open, and fails rather than wait for another's.
+let private openShared (path : string) (mode : FileMode) : FileStream =
+  let tryOpen () : Result<FileStream, IOException> =
+    try
+      Ok(new FileStream(path, mode, FileAccess.ReadWrite, FileShare.ReadWrite))
+    with
+    | :? FileNotFoundException
+    | :? DirectoryNotFoundException -> reraise ()
+    | :? IOException as e -> Error e
+  // the code for a held lock differs per OS, so wait on any
+  let deadline = DateTime.UtcNow.AddMinutes 1.0
+  let rec go () =
+    match tryOpen () with
+    | Ok file -> file
+    | Error e when DateTime.UtcNow > deadline -> raise e
+    | Error _ ->
+      Threading.Thread.Sleep 2
+      go ()
+  go ()
+
+/// One of the mirror's files, open to read, with no writer partway through a record. Closing it
+/// unlocks.
+let private openToRead (path : string) : FileStream =
+  let file = openShared path FileMode.Open
+  flock file LibExecution.HostPosix.LOCK_SH
+  file
+
 /// The mirror's own files, as `storeFileSize` and `storeFileRead` read them.
 let private fileIn (dbPath : string) (file : string) : Result<string, string> =
   if file = "log" || file = "pack" then
@@ -50,7 +89,8 @@ let fileSize (dbPath : string) (file : string) : Result<int64, string> =
   fileIn dbPath file
   |> Result.bind (fun path ->
     try
-      Ok (FileInfo path).Length
+      use f = openToRead path
+      Ok f.Length
     with e ->
       Error $"cannot read the store's {file}: {e.Message}")
 
@@ -63,8 +103,7 @@ let fileRead
   fileIn dbPath file
   |> Result.bind (fun path ->
     try
-      use f =
-        new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)
+      use f = openToRead path
       if offset < 0L || length < 0L || offset + length > f.Length then
         Error $"the store's {file} ends before {offset + length}"
       else
@@ -672,26 +711,13 @@ let private readTail (log : FileStream) (dir : string) : Tail =
 // -- the writer -------------------------------------------------------------------------
 
 let private openLog (dir : string) : FileStream =
-  // read-write: .NET takes a shared flock on a read-only open, which a writer's lock would refuse
-  new FileStream(
-    Path.Combine(dir, "log"),
-    FileMode.OpenOrCreate,
-    FileAccess.ReadWrite,
-    FileShare.ReadWrite
-  )
+  openShared (Path.Combine(dir, "log")) FileMode.OpenOrCreate
 
 /// The one writer: the log, flocked as the engine's writer flocks it. Closing it unlocks.
 let private lockLog (dir : string) : FileStream =
   let log = openLog dir
-  match
-    LibExecution.HostPosix.flock
-      (int (log.SafeFileHandle.DangerousGetHandle()))
-      LibExecution.HostPosix.LOCK_EX
-  with
-  | Ok() -> log
-  | Error(_, e) ->
-    log.Dispose()
-    Exception.raiseInternal "could not lock the store mirror" [ "error", e ]
+  flock log LibExecution.HostPosix.LOCK_EX
+  log
 
 /// Append <param records> after <param tail>, the last with the `at` line for <param position>:
 /// the pack first, synced, then the log, synced, then the `tail` file.

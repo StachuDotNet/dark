@@ -45,7 +45,14 @@ type Setting =
 
 /// The groups the settings page shows, in order.
 val groups =
-  [ "running code", "serving and the web", "traces", "backups", "display", "AI", "expert" ]
+  [ "running code"
+    "serving and the web"
+    "traces"
+    "backups"
+    "review"
+    "display"
+    "AI"
+    "expert" ]
 
 
 /// The keys a person is likely to set, in the order `config list` shows them. The runtime takes a
