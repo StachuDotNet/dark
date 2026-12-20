@@ -162,14 +162,26 @@ let firstDivergence(a: String, b: String): Int64 =
 ///
 /// Off `side` and the recorded author, never off the candidate's position, so it stays true if the
 /// candidate order ever stops being local-first. A side that named itself keeps its name (a merge
-/// names the BRANCH there); one that did not is "theirs".
+/// names the BRANCH there, sync the person); one that did not is "theirs".
 let whoseCandidate(cand: SCM.Conflicts.Candidate): String =
+  let me = Sync.Client.person()
   if cand.side == "local" then
-    "yours"
+    if someoneElse(cand.author, me) then cand.author else "yours"
   else if cand.author == "" then
     "theirs"
+  else if Some(cand.author) == me then
+    "yours, from another machine"
   else
     cand.author
+
+
+/// <param author> names a person other than <param me>, not one of this store's branches (a merge
+/// names its local side by the branch it lives on).
+let someoneElse(author: String, me: Option<String>): Bool =
+  match me with
+  | Some(p) when author != "" && author != p && author != SCM.Branch.mainBranchName ->
+    SCM.Branches.list() |> List.all(fun b -> SCM.Branches.handle(b) != author)
+  | _ -> false
 
 
 /// The labels for a whole conflict's candidates. A MERGE conflict's incoming side carries the branch
@@ -213,7 +225,12 @@ let indentBlock(s: String): String =
 let executeList(state: AppState): AppState =
   match SCM.Conflicts.pending(state.currentBranchId) with
   | [] ->
-    Stderr.ok("no conflicts pending.")
+    match SCM.Conflicts.pendingElsewhere(state.currentBranchId) with
+    | [] -> Stderr.ok("no conflicts pending.")
+    | elsewhere ->
+      Stderr.ok("no conflicts pending on this branch.")
+      listElsewhere(elsewhere)
+
     state
   | cs ->
     let n = display(List.length(cs))
@@ -283,10 +300,40 @@ let executeList(state: AppState): AppState =
 
     // `A|B` reads as "the two sides" and says nothing about WHICH, which is why each row above carries
     // "yours" or "theirs" rather than the reader having to hold an ordering in their head.
-    printNote("  dark conflicts show <id>      see both versions")
-    printNote("  dark conflicts ack <id>       keep the auto-pick")
-    printNote("  dark conflicts override <id> A|B   take the other")
+    // the first one's id in the commands, so the next step is a copy, not a fill-in
+    let (id, other) =
+      match List.head(cs) with
+      | Some(c) ->
+        let keptA =
+          SCM.Conflicts.candidateFor(c, "local")
+          |> Option.map(fun l -> l.hash == c.autoResolvedTo)
+          |> Option.withDefault(false)
+
+        (c.id, if keptA then "B" else "A")
+      | None -> ("<id>", "A|B")
+
+    printNote("  dark conflicts                    step through them, one key each")
+    printNote($"  dark conflicts ack {id}       keep what was kept")
+    printNote($"  dark conflicts override {id} {other}  take {other} instead")
+    listElsewhere(SCM.Conflicts.pendingElsewhere(state.currentBranchId))
     state
+
+
+/// The conflicts waiting on other branches, one line each, and how to get to them.
+let listElsewhere(elsewhere: List<(String * SCM.Conflicts.Conflict)>): Unit =
+  match elsewhere with
+  | [] -> ()
+  | _ ->
+    printLine("")
+    printOk($"{display(List.length(elsewhere))} pending on other branches:")
+    elsewhere
+    |> List.iter(fun((branch, c)) ->
+      printLine($"  #{c.id}  {SCM.Conflicts.fqn(c.owner, c.modules, c.name)}   on {branch}"))
+
+    match elsewhere with
+    | [(branch, _), ...] ->
+      printHint($"`dark switch {branch}`, then `dark conflicts` to settle them.")
+    | [] -> ()
 
 
 /// One conflict in full: both versions as CODE, which side the fold kept, and why.
@@ -330,12 +377,12 @@ let executeShow(state: AppState, idPrefix: String): AppState =
     if c.autoResolvedTo == "" then
       // The removal won: there is no hash to name, and "auto-resolution: " with nothing after it
       // reads as a bug.
-      printLine($"  auto-resolution: the name is gone, by {c.reason}  [{c.status}]")
+      printLine($"  kept: the name is gone, as {SCM.Conflicts.reasonText(c.reason)}  [{c.status}]")
     else if aboutABinding then
       printLine(
-        $"  auto-resolution: {SCM.Conflicts.shortHash(c.autoResolvedTo)}, by {c.reason}  [{c.status}]")
+        $"  kept: {SCM.Conflicts.shortHash(c.autoResolvedTo)}, {SCM.Conflicts.reasonText(c.reason)}  [{c.status}]")
     else
-      printLine($"  auto-resolution: by {c.reason}  [{c.status}]")
+      printLine($"  kept: {SCM.Conflicts.reasonText(c.reason)}  [{c.status}]")
 
     state
 
@@ -400,7 +447,7 @@ let executeOverride(state: AppState, idPrefix: String, choice: String): AppState
         match SCM.Conflicts.settleWording(state.currentBranchId, c, cand.text) with
         | Ok(_) ->
           printOk($"overrode #{c.id}: {dotted} now says \"{cand.text}\".")
-          printNote("  it's an op, so the choice syncs and holds.")
+          printNote("  it's in your draft; commit to send it.")
           state
         | Error(e) ->
           printError($"override failed: {e}")
@@ -437,7 +484,7 @@ let executeOverride(state: AppState, idPrefix: String, choice: String): AppState
           match SCM.PackageOps.settleConflictByRemoval(state.currentBranchId, c) with
           | Ok(_) ->
             printOk($"took {choice}; {dotted} is unbound again.")
-            printNote("  it's an op, so the removal syncs and holds.")
+            printNote("  it's in your draft; commit to send it.")
             state
           | Error(e) ->
             printError($"override failed: {e}")
@@ -452,7 +499,7 @@ let executeOverride(state: AppState, idPrefix: String, choice: String): AppState
           match SCM.PackageOps.settleConflict(state.currentBranchId, c, cand.hash) with
           | Ok(_) ->
             printOk(
-              $"overrode #{c.id}: {dotted} now binds {SCM.Conflicts.shortHash(cand.hash)}. It's an op, so the choice syncs and holds.")
+              $"overrode #{c.id}: {dotted} now binds {SCM.Conflicts.shortHash(cand.hash)}. Commit to send it.")
 
             state
           | Error(e) ->
@@ -492,13 +539,13 @@ let help(_state: AppState): String =
     "  dark conflicts show <ref>     both versions as code, and which was kept"
     "  dark conflicts ack <ref>      the auto-pick stands; close it"
     "  dark conflicts override <ref> A|B  take the other version. It is a"
-    "                                     Resolve op, so the choice syncs."
+    "                                     Resolve op in your draft."
     "                                     A is yours, B is what arrived."
     "  dark conflicts override <ref> -    hand-author the merge, then ack"
     "  dark conflicts branch <name>  preview a merge (records nothing)"
     ""
     "  <ref> is a conflict id (`#509907c8`, or any prefix) OR the name in"
-    "  front of you (`Stachu.Thing.foo`, or just `foo`)."
+    "  front of you (`Stachu.Thing.foo`, `Thing.foo`, or just `foo`)."
     ""
     "  Bare `dark conflicts` lists instead of stepping when there's no"
     "  terminal to answer, so scripts and pipes get the report."

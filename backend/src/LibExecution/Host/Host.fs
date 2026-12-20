@@ -40,6 +40,9 @@ type Config =
   {
     /// The client guest HTTP goes through, with its guards.
     guestHttp : HostHttp.Profile
+    /// The host of the hub this store syncs with, read at each request. A request to exactly that
+    /// host may reach a tailnet or this machine (`HostHttp.ownHubOpened`).
+    ownHub : unit -> Option<string>
     /// The executable a worker runs, when it is not this one (the test runner's CLI).
     processLauncher : Option<string>
     /// The executable test workers run as, when it is not the launcher (`--cli-under-test`).
@@ -64,6 +67,7 @@ type Config =
 
   static member defaults(protectedPaths : HostSecurity.ProtectedPaths) : Config =
     { guestHttp = HostHttp.defaultGuest
+      ownHub = fun () -> None
       processLauncher = None
       cliUnderTest = None
       registry = None
@@ -874,6 +878,7 @@ let private resolveProcess
 /// through when <param access> has a rule naming that host exactly.
 let private resolveHttp
   (access : Permission.Access)
+  (ownHub : unit -> Option<string>)
   (profile : HostHttp.Profile)
   (method : string)
   (url : string)
@@ -884,6 +889,16 @@ let private resolveHttp
   if System.OperatingSystem.IsBrowser() then
     unchecked (produce (fun () -> error HostTypes.HttpRequestError.NotAvailable))
   else
+    let toOwnHub =
+      match ownHub (), System.Uri.TryCreate(url, System.UriKind.Absolute) with
+      | Some hub, (true, uri) ->
+        System.String.Equals(
+          hub.Trim(),
+          uri.IdnHost.Trim('[', ']'),
+          System.StringComparison.OrdinalIgnoreCase
+        )
+      | _ -> false
+    let profile = if toOwnHub then HostHttp.ownHubOpened profile else profile
     let prepared =
       match HostHttp.prepare profile method url headers with
       | Error(HostTypes.HttpRequestError.BadUrl HostTypes.HttpBadUrl.Loopback) as refused ->
@@ -1290,6 +1305,7 @@ let private resolve
   | Operation.HttpRequest(profile, method, url, headers, body, timeoutMs) ->
     resolveHttp
       access
+      config.ownHub
       (httpProfile config profile)
       method
       url
@@ -1304,6 +1320,7 @@ let private resolve
   | Operation.HttpStreamOpen(profile, method, url, headers, body, timeoutMs) ->
     resolveHttp
       access
+      config.ownHub
       (httpProfile config profile)
       method
       url

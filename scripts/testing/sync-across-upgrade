@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# sync-across-upgrade <dark> <newer-dark>: two people and a hub, each in a container of its own with
+# its own store, syncing for real. They author and sync; then the hub and alice move to the newer
+# dark (a release step and a new kind of op later). bob, still on the older one, is refused by the
+# hub and refuses alice's store, and loses nothing; once he upgrades, sync takes up where it
+# stopped. A newcomer on the older dark can't join the newer hub until he upgrades too. Last, a
+# store made before the stable cut is refused with how to start fresh.
+#
+# Runs on the host (it needs docker), never in CI. <newer-dark> comes from
+# `scripts/testing/build-newer-cli`; both are linux-x64 release CLIs.
+set -uo pipefail
+[[ $# -eq 2 ]] || { sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+# shellcheck source=scripts/testing/_sync-team
+. "$(dirname "$0")/_sync-team"
+team rundir/sync-across-upgrade sync-upgrade 100.100.91 "$1" "$2"
+person hub "$SUB.10"; person alice "$SUB.21"; person bob "$SUB.22"; person dave "$SUB.23"
+
+value() {  # stdout only: a notice from the background sync goes to stderr
+  docker exec -i "$P-$1" /work/bin/dark eval "$2" 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' | tail -1
+}
+author() {  # author <who> <name> <n>: a fn Team.Work.<name>() = <n>, committed
+  d "$1" fn "Team.Work.$2" "(): Int64 = $3" >/dev/null
+  d "$1" commit "$2" -y >/dev/null
+}
+
+echo "== a hub, alice and bob, each a container with its own store, on $(basename "$1")"
+serve
+for who in alice bob; do
+  want "$who joins the hub" 'took|nothing new|up to date' "$(join "$who")"
+done
+
+echo "== they author and sync"
+author alice f 1
+d alice sync now >/dev/null
+d bob sync now >/dev/null
+same "bob has alice's fn" 1 "$(value bob 'Team.Work.f()')"
+author bob g 2
+d bob sync now >/dev/null
+d alice sync now >/dev/null
+same "alice has bob's fn" 2 "$(value alice 'Team.Work.g()')"
+
+echo "== the hub and alice move to $(basename "$2")"
+stopHub; upgrade hub; serve
+upgrade alice
+out=$(d alice eval '1')
+want "alice's store upgrades, after a backup" 'Backed up|before-upgrade' "$out$(ls "$W/alice/home/.darklang/backups" 2>&1)"
+same "and keeps both fns" "1 2" "$(value alice 'Team.Work.f()') $(value alice 'Team.Work.g()')"
+author alice h 3
+want "alice syncs with the upgraded hub" 'took|sent|nothing new|sync' "$(d alice sync now)"
+
+echo "== bob, still on the older dark, is refused, and loses nothing"
+out=$(d bob sync now)
+want "the hub turns him away, and says to update this machine" "update dark on this machine" "$out"
+want "and why" "kinds of op up to tag" "$out"
+author bob k 4
+same "bob keeps working: his fns and alice's from before" "1 2 4" \
+  "$(value bob 'Team.Work.f()') $(value bob 'Team.Work.g()') $(value bob 'Team.Work.k()')"
+want "alice's newer fn hasn't reached him" 'not|Unknown|error|find' "$(d bob eval 'Team.Work.h()')"
+
+echo "== the older dark refuses a store the newer one wrote"
+# a whole copy of alice's store, its WAL folded in, where bob's older dark can reach it
+mkdir -p "$W/bob/peek/.darklang"
+docker exec "$P-alice" sqlite3 /work/home/.darklang/data.db ".backup /work/alice-copy.db"
+cp "$W/alice/alice-copy.db" "$W/bob/peek/.darklang/data.db"
+sum0=$(sha256sum "$W/bob/peek/.darklang/data.db" | cut -d' ' -f1)
+out=$(docker exec -e HOME=/work/peek "$P-bob" /work/bin/dark eval 1 2>&1); code=$?
+want "it says a newer dark has used it" 'a newer dark has used your store' "$out"
+want "and says why" 'store schema 2, and this dark knows up to 1' "$out"
+same "it stops" 3 "$code"
+same "the store is untouched" "$sum0" "$(sha256sum "$W/bob/peek/.darklang/data.db" | cut -d' ' -f1)"
+
+echo "== bob upgrades, and sync takes up where it stopped"
+upgrade bob
+d bob sync now >/dev/null
+d alice sync now >/dev/null
+d bob sync now >/dev/null
+same "bob has everything" "1 2 3 4" \
+  "$(value bob 'Team.Work.f()') $(value bob 'Team.Work.g()') $(value bob 'Team.Work.h()') $(value bob 'Team.Work.k()')"
+same "and so has alice" "1 2 3 4" \
+  "$(value alice 'Team.Work.f()') $(value alice 'Team.Work.g()') $(value alice 'Team.Work.h()') $(value alice 'Team.Work.k()')"
+want "his commit made on the older dark is on alice's machine" '\bk\b' "$(d alice commits)"
+
+echo "== a newcomer on the older dark can't join the newer hub until he upgrades"
+out=$(join dave)
+want "dave is turned away, and told to update" "update dark on this machine" "$out"
+want "and nothing was kept: sync is off" 'off' "$(d dave sync)"
+upgrade dave
+want "after he upgrades he joins" 'took|up to date' "$(join dave)"
+same "and has everything" "1 2 3 4" \
+  "$(value dave 'Team.Work.f()') $(value dave 'Team.Work.g()') $(value dave 'Team.Work.h()') $(value dave 'Team.Work.k()')"
+
+echo "== a store made before the stable cut is taken up, while no stable release is listed"
+pre="$W/bob/pre/.darklang"; mkdir -p "$pre"
+# a whole copy of bob's store, its WAL folded in, without the stamps the cut added
+docker exec "$P-bob" sh -c 'sqlite3 /work/home/.darklang/data.db ".backup /work/pre/.darklang/data.db" &&
+  sqlite3 /work/pre/.darklang/data.db "PRAGMA journal_mode=WAL; DELETE FROM store_meta;
+    DROP TABLE IF EXISTS store_stamp_v0; PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null'
+out=$(docker exec -e HOME=/work/pre "$P-bob" /work/bin/dark eval 'Team.Work.f()' 2>&1); code=$?
+same "it opens, its code intact" 1 "$(tail -1 <<<"$out")"
+same "and goes on" 0 "$code"
+want "after a backup" 'before-upgrade' "$(ls "$pre/backups" 2>&1)"
+
+report

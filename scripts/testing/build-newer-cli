@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# build-newer-cli: a linux-x64 release CLI of this tree as the next release would be, with one
+# release step more and one kind of op more, for `scripts/testing/sync-across-upgrade`. Prints its
+# path. Needs a clean tree: it builds from a commit of its own, made on a detached HEAD, so the CLI
+# carries another build hash, and then goes back to the branch it started on.
+. ./scripts/devcontainer/_assert-in-container "$0" "$@"
+set -euo pipefail
+
+releases=backend/src/LibDB/Releases.fs
+opTags=backend/src/LibSerialization/Binary/Serializers/PT/PackageOp.fs
+darkOpTag=packages/darklang/sync/store.dark
+git diff --quiet HEAD ||
+  { echo "build-newer-cli: the tree has changes; commit or stash them" >&2; exit 1; }
+start=$(git symbolic-ref -q --short HEAD || git rev-parse HEAD)
+trap 'git checkout -q "$start"' EXIT
+git checkout -q --detach
+
+# the next release: a step that changes nothing, and the next op tag
+python3 - "$releases" "$opTags" "$darkOpTag" <<'EOF'
+import re, sys
+releases, opTags, darkOpTag = sys.argv[1:]
+s = open(releases).read()
+s = s.replace("let steps : List<Step> = []",
+              'let steps : List<Step> = [ { number = 2; name = "a later release"; run = fun _ -> [] } ]', 1)
+open(releases, "w").write(s)
+t = open(opTags).read()
+t, n = re.subn(r"let highestTag : byte = (\d+)uy", lambda m: f"let highestTag : byte = {int(m.group(1)) + 1}uy", t)
+assert n == 1
+open(opTags, "w").write(t)
+d = open(darkOpTag).read()
+d, n = re.subn(r"val opTag = (\d+)", lambda m: f"val opTag = {int(m.group(1)) + 1}", d)
+assert n == 1
+open(darkOpTag, "w").write(d)
+EOF
+
+git -c user.name=dark -c user.email=dark@localhost commit -q -am "the next release, for sync-across-upgrade"
+scripts/build/build-release-cli-exes.sh --runtimes=linux-x64 --mode=r2r >&2
+echo "clis/darklang-alpha-$(git rev-parse --short=10 HEAD)-linux-x64"

@@ -82,14 +82,17 @@ let private bindingFilterFromDT (f : Dval) : Bindings.Query =
   | DEnum(_, _, _, "Propagated", [ DUuid g ]) -> Bindings.Propagated(br g)
   | DEnum(_, _, _, "AuthoringOrder", [ DUuid g; o; m; n ]) ->
     Bindings.AuthoringOrder(br g, bindingName o m n)
-  | DEnum(_, _, _, "EverBound", [ DUuid g; DList(_, Items(keys)) ]) ->
+  | DEnum(_, _, _, ("EverBound" | "Held" as case), [ DUuid g; DList(_, Items(keys)) ]) ->
     let keys =
       keys
       |> List.map (function
         | DTuple(o, m, [ n; DString k ]) -> (bindingName o m n, k)
         | other ->
           Exception.raiseInternal "expected a (name, kind) tuple" [ "got", other ])
-    Bindings.EverBound(br g, keys)
+    if case = "Held" then
+      Bindings.Held(br g, keys)
+    else
+      Bindings.EverBound(br g, keys)
   | DEnum(_, _, _, "ByHash", [ DUuid g; DString h; DString k ]) ->
     Bindings.ByHash(br g, h, k)
   | DEnum(_, _, _, "ByHashes", [ DUuid g; DList(_, Items(hs)) ]) ->
@@ -114,7 +117,9 @@ let private bindingRowToDT (b : Bindings.Binding) : Dval =
         "itemType", DString b.itemType
         "hash", DString b.hash
         "originTs", DString b.originTs
-        "previous", Dval.option KTString (Option.map DString b.previous) ]
+        "previous", Dval.option KTString (Option.map DString b.previous)
+        "followed", DBool b.followed
+        "author", DString b.author ]
   )
 
 let private branchFilterTypeName () =
@@ -157,6 +162,7 @@ let private branchInfoToDT (i : Branches.Info) : Dval =
     RecordFields.ofList
       [ "id", DString i.id
         "name", DString i.name
+        "owner", DString i.owner
         "parentId", DString i.parentId
         "merged", DBool i.merged
         "ops", DInt64 i.ops
@@ -194,7 +200,8 @@ let private commitToDT (c : Commits.Commit) : Dval =
         "originTs", DString c.originTs
         "createdAt", DString c.createdAt
         "parent", DString c.parent
-        "housekeeping", DBool c.housekeeping ]
+        "housekeeping", DBool c.housekeeping
+        "author", DString c.author ]
   )
 
 let private commitPageToDT (p : Commits.Page) : Dval =
@@ -277,6 +284,8 @@ let private opFilterFromDT (f : Dval) : Ops.Filter =
   | DEnum(_, _, _, "MergedFrom", [ DUuid g ]) -> Ops.MergedFrom(b g)
   | DEnum(_, _, _, "Main", []) -> Ops.Main
   | DEnum(_, _, _, "NextStamp", []) -> Ops.NextStamp
+  | DEnum(_, _, _, "IdsOn", [ DUuid g; DList(_, Items(ids)) ]) ->
+    Ops.IdsOn(b g, ScmActions.strings ids)
   | other -> Exception.raiseInternal "unknown OpFilter" [ "got", other ]
 
 let private opRowToDT (r : Ops.Row) : Dval =

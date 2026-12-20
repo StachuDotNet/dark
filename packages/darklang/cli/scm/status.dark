@@ -43,9 +43,8 @@ let branchHandle(state: AppState): String =
   match state.currentBranchId with
   | id when SCM.Branch.isMain(id) -> SCM.Branch.mainBranchName
   | id ->
-    match SCM.Branch.get(id) with
-    | Some(b) -> if b.name == "" then display(id) else b.name
-    | None -> display(id)
+    // a branch first registered by authoring has no name; branchName falls back to the id
+    SCM.PackageOps.branchName(id)
 
 
 /// The draft's lines and verdict, for `status` and a bare `diff`.
@@ -106,6 +105,12 @@ let printDraft(state: AppState): AppState =
     printHint($"{count} with no value here ({names}{more}): `dark secrets set {first}`")
 
   storeHealth()
+
+  // sync, when it is on: one line, never a list
+  match Sync.Client.line() with
+  | Some(line) -> printErrorLine(Cli.UI.Colors.hint(line))
+  | None -> ()
+
   let branch = branchHandle(state)
   let extra =
     List.flatten(

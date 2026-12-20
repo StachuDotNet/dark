@@ -35,6 +35,7 @@
 ///   review.dark             reviewing and committing what changed (^r)
 ///   settings.dark           editing config, permissions and approvals (^g)
 ///   settings-view.dark      settings list, editor and permission review
+///   sync.dark               sync in the header, and what the background sync did
 ///   experiment*.dark        EXPERIMENT, to be removed (`dark experiment`)
 module Darklang.Cli.Workspace
 
@@ -89,8 +90,9 @@ let onMouse(
 /// the editor are left alone, so typing is never moved or lost.
 ///
 /// Quiet: the tree's marks show what moved, and a footer message would cover your own last result.
+/// With sync on, a conflict or a change under your work that it brought is told once.
 let onStoreChanged(state: State, _change: LanguageTools.Live.Change): State =
-  frontRebuilt(treeReloaded(forceScmRefresh(state)))
+  syncLooked(frontRebuilt(treeReloaded(forceScmRefresh(state))))
 
 
 /// A FUNCTION, not a `val`: a component holds lambdas, and a lambda cannot be stored. Its
@@ -119,11 +121,13 @@ let component(): Component.Component<State> =
            else if state.onboarding.serving != "" then
              // Poll the server log even when the other timers are idle.
              Some(servingTickMs)
+           else if syncOn(state) then
+             Some(syncTickMs)
            else
              None)
       onTick =
         (fun state ->
-           let state = lateOutputLogged(servingTick(state))
+           let state = lateOutputLogged(servingTick(syncLooked(state)))
            if state.ux == Ux.Workspace then
              match state.onboarding.workspace.browser with
              | Some(page) when page.section == BrowserSection.Processes -> browserReloaded(state, page)
@@ -171,6 +175,7 @@ let initialStateFrom(
       message = ""
       messageKind = MessageKind.Succeeded
       scmStatus = scmStatusFrom(branchId, draft)
+      sync = SyncGlance.Off
       repl = emptyRepl()
       ux = Ux.Workspace
       onboarding = emptyOnboarding()
@@ -213,7 +218,9 @@ let launch(cliState: AppState, _args: List<String>, startIn: Ux, layout: ScreenL
     let instanceName = workspaceInstanceName()
     let draft = SCM.Draft.read(branchId)
     let state = initialStateFrom(branchId, cliState.accountID, instanceName, draft)
-    let state = paneSizesLoaded(switchUx(withLayout(state, layout), startIn))
+    let state =
+      paneSizesLoaded(switchUx(withLayout({ state with sync = syncGlance() }, layout), startIn))
+
     // only reached with a terminal, so scripts and agents never see the hint
     let state = if startIn == Ux.Workspace then tourHinted(state) else state
 

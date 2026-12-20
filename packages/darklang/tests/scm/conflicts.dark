@@ -16,7 +16,8 @@ module Helpers =
         hash = hash
         originTs = ts
         author = ""
-        previous = None }
+        previous = None
+        followed = false }
 
 
   /// The same, but recording what this binding REPLACED -- an edit rather than a creation.
@@ -34,7 +35,8 @@ module Helpers =
         hash = hash
         originTs = ts
         author = ""
-        previous = Some(replaced) }
+        previous = Some(replaced)
+        followed = false }
 
 
   let base'(name: String, hash: String): SCM.Conflicts.NameBase =

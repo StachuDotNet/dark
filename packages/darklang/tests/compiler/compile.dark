@@ -161,10 +161,10 @@ test theCliEntryStillNeedsAnInstanceForTraces =
 test readingThePackageStoreNeedsApprovalNotAnInstance =
   [ LanguageTools.Permissions.Effect.PackageRead
     LanguageTools.Permissions.Effect.PackageWrite ]
-  |> List.map(fun e -> (Compiler.Access.blocker(e), Compiler.Access.needsApproval(e)))
+  |> List.map(fun e ->
+    (Compiler.Access.blocker(e), Compiler.Access.needsApproval(e)))
   |> Test.equal(
-    [ (None, true)
-      (Some(Compiler.Access.Blocker.NeedsInstance), false) ])
+    [ (None, true), (Some(Compiler.Access.Blocker.NeedsInstance), false) ])
 
 
 test otherEntriesStayGated =
@@ -765,7 +765,9 @@ test aModuleListsTheFnsBelowIt =
 
 /// A call names its callee by hash, so changing the callee changes the caller's hash too.
 test aCallerNamesItsCalleeByHash =
-  let caller = fnHash("Darklang.Cli.Compile.Tests.StoreOnly.Below.readsTracesToo")
+  let caller =
+    fnHash("Darklang.Cli.Compile.Tests.StoreOnly.Below.readsTracesToo")
+
   Cli.Compile.walk([ caller ], Dict.empty)
   |> Dict.get(caller)
   |> Option.map(fun calls -> calls.fns)

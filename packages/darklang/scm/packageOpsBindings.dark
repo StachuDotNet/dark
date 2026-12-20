@@ -57,7 +57,8 @@ let bindingFromOp(
           originTs = ts
           // These operations do not include an author.
           author = ""
-          previous = previous }
+          previous = previous
+          followed = false }
 
     Some((Conflicts.bindingKey(location.owner, modules, location.name), binding))
   | _ -> None

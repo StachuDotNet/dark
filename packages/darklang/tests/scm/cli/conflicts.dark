@@ -190,27 +190,30 @@ test ackKeepsTheWinnerAndOverrideTakesTheLoser =
         "override takes the loser")
 
       evals(dark, "Tests.App.b()", "9344", "so b now runs the branch's version")
-      same(draft(dark), [ "updated Tests.App.b" ], "as a draft edit on main")
       same(conflicts(dark), [], "nothing is left to settle")
-      commit(dark, "take feat's b")
-      draftIsEmpty(dark, "the override commits like any edit")
-      evals(dark, "Tests.App.b()", "9344", "and stays") ])
+      draftIsEmpty(dark, "the override is committed at once") ])
 
 
-// The caller only followed the helper on both sides, so only the helper is a conflict.
+// The caller only followed the helper on both sides, so only the helper is recorded. Taking the
+// branch's helper moves the caller with it, in the same commit.
 test overridingANameAlsoRepointsItsCallers =
   scenario(fun dark ->
     [ saveNumber(dark, "Tests.App.helper", "1")
       save(dark, "Tests.App.caller", "(): Int64 = Tests.App.helper() + 100")
       commit(dark, "base")
       featThenMainEdit(dark, "Tests.App.helper", "2", "3")
+      same(
+        mergePreview(dark, "feat"),
+        [ "Tests.App.helper: main kept over feat (later-origin-ts)" ],
+        "the preview names only the helper")
+
       merge(dark, "feat")
       evals(dark, "Tests.App.helper()", "3", "main's newer helper runs")
       evals(dark, "Tests.App.caller()", "103", "and the caller follows it")
       same(
         conflicts(dark),
         [ "Tests.App.helper: main kept over feat (later-origin-ts)" ],
-        "the caller followed on both sides, so only the helper is recorded")
+        "only the helper is recorded")
 
       says(
         dark,
@@ -220,15 +223,9 @@ test overridingANameAlsoRepointsItsCallers =
 
       evals(dark, "Tests.App.helper()", "2", "the branch's helper runs")
       evals(dark, "Tests.App.caller()", "102", "and the caller follows it")
-      same(
-        draft(dark),
-        [ "followed Tests.App.caller", "updated Tests.App.helper" ],
-        "both are in the draft")
-
+      same(staleCallers(dark), 0, "with nothing stale")
       same(conflicts(dark), [], "nothing is left to settle")
-      commit(dark, "take feat's helper")
-      evals(dark, "Tests.App.caller()", "102", "the commit keeps it")
-      draftIsEmpty(dark, "and empties the draft") ])
+      draftIsEmpty(dark, "both are committed") ])
 
 
 test resolveOnABranchTakesTheirsOrKeepsMine =
@@ -493,3 +490,45 @@ test anOverrideOnABranchLeavesMainsConflictOpen =
         conflicts(dark),
         [ "Tests.App.x: main kept over feat (later-origin-ts)" ],
         "main's conflict is still pending") ])
+
+
+// Taking the other side commits that one choice, so it is not left waiting in the draft.
+test settlingAConflictCommitsTheChoice =
+  scenario(fun dark ->
+    [ saveNumber(dark, "Tests.Settle.a", "9441")
+      commit(dark, "base")
+      featThenMainEdit(dark, "Tests.Settle.a", "9442", "9443")
+      merge(dark, "feat")
+      says(
+        dark,
+        [ "conflicts", "override", "Tests.Settle.a", "B" ],
+        "overrode",
+        "override takes the branch's version")
+
+      evals(dark, "Tests.Settle.a()", "9442", "which runs")
+      draftIsEmpty(dark, "nothing waits in the draft")
+      same(
+        commitsOnMain(dark) |> Stdlib.List.take(1),
+        [ "settle Tests.Settle.a" ],
+        "the choice is a commit of its own") ])
+
+
+// A conflict recorded on main is listed from a branch too, marked with where it is.
+test conflictsOnOtherBranchesAreListed =
+  scenario(fun dark ->
+    [ saveNumber(dark, "Tests.Elsewhere.a", "9451")
+      commit(dark, "base")
+      featThenMainEdit(dark, "Tests.Elsewhere.a", "9452", "9453")
+      merge(dark, "feat")
+      switch(dark, "other")
+      says(
+        dark,
+        [ "conflicts", "list" ],
+        "Tests.Elsewhere.a   on main",
+        "the list names main's conflict")
+
+      says(
+        dark,
+        [ "conflicts", "list" ],
+        "dark switch main",
+        "and how to get there") ])

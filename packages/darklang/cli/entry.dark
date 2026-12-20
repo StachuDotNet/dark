@@ -39,6 +39,22 @@ let executeCliCommand(args: List<String>): UInt8 =
     let nonInteractiveState = { initialState with nonInteractive = true }
     let resultState = Registry.executeCommand(commandName, nonInteractiveState, commandArgs)
 
+    // the watcher comes back after a restart or a crash
+    let _ = if commandName != "sync" then Sync.Client.revive() else false
+
+    // What background sync did that a person or an agent should hear once, after whatever they
+    // ran. It stays in `dark sync inbox` until listed.
+    let _ =
+      if commandName != "sync" then
+        match Sync.Client.notice() with
+        // `status` already said how sync stands.
+        | Some(TurnedAway(_, _)) when commandName == "status" -> ()
+        | Some(OutOfReach(_, _)) when commandName == "status" -> ()
+        | Some(n) -> Stderr.line(Cli.UI.Colors.hint(Sync.Client.noticeText(n)))
+        | None -> ()
+      else
+        ()
+
     // If the command launched a full-screen SubApp (a TUI like the workspace), hand off to the
     // interactive loop so it actually runs, instead of exiting the instant the command returns.
     match resultState.currentPage with

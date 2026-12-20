@@ -377,6 +377,13 @@ module LocalAccess =
   let private zero = System.Net.IPNetwork.Parse "0.0.0.0/8"
   // IPv6 unique-local addresses, the IPv6 equivalent of RFC 1918 space.
   let private uniqueLocal = System.Net.IPNetwork.Parse "fc00::/7"
+  // the IPv6 half of a Tailscale tailnet
+  let private tailscaleV6 = System.Net.IPNetwork.Parse "fd7a:115c:a1e0::/48"
+
+  /// A tailnet's address: 100.64.0.0/10 or fd7a:115c:a1e0::/48.
+  let isTailnet (ip : System.Net.IPAddress) : bool =
+    let ip = if ip.IsIPv4MappedToIPv6 then ip.MapToIPv4() else ip
+    oneHundred.Contains ip || tailscaleV6.Contains ip
 
   let bannedIPv4 (ip : System.Net.IPAddress) : bool =
     System.Net.IPAddress.IsLoopback ip // 127.*
@@ -573,6 +580,28 @@ let loopbackOpened (profile : Profile) : Profile =
             allowedIP = fun ip -> loopbackWidening.ip ip || p.config.allowedIP ip
             allowedHost =
               fun host -> loopbackWidening.host host || p.config.allowedHost host }
+  )
+
+let private withOwnHub =
+  System.Runtime.CompilerServices.ConditionalWeakTable<Profile, Profile>()
+
+/// <param profile> with the addresses a person's own sync hub may have open too: a tailnet's, or
+/// this machine's. Only for a request to the very host they named in `dark sync add`
+/// (`Host.resolveHttp`), so nothing else reaches those addresses this way.
+let ownHubOpened (profile : Profile) : Profile =
+  let opens (ip : System.Net.IPAddress) =
+    LocalAccess.isLoopback ip || LocalAccess.isTailnet ip
+  let opensHost (host : string) =
+    match System.Net.IPAddress.TryParse(host.Trim()) with
+    | true, ip -> opens ip
+    | _ -> LocalAccess.isLoopbackHost host
+  withOwnHub.GetValue(
+    profile,
+    fun p ->
+      profileOf
+        { p.config with
+            allowedIP = fun ip -> opens ip || p.config.allowedIP ip
+            allowedHost = fun host -> opensHost host || p.config.allowedHost host }
   )
 
 // ── request prep ──────────────────────────────────────────────────────────────

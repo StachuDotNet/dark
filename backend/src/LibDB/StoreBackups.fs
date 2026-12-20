@@ -115,11 +115,6 @@ let private take (dbPath : string) (kind : string) : Result<Backup, string> =
 /// `dark backups now`.
 let create (dbPath : string) : Result<Backup, string> = take dbPath "manual"
 
-/// The copy taken before a store older than the layered shape is reset (`Releases.resetIfOlderShape`).
-/// Always a new one: the reset drops the store's packages, branches and commits.
-let beforeReset (dbPath : string) : Result<Backup, string> =
-  take dbPath "before-layers"
-
 let private dailyPrefix = "data.db.daily-"
 
 /// The daily copies' names, oldest first: one prefix, so the name sorts by time.
@@ -169,7 +164,21 @@ let daily (dbPath : string) : Result<Backup, string> =
 /// copied aside first (`data.db.pre-restore-<time>`), so a restore can itself be undone; that copy
 /// is what this returns. Anything this process has already read is still the old store, so the
 /// caller says to restart.
+///
+/// The restored store takes a new `instance.id`: it is an earlier point of the store, and a store
+/// it syncs with would otherwise take its place in that store's history for the later one.
 let restore (dbPath : string) (name : string) : Result<Backup, string> =
+  let restoreInto (backup : Backup) =
+    copyInto backup.path dbPath
+    use conn =
+      LibDB.Sqlite.openConnection (
+        $"Data Source={dbPath};Mode=ReadWrite;Pooling=False"
+      )
+    use cmd = conn.CreateCommand()
+    cmd.CommandText <- "UPDATE config_v0 SET value = $id WHERE key = 'instance.id'"
+    cmd.Parameters.AddWithValue("$id", string (Guid.NewGuid()))
+    |> ignore<SqliteParameter>
+    cmd.ExecuteNonQuery() |> ignore<int>
   match find dbPath name with
   | Error e -> Error e
   | Ok backup ->
@@ -177,11 +186,16 @@ let restore (dbPath : string) (name : string) : Result<Backup, string> =
     | Error e ->
       Error $"couldn't copy the current store aside ({e}); nothing restored"
     | Ok aside ->
-      match attempt (fun () -> copyInto backup.path dbPath) with
+      match attempt (fun () -> restoreInto backup) with
       | Ok() -> Ok aside
       | Error e ->
         Error
           $"couldn't restore {name} ({e}). The store is unchanged; a copy is at {aside.path}"
+
+/// Make the store what <param backup> holds again, after an upgrade that couldn't finish. Unlike
+/// `restore`, the store keeps its `instance.id`: it is the same store, with the attempt undone.
+let putBack (dbPath : string) (backup : string) : Result<unit, string> =
+  attempt (fun () -> copyInto backup dbPath)
 
 /// What is wrong with the database at <param path>, if anything: every page and index checked, and
 /// an op log that is not empty. Opened immutable, so checking a copy writes nothing beside it.

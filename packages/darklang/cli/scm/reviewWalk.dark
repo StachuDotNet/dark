@@ -629,6 +629,28 @@ let component(): Component.Component<State> =
       onResumed = reloaded }
 
 
+/// The inbox, walked: each branch waiting for review, the riskiest first, then the conflicts.
+let executeAll(state: AppState): AppState =
+  match Cli.Tui.TerminalSupport.current() with
+  | Unavailable(reason) ->
+    printError(Cli.Tui.TerminalSupport.unavailableMessage(reason))
+    printHint("`dark review --all` lists what waits.")
+    failed(state)
+  | Available ->
+    let after =
+      inbox()
+      |> List.fold(state, fun(s, (label, branchId, _, _)) ->
+        Component.launch(
+          s,
+          component(),
+          start(branchId, label, record(branchId, label), s.currentBranchId)))
+
+    if SCM.Conflicts.pendingCount(after.currentBranchId) > 0 then
+      Conflicts.executeWalk(after)
+    else
+      after
+
+
 let execute(state: AppState, branchRef: Option<String>): AppState =
   match Cli.Tui.TerminalSupport.current() with
   | Unavailable(reason) ->

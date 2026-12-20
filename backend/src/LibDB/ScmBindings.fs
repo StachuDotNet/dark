@@ -58,6 +58,9 @@ type Query =
   /// What this name was bound to as of this commit: by the newest op in the commit or one of its
   /// ancestors; a removal reads hash "".
   | AtCommit of commit : string * Name
+  /// What the branch's own layers hold at each (name, kind), its draft first, removals included
+  /// (hash ""); kind "" for any. With whose op wrote it.
+  | Held of branch : PT.BranchId * List<Name * string>
 
 
 /// One answer row. Which fields are filled depends on the query; the rest are ""
@@ -75,6 +78,8 @@ type Binding =
     previous : Option<string>
     /// Propagation wrote it: it followed a change to something it uses, nobody edited it.
     followed : bool
+    /// The person whose store first sent the op that wrote it to a sync hub; "" for this store's.
+    author : string
   }
 
 let private empty : Binding =
@@ -85,7 +90,8 @@ let private empty : Binding =
     hash = ""
     originTs = ""
     previous = None
-    followed = false }
+    followed = false
+    author = "" }
 
 
 let private run
@@ -128,7 +134,8 @@ let private fullBinding (read : RowReader) : Option<Binding> =
         hash = h
         originTs = orEmpty read "ts"
         previous = read.stringOrNone "previous"
-        followed = read.int64OrNone "followed" = Some 1L }
+        followed = read.int64OrNone "followed" = Some 1L
+        author = "" }
   | _ -> None
 
 /// Owner, modules and name, all required.
@@ -371,3 +378,31 @@ let query (store : Store) (q : Query) : List<Binding> =
         match nameOnly read with
         | Some r -> Some { r with hash = orEmpty read "item_hash" }
         | None -> None)
+
+  | Held(b, keys) ->
+    if List.isEmpty keys then
+      []
+    else
+      run
+        store
+        $"SELECT {fullCols},
+                 COALESCE((SELECT author FROM package_ops a WHERE a.id = l.op_id LIMIT 1), '')
+                   AS author
+          FROM json_each(@keys) j
+          CROSS JOIN locations l
+            ON l.owner = json_extract(j.value, '$[0]')
+           AND l.modules = json_extract(j.value, '$[1]')
+           AND l.name = json_extract(j.value, '$[2]')
+           AND (json_extract(j.value, '$[3]') = '' OR l.item_type = json_extract(j.value, '$[3]'))
+          WHERE l.branch_id = @branch AND l.live = 1
+          ORDER BY l.owner, l.modules, l.name, l.draft DESC"
+        [ "keys",
+          Sql.string (
+            keys
+            |> List.map (fun (n, k) -> [ n.owner; n.modules; n.name; k ])
+            |> jsonRows
+          )
+          "branch", Sql.string (string b) ]
+        (fun read ->
+          fullBinding read
+          |> Option.map (fun b -> { b with author = orEmpty read "author" }))

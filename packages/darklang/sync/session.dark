@@ -1,0 +1,760 @@
+/// One exchange between a store and the hub it syncs through, as decisions over records: what each
+/// side says, what the hub answers, and how the store catches up both ways. No transport here: the
+/// client hands `exchange` a function that delivers a `Call` and brings back the `Reply`, and the hub
+/// answers each call with `welcome`, `pushed` and `pulled` over the record it keeps for that store.
+///
+/// Every step can be cut short and run again. Applying is one transaction, a cursor moves only once
+/// what it covers is applied, and applying the same changes twice changes nothing, so an exchange
+/// that dies midway resumes where its cursors say, and one that is repeated costs bytes, not
+/// correctness.
+module Darklang.Sync.Session
+
+/// The shape of what two stores say to each other. Each side refuses another.
+val format = "4"
+
+
+/// The furthest two clocks may disagree. A name both stores moved goes to the later stamp, so a
+/// machine whose clock is far off would win every such name.
+val maxSkewSeconds = 300
+
+
+/// About how many lines of the mirror log one page of changes carries, so no request grows with
+/// the store.
+val pageSize = 4000
+
+
+/// What a build speaks: the sync wire, the format it writes ops in, the highest kind of op it
+/// knows, and the commit it was built from, which names a side to a person.
+type Versions =
+  { wire: String
+    ops: Int64
+    opTag: Int64
+    build: String }
+
+
+let versions(): Versions =
+  Versions
+    { wire = format
+      ops = LanguageTools.BinarySerialization.version
+      opTag = Store.opTag
+      build = Cli.Installation.Helpers.buildHash() }
+
+
+/// Why two builds can't sync, or None when they can. Both sides ask it of the other.
+let mismatch(here: Versions, there: Versions): Option<String> =
+  if here.wire != there.wire then
+    Some($"sync format {there.wire} there, {here.wire} here")
+  else if here.ops != there.ops then
+    Some($"ops written in format {display(there.ops)} there, {display(here.ops)} here")
+  else if here.opTag != there.opTag then
+    Some($"kinds of op up to tag {display(there.opTag)} there, {display(here.opTag)} here")
+  else
+    None
+
+
+/// What a store says first.
+type Hello =
+  { versions: Versions
+
+    /// Its instance id, and the name a person reads.
+    id: String
+
+    name: String
+
+    /// Its clock, in seconds.
+    now: Int64 }
+
+
+/// What the hub answers.
+type Welcome =
+  { versions: Versions
+
+    id: String
+
+    name: String
+
+    now: Int64
+
+    /// The token only reads: nothing the store sends is taken.
+    readOnly: Bool
+
+    /// The person the token names.
+    person: String
+
+    /// How far into the store's log the hub holds everything; None the first time.
+    received: Option<Store.Cursor> }
+
+
+/// Why the hub turned a store away.
+type Refusal =
+  /// It is a build the hub can't sync with; <param hub> is what the hub speaks.
+  | Versions(hub: Versions)
+
+  /// Its clock is this far off the hub's, in seconds.
+  | Clock(skewSeconds: Int64)
+
+  /// No token, or one the hub does not know or has revoked.
+  | Token
+
+  /// The token only reads.
+  | ReadOnly
+
+  /// The store already syncs as someone else: its drafts go only to that person.
+  | Owner(person: String)
+
+  /// It sent something before saying hello.
+  | NoHello
+
+  /// What it sent did not apply.
+  | Apply(Store.Failure)
+
+  /// The hub couldn't read its store.
+  | Read(Store.Failure)
+
+
+/// A refusal that holds until a person acts: a new token, another build, a clock set right. The
+/// others clear by themselves on a later exchange.
+let lasting(r: Refusal): Bool =
+  match r with
+  | NoHello -> false
+  | Apply(_) -> false
+  | Read(_) -> false
+  | _ -> true
+
+
+type PushRequest =
+  { id: String
+    changes: Store.Changes }
+
+
+type Pushed =
+  { /// How far into the store's log the hub now holds everything.
+    received: Store.Cursor
+
+    applied: Store.Applied }
+
+
+type PullRequest =
+  { id: String
+
+    /// How far into the hub's log the store holds everything; None the first time.
+    since: Option<Store.Cursor> }
+
+
+/// What the hub remembers about one store that syncs with it.
+type Peer =
+  { id: String
+
+    name: String
+
+    /// Whose store it is: a store belongs to the first person it syncs as.
+    person: String
+
+    /// How far into its log the hub holds everything.
+    received: Option<Store.Cursor>
+
+    /// How far into the hub's log the last answer to its pull reached.
+    sent: Option<Store.Cursor>
+
+    /// When it last said hello, in seconds.
+    seenAt: Int64 }
+
+
+/// Who is asking the hub: the person its token names, and whether the token only reads.
+type Caller =
+  { person: String
+    readOnly: Bool }
+
+
+let now(): Int64 =
+  DateTime.toSeconds(DateTime.now())
+
+
+/// <param text>, which may hold what the other side said, without anything a terminal would act
+/// on.
+let shown(text: String): String =
+  text
+  |> String.toCodepoints
+  |> List.filterMap(fun n ->
+    let i = UInt32.toInt64(n)
+    if i < 32 || i >= 127 && i < 160 then
+      None
+    else
+      Char.fromCodepoint(n) |> Option.map(fun c -> display(c)))
+  |> String.join("")
+
+
+/// This store's instance id.
+let id(): String =
+  LanguageTools.LocalStore.configGet("instance.id") |> Option.withDefault("")
+
+
+/// What this store calls itself to the other side: its `instance.name`, else the machine's name.
+let name(): String =
+  match LanguageTools.LocalStore.configGet("instance.name") with
+  | Some(n) when String.trim(n) != "" -> n
+  | _ ->
+    match Cli.Sys.hostname() with
+    | Ok(h) -> h
+    | Error(_) -> String.first(id(), 8)
+
+
+let hello(): Hello =
+  Hello { versions = versions(), id = id(), name = name(), now = now() }
+
+
+/// Apply <param changes> here, recording the conflicts in them: names this store moved while the
+/// other store, <param incomingLabel>, moved them too. Also what arrived, as this store held it.
+let receive(
+  changes: Store.Changes,
+  localLabel: String,
+  incomingLabel: String)
+  : Result<(Store.Applied * List<SCM.Conflicts.Conflict> * List<Store.Incoming>), Store.Failure> =
+  Store.incoming(changes)
+  |> Result.andThen(fun arrived ->
+    let found = Conflicts.find(arrived, localLabel, incomingLabel)
+    Store.apply(changes, found)
+    |> Result.map(fun((a, recorded)) ->
+      let _ =
+        Conflicts.followRenames(
+          arrived,
+          found |> List.filter(fun f -> List.contains(a.recorded, f.conflict.id)))
+
+      (a, recorded, arrived)))
+
+
+let dotted(owner: String, modules: String, name: String): String =
+  if modules == "" then $"{owner}.{name}" else $"{owner}.{modules}.{name}"
+
+
+/// What this store is working on, per branch it could be standing on: main's draft, and the own
+/// work of each live branch, a teammate's you work on with them included.
+let __yourWork(): List<(Uuid * List<String>)> =
+  let names = fun bindings -> bindings |> List.map(fun b -> dotted(b.owner, b.modules, b.name))
+  let branches =
+    SCM.Branches.list()
+    |> List.filter(fun b -> Bool.not(b.merged))
+    |> List.map(fun b -> (b.id, names(SCM.PackageOps.branchBindings(b.id))))
+
+  List.append(
+    branches,
+    (SCM.Branch.mainBranchId, names(SCM.PackageOps.draftBindingsFor(SCM.Branch.mainBranchId))))
+
+
+/// Each name that arrived changed while work here calls it: "Me.g changed under your Me.f". A
+/// change on main reaches every branch; one on a branch reaches that branch.
+let changedUnder(arrived: List<Store.Incoming>): List<String> =
+  let changed =
+    arrived
+    |> List.filter(fun i ->
+      match i.held with
+      | Some(h) -> h.hash != "" && i.naming.hash != "" && h.hash != i.naming.hash
+      | None -> false)
+
+  // the edit says it; what only followed it would say it again, once per caller
+  let moved =
+    match changed |> List.filter(fun i -> Bool.not(i.followed)) with
+    | [] -> changed
+    | edits -> edits
+
+  match moved with
+  | [] -> []
+  | _ ->
+    let work = __yourWork()
+    moved
+    |> List.filterMap(fun i ->
+      let n = i.naming
+      let target = (SCM.Deps.locationOf(n.owner, n.modules, n.name), SCM.Deps.kindOf(n.kind))
+      let reached =
+        work
+        |> List.filter(fun((branch, _)) ->
+          i.branch == display(SCM.Branch.mainBranchId) || i.branch == display(branch))
+
+      let yours =
+        reached
+        |> List.map(fun((branch, mine)) ->
+          SCM.Deps.dependents(branch, [ target ])
+          |> Result.withDefault([])
+          |> List.map(fun((_, l, _)) -> dotted(l.owner, String.join(l.modules, "."), l.name))
+          |> List.filter(fun d -> List.contains(mine, d)))
+        |> List.flatten
+        |> List.unique
+
+      match yours with
+      | [] -> None
+      | _ ->
+        Some($"{dotted(n.owner, n.modules, n.name)} changed under your {String.join(yours, ", ")}"))
+    |> List.unique
+
+
+// The hub's side
+
+/// The hub's answer to <param h> from <param caller>, and the record it keeps for that store from
+/// now on. <param known> is that record, if the store has synced here before.
+let welcome(h: Hello, caller: Caller, known: Option<Peer>): Result<(Welcome * Peer), Refusal> =
+  let here = now()
+  let skew = abs(h.now - here)
+  let mine = versions()
+  if Option.isSome(mismatch(mine, h.versions)) then
+    Error(Refusal.Versions(mine))
+  else if skew > maxSkewSeconds then
+    Error(Refusal.Clock(skew))
+  else
+    let peer =
+      match known with
+      | Some(p) -> p
+      | None ->
+        Peer
+          { id = h.id
+            name = h.name
+            person = caller.person
+            received = None
+            sent = None
+            seenAt = here }
+
+    if peer.person != caller.person then
+      Error(Refusal.Owner(peer.person))
+    else
+      let peer = { peer with name = shown(h.name), seenAt = here }
+      let w =
+        Welcome
+          { versions = mine
+            id = id()
+            name = name()
+            now = here
+            readOnly = caller.readOnly
+            person = caller.person
+            received = peer.received }
+
+      Ok((w, peer))
+
+
+/// Take what a store sent. The record moves on only once it has applied.
+let pushed(
+  req: PushRequest,
+  caller: Caller,
+  known: Option<Peer>)
+  : Result<(Pushed * Peer), Refusal> =
+  match known with
+  | None -> Error(Refusal.NoHello)
+  | Some(peer) ->
+    if caller.readOnly then
+      Error(Refusal.ReadOnly)
+    else if peer.person != caller.person then
+      Error(Refusal.Owner(peer.person))
+    else
+      // What came from this store is what the hub knows it as, whatever the request says.
+      let changes = ownedBy({ req.changes with from = peer.id }, peer.person)
+      match receive(changes, name(), peer.person) with
+      | Error(e) -> Error(Refusal.Apply(e))
+      | Ok((applied, _, _)) ->
+        let received = req.changes.upTo
+        Ok(
+          (
+            Pushed { received = received, applied = applied },
+            { peer with received = Some(received) }))
+
+
+/// <param changes> as the hub keeps them: the branches, ops and commits a store made itself are
+/// <param person>'s.
+let ownedBy(changes: Store.Changes, person: String): Store.Changes =
+  { changes with
+      branches =
+        changes.branches
+        |> List.map(fun b -> if b.owner == "" then { b with owner = person } else b)
+      ops =
+        changes.ops |> List.map(fun o -> if o.author == "" then { o with author = person } else o)
+      commits =
+        changes.commits
+        |> List.map(fun c -> if c.author == "" then { c with author = person } else c) }
+
+
+/// <param changes> as <param person>'s store keeps them: their own branches are owned by no one else.
+let ownedHere(changes: Store.Changes, person: String): Store.Changes =
+  { changes with
+      branches =
+        changes.branches
+        |> List.map(fun b -> if b.owner == person then { b with owner = "" } else b) }
+
+
+/// What a store lacks of the hub: one page past where it says it stands, or everything the first
+/// time. Another person's drafts stay on the hub.
+let pulled(
+  req: PullRequest,
+  caller: Caller,
+  known: Option<Peer>)
+  : Result<(Store.Changes * Peer), Refusal> =
+  match known with
+  | None -> Error(Refusal.NoHello)
+  | Some(peer) ->
+    if peer.person != caller.person then
+      Error(Refusal.Owner(peer.person))
+    else
+      let theirs = fun author -> author == "" || author == caller.person
+      match Store.changesSince(req.since, peer.id, theirs, pageSize) with
+      | Error(e) -> Error(Refusal.Read(e))
+      | Ok(changes) ->
+        Ok((ownedHere(changes, peer.person), { peer with sent = Some(changes.upTo) }))
+
+
+// The store's side
+
+/// What a store remembers about the hub it syncs through.
+type Link =
+  { /// Where the hub is, as the person gave it.
+    hub: String
+
+    hubId: String
+
+    hubName: String
+
+    /// How far into the hub's log this store holds everything.
+    received: Option<Store.Cursor>
+
+    /// How far into this store's log the hub holds everything.
+    acked: Option<Store.Cursor>
+
+    /// Whose store this is, as the hub names them.
+    person: String
+
+    /// The store it was made for. A store put back from a backup is another store, and starts over.
+    store: String }
+
+
+let newLink(hub: String): Link =
+  Link
+    { hub = hub
+      hubId = ""
+      hubName = hub
+      received = None
+      acked = None
+      person = ""
+      store = id() }
+
+
+/// One request to the hub.
+type Call =
+  | Hello(Hello)
+  | Push(PushRequest)
+  | Pull(PullRequest)
+
+
+/// The hub's answer to one.
+type Reply =
+  | Welcomed(Welcome)
+  | Took(Pushed)
+  | Sent(Store.Changes)
+
+
+/// Why an exchange stopped.
+type Problem =
+  | Refused(Refusal)
+
+  /// The hub could not be reached, or stopped answering.
+  | Unreachable(message: String)
+
+  /// The hub answered with something this store cannot read.
+  | Garbled(message: String)
+
+  /// What arrived did not apply here.
+  | NotApplied(Store.Failure)
+
+  /// This store couldn't be read.
+  | NotRead(Store.Failure)
+
+
+/// What went one way in an exchange.
+type Moved =
+  { ops: Int64
+
+    /// The names those ops bind or unbind, each once: the ones a person edited.
+    names: List<String>
+
+    /// The names that only followed an edit (propagation repointed them), each once.
+    followed: List<String>
+
+    /// Ops that went away (discards), commits, and conflicts settled.
+    dropped: Int64
+
+    commits: Int64
+
+    settled: Int64
+
+    /// Ops here waiting for definitions that haven't arrived, after the last page.
+    waiting: Int64
+
+    /// Names that arrived changed under work here (`changedUnder`).
+    changedUnder: List<String>
+
+    /// Whose work arrived, each once.
+    people: List<String> }
+
+
+let nothingMoved(): Moved =
+  Moved
+    { ops = 0
+      names = []
+      followed = []
+      dropped = 0
+      commits = 0
+      settled = 0
+      waiting = 0
+      changedUnder = []
+      people = [] }
+
+
+/// Whether a person edited a name, or propagation only repointed it.
+type Change =
+  | Edited
+  | Followed
+
+
+/// The names <param c>'s ops bind or unbind, each once, that changed the way <param which> says.
+let namesIn(c: Store.Changes, which: Change): List<String> =
+  c.ops
+  |> List.filter(fun o ->
+    match which with
+    | Edited -> o.source != "propagation"
+    | Followed -> o.source == "propagation")
+  |> List.map(fun o ->
+    o.namings
+    |> List.map(fun n ->
+      if n.modules == "" then
+        $"{n.owner}.{n.name}"
+      else
+        $"{n.owner}.{n.modules}.{n.name}"))
+  |> List.flatten
+  |> List.unique
+
+
+/// Whose ops and commits <param c> carries, each once.
+let peopleIn(c: Store.Changes): List<String> =
+  List.concat(c.ops |> List.map(fun o -> o.author), c.commits |> List.map(fun c -> c.author))
+  |> List.filter(fun p -> p != "")
+  |> List.unique
+
+
+/// <param m> and one more page of <param c>, of which <param applied> took hold.
+let more(m: Moved, c: Store.Changes, applied: Option<Store.Applied>): Moved =
+  match applied with
+  | Some(a) ->
+    Moved
+      { ops = m.ops + a.ops
+        names =
+          if a.ops == 0 then
+            m.names
+          else
+            List.unique(List.concat(m.names, namesIn(c, Change.Edited)))
+        followed =
+          if a.ops == 0 then
+            m.followed
+          else
+            List.unique(List.concat(m.followed, namesIn(c, Change.Followed)))
+        dropped = m.dropped + a.dropped
+        commits = m.commits + a.commits
+        settled = m.settled + a.settled
+        waiting = a.waiting
+        changedUnder = m.changedUnder
+        people =
+          if a.ops == 0 && a.commits == 0 then
+            m.people
+          else
+            List.unique(List.concat(m.people, peopleIn(c))) }
+  | None ->
+    Moved
+      { ops = m.ops + List.length(c.ops)
+        names = List.unique(List.concat(m.names, namesIn(c, Change.Edited)))
+        followed = List.unique(List.concat(m.followed, namesIn(c, Change.Followed)))
+        dropped = m.dropped
+        // the seed's commit goes without its ops, which every store holds
+        commits =
+          m.commits
+          + (c.commits
+            |> List.filter(fun k -> List.any(c.ops, fun o -> o.commitHash == Some(k.hash)))
+            |> List.length)
+        settled = m.settled
+        waiting = m.waiting
+        changedUnder = m.changedUnder
+        people = m.people }
+
+
+/// What one exchange did.
+type Outcome =
+  { link: Link
+
+    /// What the hub took from here, and what this store took from the hub.
+    sent: Moved
+
+    took: Moved
+
+    /// Conflicts recorded here for the first time.
+    conflicts: List<SCM.Conflicts.Conflict>
+
+    /// The hub only reads what this store has.
+    readOnly: Bool }
+
+
+let __unexpected(r: Reply): Problem =
+  let what =
+    match r with
+    | Welcomed(_) -> "a welcome"
+    | Took(_) -> "a receipt"
+    | Sent(_) -> "changes"
+
+  Problem.Garbled($"the hub answered with {what}")
+
+
+/// The hub's answer to <param sent>: a receipt for exactly what was sent. A receipt for more or
+/// less isn't one this store can trust, and the work is sent again next time.
+let took(answer: Reply, sent: Store.Changes): Result<Pushed, Problem> =
+  match answer with
+  | Took(p) when p.received == sent.upTo -> Ok(p)
+  | Took(p) ->
+    Error(
+      Problem.Garbled(
+        $"the hub's receipt (up to {display(p.received.next)}) doesn't match what was sent (up to {display(sent.upTo.next)})"))
+  | other -> Error(__unexpected(other))
+
+
+/// Send everything here the hub lacks, a page at a time. Answers how far the hub now holds this
+/// store, and what went.
+let __push(
+  w: Welcome,
+  send: Call -> Result<Reply, Problem>)
+  : Result<(Store.Cursor * Moved), Problem> =
+  __pushSince(w.received, w.id, send, nothingMoved())
+
+
+let __pushSince(
+  since: Option<Store.Cursor>,
+  hubId: String,
+  send: Call -> Result<Reply, Problem>,
+  sent: Moved)
+  : Result<(Store.Cursor * Moved), Problem> =
+  match Store.changesSince(since, hubId, (fun _ -> true), pageSize) with
+  | Error(e) -> Error(Problem.NotRead(e))
+  | Ok(changes) when Some(changes.upTo) == since -> Ok((changes.upTo, sent))
+  | Ok(changes) ->
+    let req = PushRequest { id = id(), changes = changes }
+    match send(Call.Push(req)) |> Result.andThen(fun a -> took(a, changes)) with
+    | Error(e) -> Error(e)
+    | Ok(p) ->
+      let sent = more(sent, changes, None)
+      if changes.more then
+        __pushSince(Some(p.received), hubId, send, sent)
+      else
+        Ok((p.received, sent))
+
+
+/// A page that says more follows but doesn't move past where this store stands: asking again would
+/// get the same page forever.
+let __stuck(link: Link, c: Store.Changes): Bool =
+  match link.received with
+  | Some(r) -> c.more && c.upTo == r
+  | None -> false
+
+
+/// Take everything the hub has that this store lacks, a page at a time, saving the link after each
+/// page so a cut exchange resumes from there.
+let __pull(
+  link: Link,
+  send: Call -> Result<Reply, Problem>,
+  save: Link -> Unit,
+  took: Moved,
+  conflicts: List<SCM.Conflicts.Conflict>)
+  : Result<(Link * Moved * List<SCM.Conflicts.Conflict>), Problem> =
+  let req = PullRequest { id = id(), since = link.received }
+  match send(Call.Pull(req)) with
+  | Error(e) -> Error(e)
+  | Ok(Sent(changes)) when __stuck(link, changes) ->
+    Error(Problem.Garbled("the hub keeps saying there's more without moving on"))
+  | Ok(Sent(changes)) ->
+    // What came from the hub is what this store knows it as, whatever the changes say.
+    let changes = { changes with from = link.hubId }
+    let me = if link.person == "" then name() else link.person
+    match receive(changes, me, link.hubName) with
+    | Error(e) -> Error(Problem.NotApplied(e))
+    | Ok((applied, recorded, arrived)) ->
+      let link = { link with received = Some(changes.upTo) }
+      let _ = save(link)
+      let took = more(took, changes, Some(applied))
+      let took =
+        { took with
+            changedUnder = List.unique(List.concat(took.changedUnder, changedUnder(arrived))) }
+
+      let conflicts = List.concat(conflicts, recorded)
+      if changes.more then
+        __pull(link, send, save, took, conflicts)
+      else
+        Ok((link, took, conflicts))
+  | Ok(other) -> Error(__unexpected(other))
+
+
+/// One whole exchange with the hub: hello, send what it lacks, and take what this store lacks.
+/// <param save> is called each time the link moves.
+let exchange(
+  link: Link,
+  send: Call -> Result<Reply, Problem>,
+  save: Link -> Unit)
+  : Result<Outcome, Problem> =
+  let link = if link.store == id() then link else newLink(link.hub)
+  match send(Call.Hello(hello())) with
+  | Error(e) -> Error(e)
+  | Ok(Welcomed(w)) when Option.isSome(mismatch(versions(), w.versions)) ->
+    Error(Problem.Refused(Refusal.Versions(w.versions)))
+  | Ok(Welcomed(w)) ->
+    let sameHub = w.id == link.hubId
+
+    // Another hub at the same address: start over both ways, whatever the hub says it holds of
+    // this store. (The same hub put back to an earlier copy has another log, so the cursors into
+    // it no longer match a record there, and it reads from the start.)
+    let (link, w) =
+      if sameHub then
+        ({ link with hubName = shown(w.name), person = shown(w.person) }, w)
+      else
+        (
+          { link with
+              hubId = w.id
+              hubName = shown(w.name)
+              person = shown(w.person)
+              received = None },
+          { w with received = None })
+
+    let pushed = if w.readOnly then Ok(None) else __push(w, send) |> Result.map(fun r -> Some(r))
+    match pushed with
+    | Error(e) -> Error(e)
+    | Ok(pushedTo) ->
+      let link =
+        match pushedTo with
+        | Some((c, _)) -> { link with acked = Some(c) }
+        | None -> link
+
+      let _ = save(link)
+      match __pull(link, send, save, nothingMoved(), []) with
+      | Error(e) -> Error(e)
+      | Ok((link, took, conflicts)) ->
+        // What just arrived is in this store's log too, and the hub has to hear it holds that
+        // much; nothing of it goes back.
+        let after =
+          match pushedTo with
+          | Some((c, sent)) ->
+            __pushSince(Some(c), w.id, send, sent) |> Result.map(fun r -> Some(r))
+          | None -> Ok(None)
+
+        match after with
+        | Error(e) -> Error(e)
+        | Ok(finished) ->
+          let (link, sent) =
+            match finished with
+            | Some((c, sent)) -> ({ link with acked = Some(c) }, sent)
+            | None -> (link, nothingMoved())
+
+          let _ = save(link)
+          Ok(
+            Outcome
+              { link = link
+                sent = sent
+                took = took
+                conflicts = conflicts
+                readOnly = w.readOnly })
+  | Ok(other) -> Error(__unexpected(other))

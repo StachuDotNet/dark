@@ -7,8 +7,9 @@ library and CLI, written in Darklang itself (`packages/`).
 
 It used to say "a language, editor and infrastructure in one", and that was true of a bigger
 product than this tree now contains. Anything hosted, networked or shared either does not exist
-here or does not exist yet: there is no relay, no sync, no accounts, no user databases and no
-editor extension. Do not build on the assumption that this is a cloud platform.
+here or does not exist yet: there is no relay, no accounts, no user databases and no editor
+extension. Sync is a hub one of your own machines runs (`dark sync serve`, `docs/sync.md`). Do not
+build on the assumption that this is a cloud platform.
 
 ## Quickstart
 
@@ -225,8 +226,7 @@ first build left behind). CI exports its own. By hand it is
       tests/              # all package tests, one folder per area (stdlib/, language/,
                           # scm/, cli/, ...); module names follow what they test
                           # (`Darklang.SCM.Tests`), so `dark test run Darklang.SCM` runs one area
-    backend/migrations/   # schema/, the from-scratch shape; changes to an existing store go in
-                          # LibDB/Releases.fs
+    backend/migrations/   # schema/: every table and index (LibDB/StoreSchema.fs applies it)
     rundir/logs/          # log files
     scripts/dev/          # start, build, plan, status, watch, host-port
     scripts/build/        # the build itself; `_` ones are called by other scripts

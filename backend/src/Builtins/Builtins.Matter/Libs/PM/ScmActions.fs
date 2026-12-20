@@ -139,7 +139,10 @@ let private bindingFromDT (d : Dval) : Detect.Binding =
       originTs = str f "originTs"
       author = str f "author"
       previous = optionString (field f "previous")
-      followed = false }
+      followed =
+        match field f "followed" with
+        | DBool b -> b
+        | _ -> false }
   | other -> Exception.raiseInternal "expected a Binding" [ "got", other ]
 
 let private removalFromDT (d : Dval) : Detect.Removal =
@@ -195,6 +198,7 @@ let private discardWhatFromDT (d : Dval) : Actions.DiscardWhat =
   | DEnum(_, _, _, "Name", [ loc ]) -> Actions.Name(PT2DT.ItemLocation.fromDT loc)
   | DEnum(_, _, _, "Collapse", []) -> Actions.Collapse
   | DEnum(_, _, _, "Ops", [ DList(_, Items(ids)) ]) -> Actions.Ops(strings ids)
+  | DEnum(_, _, _, "Merged", [ DUuid b ]) -> Actions.Merged(PT.BranchId.Id b)
   | other -> Exception.raiseInternal "unknown DiscardWhat" [ "got", other ]
 
 let private repointFromDT (d : Dval) : Actions.Repoint =
@@ -458,7 +462,8 @@ let fns (pmOf : ExecutionState -> PT.PackageManager) : List<BuiltInFn> =
             let r = Actions.rebase exeState.store (branch b) repoints (repointOn b)
             reconciled r
           | DEnum(_, _, _, "Preview", [ DUuid b ]) ->
-            let conflicts = Actions.preview exeState.store (branch b)
+            let conflicts =
+              Detect.recordable (Actions.preview exeState.store (branch b))
             reconciled (
               Ok
                 { Actions.Reconciled.moved = 0L

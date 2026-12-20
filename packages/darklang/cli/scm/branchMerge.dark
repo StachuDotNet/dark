@@ -72,12 +72,52 @@ let executeMergePreview(state: AppState, branchRef: String, preview: Preview): A
         printQuiet(
           $"  {Text.plural(List.length(cs), "conflict")} would be auto-resolved by recency, and recorded for review.")
 
+      match afterMerge(branchId) with
+      | [] -> printQuiet("  after the merge: nothing calls an old or deprecated version.")
+      | found ->
+        printQuiet("  after the merge:")
+        found |> List.iter(fun line -> printLine($"    {line}"))
+
       // Only when this IS the whole command. In the confirm flow the next line is the question, and
       // telling someone to run the thing they are being asked to approve reads as a non-sequitur.
       if preview == Preview.Alone then
         printHint($"`dark merge {branchRef}` to do it.")
 
       state
+
+
+/// What reads wrong once <param branchId> lands, though no name conflicts: its callers of versions
+/// its parent has moved on from (the merge repoints them), what it changes that uses something
+/// deprecated, and two implementations of one trait for one type.
+let afterMerge(branchId: Uuid): List<String> =
+  let repointed =
+    match SCM.Branches.outdatedRepoints(branchId) with
+    | Ok(rs) ->
+      rs
+      |> List.map(fun r ->
+        $"{r.usage} calls an old {SCM.Constraints.fqnOf(r.dependency)}; the merge points it at the new one")
+    | Error(_) -> []
+
+  // what either side deprecated holds once they are one
+  let mine = Packages.Query.loadDeprecationSets(branchId)
+  let theirs = Packages.Query.loadDeprecationSets(Tuple2.first(parentOf(branchId)))
+  let deprecated =
+    SCM.PackageOps.branchDiffEntries(branchId)
+    |> List.filter(fun e ->
+      let usesDeprecated =
+        SCM.Deps.dependenciesOf(LanguageTools.ProgramTypes.Hash.Hash(e.hash))
+        |> List.any(fun((h, _)) ->
+          Packages.Query.isDeprecated(mine, h) || Packages.Query.isDeprecated(theirs, h))
+
+      e.hash != "" && usesDeprecated)
+    |> List.map(fun e -> $"{e.name} uses something deprecated")
+
+  let rivals =
+    SCM.Constraints.detectRivalImplementations(branchId)
+    |> List.map(fun f ->
+      $"{SCM.Constraints.fqnOf(f.usage)} and {SCM.Constraints.fqnOf(f.dependency)} implement one trait for one type")
+
+  List.flatten([ repointed, deprecated, rivals ])
 
 
 /// `dark merge <branch> --dry-run`: show what would land and change nothing.
@@ -217,6 +257,64 @@ let hasTypeErrors(branchId: Uuid, branchRef: String): Bool =
 /// somebody's committed work onto main and there is no undo verb for it, and the piped case is the
 /// one that matters -- an unattended run that meant to merge says `-y`, and one that did not gets
 /// told rather than obeyed.
+/// What `merge` waits for: the items <param branchId> changes, each at the version it changes it to,
+/// that nobody has said yes to in `dark review walk`. Trusted without one: what only followed an
+/// edit, and a test whose runs pass and that reaches no new effect. A branch of this store's own
+/// needs nothing while `review.approveOwn` is on, the default: a teammate's branch is what waits.
+let unapproved(branchId: Uuid): List<String> =
+  let own =
+    match SCM.Branches.query(SCM.Branches.BranchFilter.ById(branchId)) with
+    | [b] -> b.owner == ""
+    | _ -> true
+
+  let approveOwn =
+    (LanguageTools.LocalStore.configGet("review.approveOwn") |> Option.withDefault("on")) == "on"
+
+  if own && approveOwn then
+    []
+  else
+    let yes =
+      SCM.Reviews.forBranch(branchId)
+      |> List.filter(fun v -> v.verdict == "yes")
+      |> List.map(fun v -> v.name + "\t" + v.hash)
+
+    let followed =
+      SCM.Bindings.query(SCM.Bindings.BindingFilter.Propagated(branchId))
+      |> List.map(fun b -> SCM.Conflicts.fqn(b.owner, b.modules, b.name))
+
+    let changed =
+      List.flatten(
+        [ SCM.PackageOps.branchDiffEntries(branchId) |> List.map(fun e -> (e.name, e.hash))
+
+          Review.draftEntries(branchId) |> List.map(fun e -> (e.name, e.hash))
+
+          Review.removedBindings(branchId)
+          |> List.map(fun b -> (SCM.Conflicts.fqn(b.owner, b.modules, b.name), b.hash)) ])
+
+    let waiting =
+      changed
+      |> List.filter(fun((name, hash)) ->
+        Bool.not(List.contains(followed, name)) && Bool.not(List.contains(yes, name + "\t" + hash)))
+      |> List.map(fun((name, _)) -> name)
+      |> List.unique
+
+    if List.isEmpty(waiting) then
+      []
+    else
+      // only now the record, which runs the tests the branch touches
+      let trusted =
+        (Review.record(branchId, "")).items
+        |> List.filter(fun i ->
+          i.kind == "test"
+          && List.isEmpty(i.newEffects)
+          && i.typeCheck != "failed"
+          && Bool.not(List.isEmpty(i.tests))
+          && List.isEmpty(Review.failing(i.tests)))
+        |> List.map(fun i -> i.name)
+
+      waiting |> List.filter(fun n -> Bool.not(List.contains(trusted, n)))
+
+
 let executeMerge(
   state: AppState,
   branchRef: String,
@@ -232,6 +330,13 @@ let executeMerge(
     printOk($"\"{branchRef}\" is already merged into its parent.")
     state
   | Some(branchId) when mergeRefusal(state, branchId, branchRef, typeErrors, testFailures) ->
+    failed(state)
+  | Some(branchId) when Bool.not(List.isEmpty(unapproved(branchId))) ->
+    let waiting = unapproved(branchId)
+    printError(
+      $"""couldn't merge: {Text.plural(List.length(waiting), "item")} not approved yet: {String.join(List.take(waiting, 5), ", ")}""")
+
+    printHint($"`dark review walk {branchRef}` to approve them, one key each.")
     failed(state)
   | Some(branchId) ->
     // The structural gate runs BEFORE the question. Asking "merge it?" about a branch that cannot
@@ -265,6 +370,24 @@ let executeMerge(
 
           reportRepointed(outcome.repointed)
           reportConflicts(outcome.conflicts)
+
+          // what main keeps of the branch: each name's final version, unless `history.full` is on
+          let (parentId, _) = parentOf(branchId)
+          let full =
+            (LanguageTools.LocalStore.configGet("history.full") |> Option.withDefault("off"))
+            == "on"
+
+          let _ =
+            if SCM.Branch.isMain(parentId) && Bool.not(full) then
+              SCM.Actions.discard(parentId, SCM.Actions.DiscardWhat.Merged(branchId))
+              |> Result.map(fun n ->
+                if n > 0 then
+                  Stderr.ok(
+                    $"""  kept each name's final version: {Text.plural(n, "earlier naming")} compacted""")
+                else
+                  ())
+            else
+              Ok()
 
           // Standing on the branch you just merged is standing on finished work, and the stored name would
           // start resolving again the day someone reuses it. Move to the parent, and SAY so: changing where

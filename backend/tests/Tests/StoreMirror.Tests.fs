@@ -93,7 +93,8 @@ let private fold (records : List<List<string * Option<byte[]>>>) : State =
       | [ "blob"; hash; _ ] ->
         let b = blob |> Option.map hex |> Option.defaultValue ""
         { s with rows = Map.add ("blob\t" + hash) b s.rows }
-      | [ "blob-drop"; hash ] -> { s with rows = Map.remove ("blob\t" + hash) s.rows }
+      | [ "blob-drop"; hash ] ->
+        { s with rows = Map.remove ("blob\t" + hash) s.rows }
       | [ "commit"; branch; _; ids ] ->
         each
           ids
@@ -253,7 +254,7 @@ let private freshStore () : Store =
       TestUtils.TestUtils.store
       "SELECT sql FROM sqlite_master WHERE type = 'table' AND name IN
          ('package_ops', 'commits', 'branches', 'branch_name_bases', 'conflicts',
-          'seed_ops', 'package_blobs')"
+          'seed_ops', 'package_blobs', 'review_verdicts')"
     |> LibDB.Sqlite.Sql.executeRows (fun read -> read.string "sql")
   use conn = LibDB.Sqlite.connect store
   for sql in schema do
@@ -383,14 +384,14 @@ let private scenario (store : Store) : unit =
     (("INSERT INTO seed_ops (op_id) VALUES (@id)",
       [ "@id", box (string (LibDB.Inserts.computeOpHash addShape)) ])
      :: insertOps
-      main
-      1
-      [ addShape
-        PT.PackageOp.SetName(at "Shape", PT.PackageType shape, None)
-        addFive
-        PT.PackageOp.SetName(at "five", PT.PackageValue five, None)
-        addSeven
-        PT.PackageOp.SetName(at "seven", PT.PackageFn seven, None) ])
+       main
+       1
+       [ addShape
+         PT.PackageOp.SetName(at "Shape", PT.PackageType shape, None)
+         addFive
+         PT.PackageOp.SetName(at "five", PT.PackageValue five, None)
+         addSeven
+         PT.PackageOp.SetName(at "seven", PT.PackageFn seven, None) ])
   write
     store
     [ "INSERT INTO commits (hash, branch_id, message, origin_ts, created_at, parent, housekeeping)
@@ -398,7 +399,8 @@ let private scenario (store : Store) : unit =
       [ "@main", box main ]
       "UPDATE package_ops SET commit_hash = 'c1' WHERE branch_id = @main AND commit_hash IS NULL",
       [ "@main", box main ]
-      "INSERT INTO package_blobs (hash, length, bytes) VALUES ('b1', 3, x'010203')", [] ]
+      "INSERT INTO package_blobs (hash, length, bytes) VALUES ('b1', 3, x'010203')",
+      [] ]
   write
     store
     [ "INSERT INTO branches (id, name, parent_id, created_at)

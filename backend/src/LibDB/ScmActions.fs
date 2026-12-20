@@ -147,18 +147,20 @@ let private parentCommitOn
       conn
       (Layers.cte "@"
        + " SELECT hash FROM commits WHERE branch_id IN (SELECT bid FROM chain)
-           ORDER BY origin_ts DESC, rowid DESC LIMIT 1")
+           ORDER BY origin_ts DESC, hash DESC LIMIT 1")
       (viewParams store b true)
   List.tryHead found |> Option.defaultValue ""
 
-/// The next commit stamp: the log's latest `origin_ts` plus a second, so a commit sorts after what it
-/// holds whatever the wall clock says.
+/// The next commit stamp: past the log's latest `origin_ts` by a second and past the latest commit,
+/// so a commit sorts after what it holds and after the commit before it, whatever the wall clock says.
 let private nextStampOn (conn : SqliteConnection) : string =
   let found =
     ids
       conn
-      "SELECT COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', MAX(origin_ts), '+1 second'),
-              strftime('%Y-%m-%dT%H:%M:%fZ','now')) FROM package_ops"
+      "SELECT COALESCE(MAX(t), strftime('%Y-%m-%dT%H:%M:%fZ','now')) FROM (
+         SELECT strftime('%Y-%m-%dT%H:%M:%fZ', MAX(origin_ts), '+1 second') AS t FROM package_ops
+         UNION ALL
+         SELECT strftime('%Y-%m-%dT%H:%M:%fZ', MAX(origin_ts), '+0.001 seconds') FROM commits)"
       []
   List.tryHead found |> Option.defaultValue ""
 
@@ -503,7 +505,7 @@ let private recordConflictsOn
   (branchId : PT.BranchId)
   (conflicts : List<Detect.Conflict>)
   : unit =
-  for c in conflicts do
+  for c in Detect.recordable conflicts do
     let _ =
       exec
         conn
@@ -670,6 +672,9 @@ type DiscardWhat =
   | Collapse
   /// Exactly these ops.
   | Ops of List<string>
+  /// On main, after this branch merged into it: of the namings it wrote, the superseded ones (as
+  /// `Collapse` picks them, committed or not). Local: only this store's history goes.
+  | Merged of PT.BranchId
 
 let private sameLocation (a : PT.ItemLocation) (b : PT.ItemLocation) : bool =
   a.owner = b.owner && modulesOf a = modulesOf b && a.name = b.name
@@ -711,6 +716,7 @@ let private kept
   | Ops dropIds ->
     let drop = Set.ofList dropIds
     draft |> List.filter (fun d -> not (Set.contains d.id drop))
+  | Merged _
   | Collapse ->
     // The naming to KEEP for each name is the one that WROTE the row the name has now. A rebind to
     // the hash a name already holds folds to nothing, so the keeper moves on only when the hash
@@ -761,9 +767,26 @@ let discard
   try
     transact store (fun conn ->
       match what with
-      | Collapse when not branchId.IsMain -> Ok 0
+      | Collapse
+      | Merged _ when not branchId.IsMain -> Ok 0
       | _ ->
-        let draft = draftOn conn branchId
+        let draft =
+          match what with
+          | Merged merged ->
+            rows
+              conn
+              "SELECT p.id, p.origin_ts, p.op_blob FROM package_ops p
+               WHERE p.branch_id = @b AND p.authored_on = @merged
+               ORDER BY p.origin_ts, p.rowid"
+              [ "@b", box (string branchId); "@merged", box (string merged) ]
+              (fun r -> (r.GetString 0, textOr r 1, r.GetFieldValue<byte[]> 2))
+            |> List.choose (fun (id, ts, blob) ->
+              match System.Guid.TryParse id with
+              | true, g ->
+                BS.PT.PackageOp.tryDeserialize g blob
+                |> Option.map (fun op -> { id = id; ts = ts; op = op })
+              | _ -> None)
+          | _ -> draftOn conn branchId
         let keptIds = kept branchId what draft |> List.map _.id |> Set.ofList
         let dropped =
           draft
@@ -895,7 +918,7 @@ let rename
         let holder =
           ids
             conn
-            "SELECT id FROM branches WHERE name = @name AND archived_at IS NULL
+            "SELECT id FROM branches WHERE name = @name AND owner = '' AND archived_at IS NULL
              ORDER BY created_at DESC, rowid DESC LIMIT 1"
             [ "@name", box name ]
         match holder with
@@ -1001,6 +1024,61 @@ let private ownIdsOn
     conn
     "SELECT id FROM package_ops WHERE branch_id = @b"
     [ "@b", box (string branchId) ]
+
+/// The merge itself, inside <param conn>'s transaction: <param branchId>'s history and ops fold
+/// into its parent, it is marked merged, and <param conflicts> are filed against the parent. Into
+/// main, what lands is COMMITTED (the branch's uncommitted work would otherwise read as main's
+/// draft, work nobody did here); the commit's hash, and the pending conflicts that moved.
+let foldOn
+  (store : Store)
+  (conn : SqliteConnection)
+  (branchId : PT.BranchId)
+  (parent : PT.BranchId)
+  (name : string)
+  (conflicts : List<Detect.Conflict>)
+  : Option<string> * List<Detect.Conflict> =
+  let b = box (string branchId)
+  let commitHash =
+    if parent.IsMain then
+      let message = $"merged branch \"{name}\""
+      let moved = ownIdsOn conn branchId
+      match commitDraftOpsOn store conn branchId message moved with
+      | Some h -> Some h
+      | None -> Some(markerCommitOn store conn branchId false message)
+    else
+      None
+  step "merge.committed"
+  // The branch's history becomes the parent's.
+  let _ =
+    exec
+      conn
+      "UPDATE commits SET branch_id = @p WHERE branch_id = @b"
+      [ "@p", box (string parent); "@b", b ]
+  moveOpsOn store conn branchId parent
+  step "merge.folded"
+  if not parent.IsMain then
+    // The bases move with the ops: the parent then carries the child's rebinds, and a name
+    // without a base could never conflict again.
+    let _ =
+      exec
+        conn
+        "INSERT OR IGNORE INTO branch_name_bases (branch_id, owner, modules, name, base_hash)
+         SELECT @p, owner, modules, name, base_hash FROM branch_name_bases WHERE branch_id = @b"
+        [ "@p", box (string parent); "@b", b ]
+    let _ =
+      exec conn "DELETE FROM branch_name_bases WHERE branch_id = @b" [ "@b", b ]
+    ()
+  let _ =
+    exec
+      conn
+      "UPDATE branches SET merged_at = datetime('now') WHERE id = @b"
+      [ "@b", b ]
+  step "merge.marked"
+  // Filed against the PARENT: the merge folded into it, and the branch is finished.
+  recordConflictsOn conn parent conflicts
+  let carried = carryPendingOn conn branchId parent
+  commitHash, carried
+
 
 /// What the parent binds now, as <param branchId> sees beneath itself, for each name the branch
 /// recorded a base for. A name bound to nothing there reads "".
@@ -1148,10 +1226,16 @@ let rebase
     let current (nb : Detect.NameBase) =
       Map.tryFind (nb.owner + "\n" + nb.modules + "\n" + nb.name) parentHashes
       |> Option.defaultValue ""
+    // a name that only followed on both sides is not one a person settles
+    let fqnsOf (cs : List<Detect.Conflict>) =
+      cs |> List.map (fun c -> Detect.fqn c.owner c.modules c.name) |> Set.ofList
+    let quiet =
+      Set.difference (fqnsOf conflicts) (fqnsOf (Detect.recordable conflicts))
     let diverged =
       bases
       |> List.filter (fun nb -> current nb <> nb.baseHash)
       |> List.map (fun nb -> Detect.fqn nb.owner nb.modules nb.name)
+      |> List.filter (fun n -> not (Set.contains n quiet))
     // A caller whose name goes to the parent's version is dropped below, not repointed.
     let parentsNames =
       conflicts
@@ -1226,7 +1310,7 @@ let rebase
           recordConflictsOn conn branchId conflicts
           Ok
             { moved = 0L
-              conflicts = conflicts
+              conflicts = Detect.recordable conflicts
               diverged = diverged
               repointed = repointed
               commit = "" })
@@ -1473,61 +1557,17 @@ let merge
       let moved =
         use conn = LibDB.Sqlite.connect store
         ownIdsOn conn branchId
-      let b = box (string branchId)
       try
         transact store (fun conn ->
           let now = ownIdsOn conn branchId
           if Set.ofList now <> Set.ofList moved then
             Error(Refused Moved)
           else
-            // Into main, what lands is COMMITTED: the branch's uncommitted work would otherwise
-            // read as main's draft, work nobody did here.
-            let commitHash =
-              if parent.IsMain then
-                let message = $"merged branch \"{name}\""
-                match commitDraftOpsOn store conn branchId message moved with
-                | Some h -> Some h
-                | None ->
-                  let h = markerCommitOn store conn branchId false message
-                  Some h
-              else
-                None
-            step "merge.committed"
-            // The branch's history becomes the parent's.
-            let _ =
-              exec
-                conn
-                "UPDATE commits SET branch_id = @p WHERE branch_id = @b"
-                [ "@p", box (string parent); "@b", b ]
-            moveOpsOn store conn branchId parent
-            step "merge.folded"
-            if not parent.IsMain then
-              // The bases move with the ops: the parent then carries the child's rebinds, and
-              // a name without a base could never conflict again.
-              let _ =
-                exec
-                  conn
-                  "INSERT OR IGNORE INTO branch_name_bases (branch_id, owner, modules, name, base_hash)
-                   SELECT @p, owner, modules, name, base_hash FROM branch_name_bases WHERE branch_id = @b"
-                  [ "@p", box (string parent); "@b", b ]
-              let _ =
-                exec
-                  conn
-                  "DELETE FROM branch_name_bases WHERE branch_id = @b"
-                  [ "@b", b ]
-              ()
-            let _ =
-              exec
-                conn
-                "UPDATE branches SET merged_at = datetime('now') WHERE id = @b"
-                [ "@b", b ]
-            step "merge.marked"
-            // Filed against the PARENT: the merge folded into it, and the branch is finished.
-            recordConflictsOn conn parent conflicts
-            let carried = carryPendingOn conn branchId parent
+            let commitHash, carried =
+              foldOn store conn branchId parent name conflicts
             Ok
               { moved = frontier.total
-                conflicts = withCarried conflicts carried
+                conflicts = withCarried (Detect.recordable conflicts) carried
                 diverged = []
                 repointed = repointed
                 commit = commitHash |> Option.defaultValue "" })

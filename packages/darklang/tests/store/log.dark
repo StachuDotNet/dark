@@ -169,15 +169,15 @@ test readsTheBlobs =
         |> Result.toOption
       | _ -> None))
   |> Test.equal(
-    [ "70ea69c7e3568313"
-      "e580fe7ded5a30a9"
-      "bb07831f448a1172"
-      "2b60c2abbba4b2c9"
-      "4e2e835ec93de773"
-      "e2796eb35193fd79"
-      "23c833068cf6e76b"
-      "69df54a9486a998c"
-      "397964faff855ba5" ])
+    [ "f2de6953efd5d604"
+      "a00c1da7046b3cc4"
+      "ba808e6127f848ba"
+      "7ed46a8464311ae5"
+      "b80603327080c80b"
+      "ec9c6bab1b1d23c2"
+      "732ef1d603393b84"
+      "1589cc3fb599a2f1"
+      "93bc2f91d55dc4c8" ])
 
 
 test stopsAtATornTail =
@@ -206,12 +206,19 @@ test stopsAtATornTail =
 
 
 test recordsGoOnFromACursor =
-  let log = Cli.File.readBytes(fixture + "/log") |> Result.withDefault(Bytes.empty)
+  let log =
+    Cli.File.readBytes(fixture + "/log") |> Result.withDefault(Bytes.empty)
+
   let all = Store.Log.records(log)
   match all with
   | [_, second, ...rest] ->
     let from = second.next
-    let after = Bytes.slice(log, from, Bytes.length(log)) |> Result.withDefault(Bytes.empty)
-    (Store.Log.__recordsFrom(after, from, 0, second.check, []), Store.Log.__recordsFrom(after, from, 0, Store.Log.__zeroCheck(), []))
+    let after =
+      Bytes.slice(log, from, Bytes.length(log))
+      |> Result.withDefault(Bytes.empty)
+
+    (
+      Store.Log.__recordsFrom(after, from, 0, second.check, []),
+      Store.Log.__recordsFrom(after, from, 0, Store.Log.__zeroCheck(), []))
     |> Test.equal((rest, []))
   | _ -> Test.fail("the fixture has records")

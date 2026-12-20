@@ -1,0 +1,926 @@
+/// What sync asks of this instance's store: what changed since another store last looked, read
+/// from the store's mirror (`Darklang.Store.Log`), what this store holds where something arrives,
+/// and applying what another store sent. Everything around them is Dark: `Sync.Session`,
+/// `Sync.Hub`, `Sync.Client`.
+///
+/// Only the CLI itself may apply what arrived, as with `LanguageTools.LocalStore.backups`: code it
+/// runs cannot rewrite the store from what arrived.
+module Darklang.Sync.Store
+
+type OpFilter = SCM.PackageOps.OpFilter
+
+
+/// How far into a store's mirror log another store has everything: where the next record starts,
+/// and the check (hex) of the last one it took. A cursor the log doesn't go on from (the mirror was
+/// made again, or the store is a restored copy) reads as no cursor: everything again.
+type Cursor =
+  { next: Int64
+    check: String }
+
+
+/// What an op says about one name. `hash` is "" where the name ends, `kind` is "" when the op does
+/// not say (removing a name), and `renamedTo` is where a rename took it, dotted.
+type Naming =
+  { owner: String
+    modules: String
+    name: String
+    kind: String
+    hash: String
+    previous: Option<String>
+    renamedTo: String }
+
+
+/// One op as a store logs it. `blob` is the stored op, base64, exactly as stored, so its hash
+/// survives the trip.
+type Op =
+  { id: String
+
+    branch: String
+
+    authoredOn: String
+
+    blob: String
+
+    kind: String
+
+    commitHash: Option<String>
+
+    source: String
+
+    originTs: String
+
+    namings: List<Naming>
+
+    /// The person whose store first pushed it to a hub; "" for this store's own.
+    author: String }
+
+
+type Commit =
+  { hash: String
+    branch: String
+    message: String
+    originTs: String
+    createdAt: String
+    parent: String
+    housekeeping: Bool
+    author: String }
+
+
+type Branch =
+  { id: String
+
+    name: String
+
+    parent: String
+
+    createdAt: String
+
+    /// Whose branch it is, as the hub names them; "" for this store's own.
+    owner: String
+
+    mergedAt: Option<String>
+
+    archivedAt: Option<String> }
+
+
+type NameBase =
+  { branch: String
+    owner: String
+    modules: String
+    name: String
+    baseHash: String }
+
+
+/// Content an op points at, `bytes` base64.
+type Blob =
+  { hash: String
+    length: Int64
+    bytes: String }
+
+
+/// Ops gone from a branch: discarded, or moved to <param into> by a merge.
+type Gone =
+  { branch: String
+    ids: List<String>
+    into: Option<String> }
+
+
+/// A reviewer's verdict on one version of a branch's item.
+type Verdict =
+  { branch: String
+    itemName: String
+    itemHash: String
+    reviewer: String
+    verdict: String
+    note: String
+    createdAt: String }
+
+
+/// What one store sends another. `from` is the sender's instance id; `upTo` is how far into the
+/// sender it reaches, and `more` says the sender holds more past it.
+type Changes =
+  { from: String
+
+    upTo: Cursor
+
+    more: Bool
+
+    ops: List<Op>
+
+    gone: List<Gone>
+
+    commits: List<Commit>
+
+    branches: List<Branch>
+
+    bases: List<NameBase>
+
+    blobs: List<Blob>
+
+    /// Conflicts settled where they came from; sent whole, so a store that hasn't met one yet
+    /// knows it settled.
+    conflicts: List<Store.Log.Conflict>
+
+    /// Review verdicts; the latest of each wins.
+    verdicts: List<Verdict> }
+
+
+/// What this store holds at a name, on the branch something arrives on. `hash` is "" where the name
+/// was removed here.
+type Held =
+  { hash: String
+
+    originTs: String
+
+    previous: Option<String>
+
+    kind: String
+
+    /// propagation wrote it: it followed a change, nobody edited it
+    followed: Bool
+
+    /// whose op wrote it; "" for this store's own
+    author: String }
+
+
+/// One change to a name that arrived and is new here, on the branch it lands on here, with what
+/// this store holds there.
+type Incoming =
+  { branch: String
+
+    naming: Naming
+
+    originTs: String
+
+    /// propagation wrote the incoming op
+    followed: Bool
+
+    author: String
+
+    held: Option<Held> }
+
+
+/// A conflict found in what arrived, and the branch to record it on.
+type Found =
+  { branch: String
+    conflict: SCM.Conflicts.Conflict }
+
+
+/// What applying changed here.
+type Applied =
+  { ops: Int64
+
+    dropped: Int64
+
+    committed: Int64
+
+    commits: Int64
+
+    branches: Int64
+
+    blobs: Int64
+
+    /// Conflicts settled here because they were settled where the changes came from.
+    settled: Int64
+
+    /// Ops here not folded yet: ones this build can't read.
+    waiting: Int64
+
+    /// The ids of the conflicts recorded here for the first time.
+    recorded: List<String> }
+
+
+/// Why a store call didn't go through.
+type Failure =
+  /// Only the CLI itself may make these calls, not code it runs.
+  | NotTrusted
+
+  /// Another writer held the store too long.
+  | Busy
+
+  /// What the store said.
+  | Failed(message: String)
+
+
+/// The highest tag a kind of op is written with (`LanguageTools.BinarySerialization`).
+val opTag = 22
+
+
+// -- reading the mirror -----------------------------------------------------------------
+
+let __read(file: String, offset: Int64, length: Int64): Result<Bytes, Failure> =
+  Store.Log.fileRead(file, offset, length) |> Result.mapError(fun e -> Failure.Failed(e))
+
+
+/// The good records of the log after <param since>, None when the log doesn't go on from there.
+/// A record whose ops a build's seed brought, and that says nothing else, comes back with no
+/// lines: every store of a build holds those, and on a store's first contact they are most of its
+/// log, so they are passed over before their lines are read.
+let __recordsAfter(since: Option<Cursor>): Option<List<Store.Log.Record>> =
+  let (next, check) =
+    match since with
+    | Some(c) -> (c.next, Base16.decode(c.check) |> Result.withDefault(Bytes.empty))
+    | None -> (0, Bytes.fromList([ 0, 0, 0, 0, 0, 0, 0, 0 ]))
+
+  let size = Store.Log.fileSize("log") |> Result.withDefault(0)
+  if next == size then
+    Some([])
+  else if next > size then
+    None
+  else
+    match __read("log", next, size - next) with
+    | Error(_) -> None
+    | Ok(log) ->
+      match __recordsFrom(log, next, 0, check, []) with
+      | [] -> None
+      | found -> Some(found)
+
+
+let __recordsFrom(
+  log: Bytes,
+  base: Int64,
+  at: Int64,
+  previous: Bytes,
+  acc: List<Store.Log.Record>)
+  : List<Store.Log.Record> =
+  let length = Store.Log.__u32(log, at)
+  let headerLength = Store.Log.__u32(log, at + 12)
+  let next = at + 12 + length
+  if length < 4 || next > Bytes.length(log) || headerLength > length - 4 then
+    List.reverse(acc)
+  else
+    let check = Bytes.slice(log, at + 4, at + 12) |> Result.withDefault(Bytes.empty)
+    let body = Bytes.slice(log, at + 12, next) |> Result.withDefault(Bytes.empty)
+    let header =
+      Bytes.slice(body, 4, 4 + headerLength)
+      |> Result.toOption
+      |> Option.andThen(fun h -> Utf8.decode(h) |> Result.toOption)
+
+    match header with
+    | Some(header) when Bytes.take(Crypto.sha256(Bytes.concat(previous, body)), 8) == check ->
+      let texts = String.split(header, "\n")
+      let lines = if __onlySeed(texts) then [] else List.map(texts, Store.Log.line)
+      let r =
+        Store.Log.Record
+          { start = base + at
+            next = base + next
+            check = check
+            lines = lines
+            data = base + at + 16 + headerLength }
+
+      __recordsFrom(log, base, next, check, List.prepend(acc, r))
+    | _ -> List.reverse(acc)
+
+
+/// Every line of a record is an op a build's seed brought, its `opmeta` line, or where the store
+/// stood: an op's line is followed by its `opmeta` line, whose last field says seed.
+let __onlySeed(texts: List<String>): Bool =
+  List.all(texts, fun t ->
+    String.startsWith(t, "op\t")
+    || String.startsWith(t, "at\t")
+    || String.startsWith(t, "opmeta\t") && String.endsWith(t, "\t1"))
+  && List.any(texts, fun t -> String.startsWith(t, "opmeta\t"))
+
+
+/// How many records of this store's log come after <param since>; 0 for no cursor.
+let recordsAfter(since: Option<Cursor>): Int64 =
+  match since with
+  | None -> 0
+  | Some(_) ->
+    __recordsAfter(since)
+    |> Option.map(List.length)
+    |> Option.withDefault(0)
+
+
+let cursorOf(r: Store.Log.Record): Cursor =
+  Cursor { next = r.next, check = Base16.encode(r.check) }
+
+
+/// The location `owner.module.name`, split.
+let __name(location: String): (String * String * String) =
+  let parts = String.split(location, ".")
+  match parts with
+  | [owner, ...rest] ->
+    match List.last(rest) with
+    | Some(name) -> (owner, String.join(List.take(rest, List.length(rest) - 1), "."), name)
+    | None -> (owner, "", "")
+  | [] -> ("", "", "")
+
+
+let __naming(
+  loc: LanguageTools.ProgramTypes.ItemLocation,
+  kind: String,
+  hash: String,
+  previous: Option<LanguageTools.ProgramTypes.Hash>)
+  : Naming =
+  Naming
+    { owner = loc.owner
+      modules = String.join(loc.modules, ".")
+      name = loc.name
+      kind = kind
+      hash = hash
+      previous = previous |> Option.map(LanguageTools.ProgramTypes.hashToString)
+      renamedTo = "" }
+
+
+/// What <param op> says about names: one naming for a `SetName` or an item's `Unbind`, two for a
+/// `Rename` (the old name ends and the new one starts), none for anything else.
+let namingsOf(op: LanguageTools.ProgramTypes.PackageOp): List<Naming> =
+  let kindOf = fun r ->
+    LanguageTools.ProgramTypes.ItemKind.toString(LanguageTools.ProgramTypes.Reference.kind(r))
+
+  let hashOf = fun r ->
+    LanguageTools.ProgramTypes.hashToString(LanguageTools.ProgramTypes.Reference.hash(r))
+
+  match op with
+  | SetName(loc, target, previous) -> [ __naming(loc, kindOf(target), hashOf(target), previous) ]
+  | Unbind(loc, previous) ->
+    match LanguageTools.ProgramTypes.PackageLocation.item(loc) with
+    | Some((kind, item)) ->
+      [ __naming(item, LanguageTools.ProgramTypes.ItemKind.toString(kind), "", previous) ]
+    | None -> []
+  | Rename(oldLoc, newLoc, target, _, _) ->
+    let dotted =
+      String.join(List.flatten([ [ newLoc.owner ], newLoc.modules, [ newLoc.name ] ]), ".")
+
+    [ { __naming(
+          oldLoc,
+          kindOf(target),
+          "",
+          Some(LanguageTools.ProgramTypes.Reference.hash(target))) with
+          renamedTo = dotted }
+
+      __naming(newLoc, kindOf(target), hashOf(target), None) ]
+  | _ -> []
+
+
+/// The kind of op the store's log names it by.
+let kindOf(op: LanguageTools.ProgramTypes.PackageOp): String =
+  match op with
+  | AddType(_) -> "add-type"
+  | AddValue(_) -> "add-value"
+  | AddFn(_) -> "add-fn"
+  | AddTrait(_) -> "add-trait"
+  | AddTraitImpl(_) -> "add-impl"
+  | AddTest(_) -> "add-test"
+  | AddSecret(_) -> "add-secret"
+  | SetName(_, _, _) -> "set-name"
+  | Unbind(_, _) -> "unbind"
+  | Deprecate(_, _, _, _, _) -> "deprecate"
+  | Undeprecate(_, _, _) -> "undeprecate"
+  | Rename(_, _, _, _, _) -> "rename"
+  | SetReferenceNames(_, _, _, _) -> "reference-names"
+  | UpdateDoc(_, _, _, _, _) -> "update-doc"
+  | Decision(_, _, _, _) -> "decision"
+
+
+/// An op's row, as the log's lines say it.
+type __Row =
+  { /// where in the log it last moved, to send ops in the order the log has them
+    seq: Int64
+
+    line: Option<(Store.Log.OpLine * Store.Log.Record)>
+
+    commit: String
+
+    authoredOn: String
+
+    source: String
+
+    author: String }
+
+
+/// What the lines of a run of records leave each row at.
+type __Fold =
+  { /// `branch\tid`: the op is there, as of its last line
+    ops: Dict<String, __Row>
+
+    /// `branch\tid`: the op is gone from there, moved to the branch named when "" isn't
+    gone: Dict<String, String>
+
+    branches: Dict<String, Branch>
+
+    commits: Dict<String, Commit>
+
+    bases: Dict<String, NameBase>
+
+    settled: Dict<String, Store.Log.Conflict>
+
+    blobs: Dict<String, Blob>
+
+    verdicts: Dict<String, Verdict>
+
+    /// what each row was last written by: true where that came from the store the changes go to
+    echo: Dict<String, Bool>
+
+    /// header lines read
+    lines: Int64 }
+
+
+let __emptyFold(): __Fold =
+  __Fold
+    { ops = Dict.empty
+      gone = Dict.empty
+      branches = Dict.empty
+      commits = Dict.empty
+      bases = Dict.empty
+      settled = Dict.empty
+      blobs = Dict.empty
+      verdicts = Dict.empty
+      echo = Dict.empty
+      lines = 0 }
+
+
+let __there(f: __Fold, key: String, row: __Row): __Fold =
+  { f with ops = Dict.set(f.ops, key, { row with seq = f.lines }), gone = Dict.remove(f.gone, key) }
+
+
+let __branch(f: __Fold, id: String, change: Branch -> Branch): __Fold =
+  let known =
+    Dict.get(f.branches, id)
+    |> Option.withDefault(
+      Branch
+        { id = id
+          name = ""
+          parent = ""
+          createdAt = ""
+          owner = ""
+          mergedAt = None
+          archivedAt = None })
+
+  { f with branches = Dict.set(f.branches, id, change(known)) }
+
+
+let __optional(s: String): Option<String> =
+  if s == "" then None else Some(s)
+
+
+let __line(f: __Fold, r: Store.Log.Record, line: Store.Log.Line): __Fold =
+  let f = { f with lines = f.lines + 1 }
+  match line with
+  | Op(op) ->
+    let key = op.branch + "\t" + op.id
+    let row =
+      Dict.get(f.ops, key)
+      |> Option.withDefault(
+        __Row
+          { seq = 0, line = None, commit = "", authoredOn = op.branch, source = "op", author = "" })
+
+    __there(f, key, { row with line = Some((op, r)) })
+  | OpMeta(branch, id, commit, _, authoredOn, source, author, _) ->
+    let key = branch + "\t" + id
+    let row =
+      Dict.get(f.ops, key)
+      |> Option.withDefault(
+        __Row { seq = 0, line = None, commit = "", authoredOn = "", source = "", author = "" })
+
+    __there(
+      f,
+      key,
+      { row with commit = commit, authoredOn = authoredOn, source = source, author = author })
+  | Drop(branch, ids) ->
+    List.fold(ids, f, fun(f, id) ->
+      let key = branch + "\t" + id
+      { f with ops = Dict.remove(f.ops, key), gone = Dict.set(f.gone, key, "") })
+  | Move(from, into, ids) ->
+    List.fold(ids, f, fun(f, id) ->
+      let key = from + "\t" + id
+      { f with ops = Dict.remove(f.ops, key), gone = Dict.set(f.gone, key, into) })
+  | Branch(id, parent, name, created, owner) ->
+    __branch(f, id, fun b ->
+      { b with
+          name = name
+          parent = parent
+          createdAt = created
+          owner = owner
+          mergedAt = None
+          archivedAt = None })
+  | BranchState(id, merged, archived) ->
+    __branch(f, id, fun b ->
+      { b with mergedAt = __optional(merged), archivedAt = __optional(archived) })
+  | CommitRow(hash, branch, message, originTs, created, parent, housekeeping) ->
+    let c =
+      Commit
+        { hash = hash
+          branch = branch
+          message = message
+          originTs = originTs
+          createdAt = created
+          parent = parent
+          housekeeping = housekeeping
+          author = "" }
+
+    { f with commits = Dict.set(f.commits, hash, c) }
+  | ConflictRow(c) ->
+    if c.status == "pending" then
+      f
+    else
+      { f with settled = Dict.set(f.settled, c.id, c) }
+  | StoredBlob(hash, InPack(offset, length)) ->
+    match __read("pack", offset, length) with
+    | Ok(b) ->
+      { f with
+          blobs =
+            Dict.set(
+              f.blobs,
+              hash,
+              Blob { hash = hash, length = length, bytes = Base64.encode(b) }) }
+    | Error(_) -> f
+  | Unknown(text) ->
+    match __verdictFields(text) with
+    | [branch, itemName, itemHash, reviewer, verdict, note, createdAt] ->
+      let v =
+        Verdict
+          { branch = branch
+            itemName = itemName
+            itemHash = itemHash
+            reviewer = reviewer
+            verdict = verdict
+            note = note
+            createdAt = createdAt }
+
+      { f with verdicts = Dict.set(f.verdicts, __verdictKey(v), v) }
+    | _ -> f
+  | Base(branch, location, hash) ->
+    let (owner, modules, name) = __name(location)
+    let b =
+      NameBase { branch = branch, owner = owner, modules = modules, name = name, baseHash = hash }
+
+    { f with bases = Dict.set(f.bases, branch + "\t" + location, b) }
+  | _ -> f
+
+
+/// The rows <param line> writes, as `__Fold.echo` keys them.
+let __rowsOf(line: Store.Log.Line): List<String> =
+  let ops = fun(branch, ids) -> List.map(ids, fun id -> "op\t" + branch + "\t" + id)
+  match line with
+  | Op(op) -> ops(op.branch, [ op.id ])
+  | OpMeta(branch, id, _, _, _, _, _, _) -> ops(branch, [ id ])
+  | Drop(branch, ids) -> ops(branch, ids)
+  | Move(from, _, ids) -> ops(from, ids)
+  | Branch(id, _, _, _, _) -> [ "branch\t" + id ]
+  | BranchState(id, _, _) -> [ "branch\t" + id ]
+  | CommitRow(hash, _, _, _, _, _, _) -> [ "commit\t" + hash ]
+  | ConflictRow(c) -> [ "conflict\t" + c.id ]
+  | Base(branch, location, _) -> [ "base\t" + branch + "\t" + location ]
+  | StoredBlob(hash, _) -> [ "blob\t" + hash ]
+  | Unknown(text) ->
+    match __verdictFields(text) with
+    | [branch, itemName, itemHash, reviewer, _, _, _] ->
+      [ "verdict\t" + branch + "\t" + itemName + "\t" + itemHash + "\t" + reviewer ]
+    | _ -> []
+  | _ -> []
+
+
+/// Whether the last write to <param row> came from the store the changes go to.
+let __echo(f: __Fold, row: String): Bool =
+  Dict.get(f.echo, row) |> Option.withDefault(false)
+
+
+/// A `verdict` line's fields, read; [] for any other line.
+let __verdictFields(text: String): List<String> =
+  match String.split(text, "\t") with
+  | ["verdict", ...fields] -> List.map(fields, Store.Log.__unhex)
+  | _ -> []
+
+
+let __verdictKey(v: Verdict): String =
+  v.branch + "\t" + v.itemName + "\t" + v.itemHash + "\t" + v.reviewer
+
+
+/// The blob an op line names, from its record or the pack.
+let __blobOf(r: Store.Log.Record, op: Store.Log.OpLine): Option<Bytes> =
+  match op.blob with
+  | InRecord(offset, length) -> __read("log", r.data + offset, length) |> Result.toOption
+  | InPack(offset, length) -> __read("pack", offset, length) |> Result.toOption
+  | Nowhere -> None
+
+
+/// The ops <param f> leaves somewhere, as they travel. An op whose line came before the records
+/// read is fetched from the store and written back as stored.
+let __ops(f: __Fold, keep: (String * __Row) -> Bool): List<Op> =
+  let rows =
+    f.ops
+    |> Dict.toList
+    |> List.filter(keep)
+    |> List.map(fun((key, row)) -> (row.seq, key))
+    |> List.sort
+    |> List.filterMap(fun((_, key)) -> Dict.get(f.ops, key) |> Option.map(fun row -> (key, row)))
+
+  let unseen =
+    rows
+    |> List.filterMap(fun((key, row)) ->
+      match row.line with
+      | Some(_) -> None
+      | None -> List.last(String.split(key, "\t")))
+    |> List.unique
+
+  let fetched =
+    if List.isEmpty(unseen) then
+      Dict.empty
+    else
+      SCM.PackageOps.rowsOf(OpFilter.Ids(unseen))
+      |> List.filterMap(fun r -> r.op |> Option.map(fun op -> (r.id, (op, r.ts))))
+      |> Dict.fromList
+
+  rows
+  |> List.filterMap(fun((key, row)) ->
+    let (branch, id) =
+      match String.split(key, "\t") with
+      | [b, i] -> (b, i)
+      | _ -> ("", "")
+
+    let found =
+      match row.line with
+      | Some((line, r)) ->
+        __blobOf(r, line)
+        |> Option.map(fun blob ->
+          let op =
+            if List.contains([ "set-name", "unbind", "rename" ], line.kind) then
+              LanguageTools.BinarySerialization.opOfBlob(blob)
+            else
+              None
+
+          (blob, line.kind, line.ts, op))
+      | None ->
+        Dict.get(fetched, id)
+        |> Option.map(fun((op, ts)) ->
+          (LanguageTools.BinarySerialization.opToBlob(op), kindOf(op), ts, Some(op)))
+
+    found
+    |> Option.map(fun((blob, kind, ts, op)) ->
+      Op
+        { id = id
+          branch = branch
+          authoredOn = if row.authoredOn == "" then branch else row.authoredOn
+          blob = Base64.encode(blob)
+          kind = kind
+          commitHash = __optional(row.commit)
+          source = if row.source == "" then "op" else row.source
+          originTs = ts
+          namings =
+            op
+            |> Option.map(namingsOf)
+            |> Option.withDefault([])
+          author = row.author }))
+
+
+/// Changes from the records after <param since> to the end of the log, or from the first record
+/// when <param since> is None or no longer a record here, at most about <param limit> lines of them.
+/// Never what came from the store <param peer>; and a draft only when <param draftsOf> says its
+/// author's drafts may go. The seed's own ops never go: every store of a build holds them.
+let changesSince(
+  since: Option<Cursor>,
+  peer: String,
+  draftsOf: String -> Bool,
+  limit: Int64)
+  : Result<Changes, Failure> =
+  let (since, records) =
+    match __recordsAfter(since) with
+    | Some(rs) -> (since, rs)
+    | None -> (None, __recordsAfter(None) |> Option.withDefault([]))
+
+  // the seed's ops go to no store, and count toward no page: every store of a build holds them
+  let seedIn = fun r ->
+    r.lines
+    |> List.filterMap(fun l ->
+      match l with
+      | OpMeta(_, id, _, _, _, _, _, true) -> Some((id, true))
+      | _ -> None)
+    |> Dict.fromList
+
+  let kept = fun r ->
+    let seed = seedIn(r)
+    r.lines
+    |> List.filter(fun l ->
+      match l with
+      | Op(op) -> Bool.not(Dict.containsKey(seed, op.id))
+      | OpMeta(_, _, _, _, _, _, _, isSeed) -> Bool.not(isSeed)
+      | _ -> true)
+
+  // the page: whole records, until about `limit` lines
+  let (page, _) = List.fold(records, ([], 0), fun((taken, lines), r) ->
+    if lines >= limit then
+      (taken, lines)
+    else
+      let lines2 = kept(r)
+      (List.prepend(taken, (r, lines2)), lines + List.length(lines2)))
+
+  let page = List.reverse(page)
+  let more = List.length(page) < List.length(records)
+  let fromPeer = fun r ->
+    r.lines
+    |> List.any(fun l ->
+      match l with
+      | Unknown(text) -> peer != "" && text == "from\t" + peer
+      | _ -> false)
+
+  // every record, so what a row ends as is right; then nothing whose last write came from the
+  // store the changes go to
+  let folded = List.fold(page, __emptyFold(), fun(f, (r, lines)) ->
+    let theirs = fromPeer(r)
+    List.fold(lines, f, fun(f, l) ->
+      let f = __line(f, r, l)
+      { f with echo = List.fold(__rowsOf(l), f.echo, fun(e, k) -> Dict.set(e, k, theirs)) }))
+
+  let mine = fun row -> Bool.not(__echo(folded, row))
+  let ops =
+    __ops(folded, fun((key, row)) ->
+      mine("op\t" + key) && (row.commit != "" || draftsOf(row.author)))
+
+  let gone =
+    folded.gone
+    |> Dict.toList
+    |> List.filter(fun((key, _)) -> mine("op\t" + key))
+    |> List.map(fun((key, into)) ->
+      match String.split(key, "\t") with
+      | [branch, id] -> ((branch, into), id)
+      | _ -> (("", into), key))
+    |> List.groupBy(fun((group, _)) -> group)
+    |> List.map(fun(((branch, into), items)) ->
+      Gone
+        { branch = branch, ids = items |> List.map(fun((_, id)) -> id), into = __optional(into) })
+
+  // who made each commit: the log's line for it doesn't say
+  let commits =
+    Dict.values(folded.commits)
+    |> List.filter(fun c -> mine("commit\t" + c.hash))
+    |> List.map(fun c ->
+      match (SCM.Commits.query(SCM.Commits.CommitFilter.HashPrefix(c.hash), 1)).commits with
+      | [known] -> { c with author = known.author }
+      | _ -> c)
+
+  let upTo =
+    match List.last(page) with
+    | Some((r, _)) -> cursorOf(r)
+    | None ->
+      match since with
+      | Some(c) -> c
+      | None -> Cursor { next = 0, check = "" }
+
+  Ok(
+    Changes
+      { from = LanguageTools.LocalStore.configGet("instance.id") |> Option.withDefault("")
+        upTo = upTo
+        more = more
+        ops = ops
+        gone = gone
+        commits = commits
+        branches = Dict.values(folded.branches) |> List.filter(fun b -> mine("branch\t" + b.id))
+        bases =
+          folded.bases
+          |> Dict.toList
+          |> List.filter(fun((key, _)) -> mine("base\t" + key))
+          |> List.map(fun((_, b)) -> b)
+        blobs = Dict.values(folded.blobs) |> List.filter(fun b -> mine("blob\t" + b.hash))
+        conflicts = Dict.values(folded.settled) |> List.filter(fun c -> mine("conflict\t" + c.id))
+        verdicts =
+          folded.verdicts
+          |> Dict.toList
+          |> List.filter(fun((key, _)) -> mine("verdict\t" + key))
+          |> List.map(fun((_, v)) -> v) })
+
+
+// -- arriving ---------------------------------------------------------------------------
+
+/// Each change to a name in <param changes> that is new here, with what this store holds there.
+let incoming(changes: Changes): Result<List<Incoming>, Failure> =
+  let byBranch = changes.ops |> List.groupBy(fun o -> o.branch)
+  let found =
+    byBranch
+    |> List.map(fun((branch, ops)) ->
+      match Uuid.parse(branch) with
+      | Error(_) -> []
+      | Ok(branchId) ->
+        let held =
+          SCM.PackageOps.idsOf(OpFilter.IdsOn(branchId, ops |> List.map(fun o -> o.id)))
+          |> List.map(fun id -> (id, true))
+          |> Dict.fromList
+
+        let fresh = ops |> List.filter(fun o -> Bool.not(Dict.containsKey(held, o.id)))
+        let keys =
+          fresh
+          |> List.flatMap(fun o -> o.namings)
+          |> List.map(fun n -> (n.owner, n.modules, n.name, n.kind))
+          |> List.unique
+
+        let here =
+          if List.isEmpty(keys) then
+            []
+          else
+            SCM.Bindings.query(SCM.Bindings.BindingFilter.Held(branchId, keys))
+
+        let heldAt = fun n ->
+          here
+          |> List.findFirst(fun b ->
+            b.owner == n.owner
+            && b.modules == n.modules
+            && b.name == n.name
+            && (n.kind == "" || b.itemType == n.kind))
+          |> Option.map(fun b ->
+            Held
+              { hash = b.hash
+                originTs = b.originTs
+                previous = b.previous
+                kind = b.itemType
+                followed = b.followed
+                author = b.author })
+
+        fresh
+        |> List.flatMap(fun o ->
+          o.namings
+          |> List.map(fun n ->
+            Incoming
+              { branch = branch
+                naming = n
+                originTs = o.originTs
+                followed = o.source == "propagation"
+                author = o.author
+                held = heldAt(n) })))
+    |> List.flatten
+
+  Ok(found)
+
+
+/// Changes that carry nothing at all.
+let isEmpty(c: Changes): Bool =
+  List.isEmpty(c.ops)
+  && List.isEmpty(c.gone)
+  && List.isEmpty(c.commits)
+  && List.isEmpty(c.blobs)
+  && List.isEmpty(c.bases)
+  && List.isEmpty(c.conflicts)
+  && List.isEmpty(c.branches)
+  && List.isEmpty(c.verdicts)
+
+
+/// <param f> as the row the store keeps for it, pending.
+let __row(f: Found): Store.Log.Conflict =
+  let c = f.conflict
+  Store.Log.Conflict
+    { id = c.id
+      owner = c.owner
+      modules = c.modules
+      name = c.name
+      itemType = c.itemType
+      part = c.part
+      kind = c.kind
+      candidates = Json.serialize<List<SCM.Conflicts.Candidate>>(c.candidates)
+      autoResolvedTo = c.autoResolvedTo
+      reason = c.reason
+      status = "pending"
+      resolvedBy = ""
+      originTs = ""
+      created = ""
+      branch = f.branch }
+
+
+/// Apply <param changes> in one transaction, recording <param found> before the ops land. Applying
+/// the same changes again changes nothing. Also which of <param found> were new here.
+let apply(
+  changes: Changes,
+  found: List<Found>)
+  : Result<(Applied * List<SCM.Conflicts.Conflict>), Failure> =
+  let changes = { changes with conflicts = List.concat(List.map(found, __row), changes.conflicts) }
+  if isEmpty(changes) then
+    Ok(
+      (
+        Applied
+          { ops = 0
+            dropped = 0
+            committed = 0
+            commits = 0
+            branches = 0
+            blobs = 0
+            settled = 0
+            waiting = 0
+            recorded = [] },
+        []))
+  else
+    Builtin.syncApply(changes)
+    |> Result.map(fun a ->
+      (
+        a,
+        found
+        |> List.filterMap(fun f ->
+          if List.contains(a.recorded, f.conflict.id) then Some(f.conflict) else None)))

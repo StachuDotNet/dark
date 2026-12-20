@@ -1,0 +1,508 @@
+module Darklang.Cli.Sync
+
+// `dark sync`: keep this store in step with others through one hub. The work is `Darklang.Sync`;
+// this is what a person types and reads.
+
+/// One line about what an apply did, or None when it took nothing.
+let appliedLine(a: Sync.Store.Applied, from: String): Option<String> =
+  let parts =
+    [ (a.ops, "op"), (a.dropped, "removal"), (a.commits, "commit"), (a.settled, "resolution") ]
+    |> List.filterMap(fun((n, what)) -> if n == 0 then None else Some(Text.plural(n, what)))
+
+  match parts with
+  | [] -> None
+  | _ -> Some($"""took {String.join(parts, ", ")} from {from}""")
+
+
+/// The conflicts an exchange recorded, one line each, and where to settle them.
+let printConflicts(conflicts: List<SCM.Conflicts.Conflict>): Unit =
+  match conflicts with
+  | [] -> ()
+  | _ ->
+    Stderr.line(
+      Cli.UI.Colors.warning(
+        $"""{Text.plural(List.length(conflicts), "name")} changed here and there; kept the newer of each:"""))
+
+    conflicts |> List.iter(fun c -> Stderr.line(SCM.Conflicts.summaryLine(c)))
+    printHint("`dark conflicts` to see both sides and choose.")
+
+
+let applyErrorText(e: Sync.Store.Failure): String =
+  match e with
+  | Busy -> "the store stayed busy with another write; nothing was changed. Run it again."
+  | _ -> $"nothing was changed: {Sync.Client.failureText(e)}"
+
+
+let writeJson(state: AppState, path: String, json: String, what: String): AppState =
+  match Cli.File.writeText(path, json) with
+  | Ok(_) ->
+    printOk($"wrote {what} to {path}")
+    state
+  | Error(e) ->
+    printError($"couldn't write {path}: {display(e)}")
+    failed(state)
+
+
+let readJson(path: String): Result<String, String> =
+  Cli.File.readText(path) |> Result.mapError(fun e -> $"couldn't read {path}: {display(e)}")
+
+
+/// `dark sync export <file>`: everything here another store could lack, for its `import`.
+let executeExport(state: AppState, path: String): AppState =
+  match Sync.Store.changesSince(None, "", (fun _ -> true), Int64.maxValue) with
+  | Error(e) ->
+    printError($"couldn't read this store: {Sync.Client.failureText(e)}")
+    failed(state)
+  | Ok(changes) ->
+    let json = Json.serialize<Sync.Store.Changes>(changes)
+    writeJson(state, path, json, Text.plural(List.length(changes.ops), "op"))
+
+
+/// `dark sync import <file>`: apply what another store exported, recording what conflicts.
+let executeImport(state: AppState, path: String): AppState =
+  match readJson(path) with
+  | Error(e) ->
+    printError(e)
+    failed(state)
+  | Ok(text) ->
+    match Json.parse<Sync.Store.Changes>(text) with
+    | Error(e) ->
+      printError($"{path} isn't what `dark sync export` writes: {display(e)}")
+      failed(state)
+    | Ok(changes) ->
+      let from = String.first(changes.from, 8)
+      match Sync.Session.receive(changes, Sync.Session.name(), from) with
+      | Error(e) ->
+        printError(applyErrorText(e))
+        failed(state)
+      | Ok((applied, recorded, _)) ->
+        match appliedLine(applied, from) with
+        | Some(line) -> printOk(line)
+        | None -> Stderr.ok("nothing new: this store already holds all of it.")
+
+        printConflicts(recorded)
+        state
+
+
+// The hub
+
+/// The port a hub listens on unless told otherwise.
+val defaultPort = 7750
+
+
+/// `dark sync serve [--bind <address>] [--port <n>]`: be the hub, until stopped.
+let executeServe(state: AppState, args: List<String>): AppState =
+  let parsed = List.fold(args, Ok(("127.0.0.1", defaultPort, "")), fun(acc, arg) ->
+    match acc with
+    | Error(e) -> Error(e)
+    | Ok((address, port, pending)) ->
+      match pending with
+      | "--bind" ->
+        match LanguageTools.Permissions.serverAddress(arg) with
+        | Some(a) -> Ok((a, port, ""))
+        | None -> Error($"--bind takes an IPv4 or IPv6 address, or localhost, not {arg}")
+      | "--port" ->
+        match Int64.parse(arg) with
+        | Ok(n) -> Ok((address, n, ""))
+        | Error(_) -> Error($"--port takes a number, not {arg}")
+      | _ -> Ok((address, port, arg)))
+
+  match parsed with
+  | Error(e) ->
+    printError(e)
+    failed(state)
+  | Ok((_, _, pending)) when pending != "" ->
+    printError($"{pending} needs a value")
+    failed(state)
+  | Ok((address, n, _)) ->
+    match Net.Port.fromInt64(n) with
+    | Error(e) ->
+      printError($"--port: {display(e)}")
+      failed(state)
+    | Ok(port) ->
+      let url = $"http://{LanguageTools.Permissions.urlHost(address)}:{display(n)}"
+      let announce = fun _ ->
+        // what `token new` tells the person to run; an any-address bind has no one url
+        let _ =
+          if address == "0.0.0.0" || address == "::" then
+            Cli.File.delete(hubUrlPath())
+          else
+            Sync.Hub.writePrivate(hubUrlPath(), url)
+
+        Stderr.ok($"syncing through {url} until stopped; one JSON line per request on stdout")
+
+      match Sync.Hub.serve(address, port, announce) with
+      | Ok(_) -> state
+      | Error(e) ->
+        printError($"couldn't serve: {e}")
+        failed(state)
+
+
+/// Where a running hub keeps the url it serves on.
+let hubUrlPath(): String =
+  Sync.Hub.dir() + "/url"
+
+
+/// `dark sync token new <person> [--read-only]`: the token goes to stdout, once, and nowhere else.
+/// What a token lets its holder do.
+type Reach =
+  | ReadWrite
+  | ReadOnly
+
+
+let executeTokenNew(state: AppState, person: String, reach: Reach): AppState =
+  let readOnly =
+    match reach with
+    | ReadWrite -> false
+    | ReadOnly -> true
+
+  match Sync.Hub.newToken(person, readOnly, "") with
+  | Error(e) ->
+    printError($"couldn't keep the token: {e}")
+    failed(state)
+  | Ok((secret, token)) ->
+    printLine(secret)
+    let reach = if readOnly then "reads" else "reads and writes"
+    printHint($"token {token.id} for {person} {reach}; this is the only time it is shown.")
+    let _ =
+      match Cli.File.readText(hubUrlPath()) with
+      | Ok(url) ->
+        let url = String.trim(url)
+        let host = Sync.Client.hostOf(url)
+        if host == "127.0.0.1" || host == "localhost" || host == "::1" then
+          printHint(
+            $"on this machine: dark sync add {url}; for {person}'s, serve with --bind <its tailnet address>")
+        else
+          printHint($"on {person}'s machine: dark sync add {url}")
+      | Error(_) -> ()
+
+    state
+
+
+/// `dark sync token list`
+let executeTokenList(state: AppState): AppState =
+  match Sync.Hub.tokens() |> List.filter(fun t -> t.revokedAt == None) with
+  | [] ->
+    Stderr.ok("no tokens yet: `dark sync token new <person>` makes one.")
+    state
+  | live ->
+    live
+    |> List.iter(fun t ->
+      let reach = if t.readOnly then "read-only" else "read-write"
+      printLine($"{t.id}\t{t.person}\t{reach}"))
+
+    state
+
+
+/// `dark sync token revoke <id or person>`
+let executeTokenRevoke(state: AppState, which: String): AppState =
+  match Sync.Hub.revoke(which) with
+  | Error(e) ->
+    printError($"couldn't revoke: {e}")
+    failed(state)
+  | Ok([]) ->
+    printError($"no live token is {which}.")
+    printHint("`dark sync token list` lists them.")
+    failed(state)
+  | Ok(revoked) ->
+    revoked |> List.iter(fun t -> printOk($"revoked {t.id} ({t.person})"))
+    state
+
+
+// This store's side
+
+/// What one exchange did, as a person reads it.
+let printOutcome(o: Sync.Session.Outcome): Unit =
+  let readOnly =
+    if o.readOnly && Sync.Client.behind() > 0 then
+      "; read-only: what you change stays here"
+    else
+      ""
+
+  match Sync.Client.outcomeText(o) with
+  | None -> Stderr.ok($"up to date with {o.link.hub}{readOnly}")
+  | Some(t) -> printOk($"{t}; up to date with {o.link.hub}{readOnly}")
+
+  printConflicts(o.conflicts)
+
+
+/// One exchange now, recorded for `dark status`. Ok when it went through.
+let syncNow(state: AppState): AppState =
+  let result = Sync.Client.syncOnce()
+  let _ = Sync.Client.record(result, Sync.Client.Seen.Shown)
+  match result with
+  | Ok(o) ->
+    printOutcome(o)
+    let _ = Sync.Client.revive()
+    state
+  | Error(p) ->
+    printError($"couldn't sync: {Sync.Client.problemText(p)}")
+    failed(state)
+
+
+/// `dark sync add <url>`: sync with that hub from now on. The token is typed at a prompt or piped in.
+let executeAdd(state: AppState, url: String): AppState =
+  match Sync.Client.checkUrl(url) with
+  | Error(e) ->
+    printError(e)
+    failed(state)
+  | Ok(hub) ->
+    let typed =
+      if Cli.Sys.isTerminal(0) then
+        Stderr.line(Cli.UI.Colors.hint("  `dark sync token new <you>` on the hub prints one."))
+        printError("token: ")
+        Some(Cli.Stdin.readSecret())
+      else
+        Cli.Stdin.readLineOrEnd()
+
+    match typed |> Option.map(String.trim) with
+    | None | Some("") ->
+      printError("no token: `dark sync token new <you>` on the hub prints one.")
+      failed(state)
+    | Some(secret) ->
+      match Sync.Client.join(hub, secret) with
+      | Error(p) ->
+        printError($"couldn't sync with {hub}: {Sync.Client.problemText(p)}")
+        match Sync.Client.link() with
+        | Some(l) -> printHint($"nothing changed: this store still syncs with {l.hub}.")
+        | None -> printHint("nothing changed: sync is still off.")
+
+        failed(state)
+      | Ok(o) ->
+        printOutcome(o)
+        match Sync.Client.startWatcher() with
+        | Ok(_) -> printHint("syncing in the background from now on; `dark sync off` stops.")
+        | Error(e) -> printError($"couldn't start syncing in the background: {e}")
+
+        state
+
+
+/// `dark sync` and `dark sync status`
+let executeStatus(state: AppState): AppState =
+  let _ = Sync.Client.revive()
+  match Sync.Client.line() with
+  | Some(line) ->
+    printLine(line)
+    // what came and went last, and what waits on you, at a glance
+    let _ = Sync.Client.lastLogged("took") |> Option.map(fun l -> printLine($"  last in:  {l}"))
+    let _ = Sync.Client.lastLogged("sent") |> Option.map(fun l -> printLine($"  last out: {l}"))
+    let _ =
+      match List.length(SCM.Conflicts.pending(state.currentBranchId)) with
+      | 0 -> ()
+      | n -> printLine($"  {Sync.Client.count(n, "conflict")} to settle: `dark conflicts`")
+
+    state
+  | None ->
+    printLine("sync is off.")
+    printHint("`dark sync add <url>` syncs with a hub; `dark help sync` says more.")
+    state
+
+
+/// `dark sync log`: what sync did lately, newest last.
+let executeLog(state: AppState): AppState =
+  match Sync.Client.logLines(30) with
+  | [] ->
+    Stderr.ok("nothing logged yet: sync logs what arrives, what goes, and losing the hub.")
+    state
+  | lines ->
+    lines
+    |> List.iter(fun((at, what)) ->
+      let stamp = DateTime.toStringISO8601BasicDateTime(DateTime.fromSeconds(at))
+      printLine($"{stamp}  {what}"))
+
+    state
+
+
+/// One notice of the inbox, for a program: `kind` is "conflicts", "changed-under", "turned-away"
+/// or "out-of-reach", and `names` what it is about.
+type InboxRow =
+  { at: Int64
+    kind: String
+    text: String
+    names: List<String>
+    unread: Bool }
+
+
+let inboxRow(i: Sync.Client.Item): InboxRow =
+  let (kind, names) =
+    match i.notice with
+    | Conflicts(names) -> ("conflicts", names)
+    | ChangedUnder(lines) ->
+      (
+        "changed-under",
+        lines
+        |> List.filterMap(fun l -> String.split(l, " ") |> List.head)
+        |> List.unique)
+    | TurnedAway(_, _) -> ("turned-away", [])
+    | OutOfReach(_, _) -> ("out-of-reach", [])
+
+  InboxRow
+    { at = i.at
+      kind = kind
+      text = String.join(Sync.Client.noticeLines(i.notice), "\n")
+      names = names
+      unread = Bool.not(i.read) }
+
+
+/// `dark sync inbox [--json]`: what the background sync did that you should hear, oldest first,
+/// the unread ones marked. Listing it marks it read.
+let executeInbox(state: AppState): AppState =
+  let items = Sync.Client.inbox()
+  let rows = items |> List.map(inboxRow)
+  let _ = Sync.Client.markRead()
+  let pretty = fun () ->
+    match rows with
+    | [] ->
+      Stderr.ok("nothing here: what the background sync does that you should hear lands here.")
+      state
+    | _ ->
+      let now = Sync.Session.now()
+      let fresh =
+        rows
+        |> List.filter(fun r -> r.unread)
+        |> List.length
+
+      if fresh > 0 then printOk($"{display(fresh)} new") else ()
+      rows
+      |> List.iter(fun r ->
+        let ago = if now - r.at < 60 then "just now" else $"{Sync.Client.span(now - r.at)} ago"
+        let mark = if r.unread then "new " else "    "
+        String.split(r.text, "\n")
+        |> List.iter(fun line -> printLine($"  {mark} {String.padEnd(ago, ' ', 10)} {line}")))
+
+      state
+
+  Output.answer(state, pretty, fun () -> rows)
+
+
+/// `dark sync stores`, on the hub: each store that syncs here, how far behind it is and when it
+/// was last heard from.
+let executeStores(state: AppState): AppState =
+  let now = Sync.Session.now()
+  match Sync.Hub.peers() with
+  | [] ->
+    Stderr.ok("no store syncs here yet.")
+    state
+  | peers ->
+    peers
+    |> List.sortBy(fun p -> 0 - p.seenAt)
+    |> List.iter(fun p ->
+      let behind = Sync.Store.recordsAfter(p.sent)
+      let lag = if behind == 0 then "up to date" else $"{display(behind)} behind"
+
+      let seen =
+        if now - p.seenAt < 60 then
+          "just now"
+        else
+          $"{Sync.Client.span(now - p.seenAt)} ago"
+
+      printLine($"{p.name}\t{p.person}\t{String.first(p.id, 8)}\t{lag}\t{seen}"))
+
+    state
+
+
+let executeOff(state: AppState): AppState =
+  match Sync.Client.link() with
+  | None ->
+    Stderr.ok("sync is already off.")
+    state
+  | Some(l) ->
+    let _ = Sync.Client.off()
+    printOk($"stopped syncing with {l.hub}; what was synced stays.")
+    state
+
+
+let executeWatch(state: AppState): AppState =
+  match Sync.Client.link() with
+  | None ->
+    printError("sync is off: `dark sync add <url>` first.")
+    failed(state)
+  | Some(_) ->
+    match Sync.Client.watch() with
+    | Ok(_) -> state
+    | Error(e) ->
+      printError($"couldn't watch: {e}")
+      failed(state)
+
+
+let execute(state: AppState, args: List<String>): AppState =
+  match args with
+  | [] -> executeStatus(state)
+  | ["status"] -> executeStatus(state)
+  | ["add", url] -> executeAdd(state, url)
+  | ["now"] ->
+    match Sync.Client.link() with
+    | Some(_) -> syncNow(state)
+    | None ->
+      printError("sync is off: `dark sync add <url>` first.")
+      failed(state)
+  | ["off"] -> executeOff(state)
+  | ["watch"] -> executeWatch(state)
+  | ["log"] -> executeLog(state)
+  | ["inbox"] -> executeInbox(state)
+  | ["inbox", "--json"] -> executeInbox(state)
+  | ["stores"] -> executeStores(state)
+  | ["export", path] -> executeExport(state, path)
+  | ["import", path] -> executeImport(state, path)
+  | ["serve", ...rest] -> executeServe(state, rest)
+  | ["token", "new", person] -> executeTokenNew(state, person, Reach.ReadWrite)
+  | ["token", "new", person, "--read-only"] -> executeTokenNew(state, person, Reach.ReadOnly)
+  | ["token", "new", "--read-only", person] -> executeTokenNew(state, person, Reach.ReadOnly)
+  | ["token", "list"] -> executeTokenList(state)
+  | ["token", "revoke", which] -> executeTokenRevoke(state, which)
+  | _ ->
+    printError($"""`dark sync {String.join(args, " ")}` isn't a form of this command.""")
+    printHint("`dark help sync` lists them.")
+    failed(state)
+
+
+let help(_state: AppState): String =
+  [ ""
+    "  dark sync                    how sync stands"
+    "  dark sync add <url>          sync with the hub at <url>; asks for its token"
+    "  dark sync now                sync once, now"
+    "  dark sync off                stop; what was synced stays"
+    "  dark sync watch              what `add` starts in the background"
+    "  dark sync log                what sync did lately"
+    "  dark sync inbox [--json]     what the background sync did that you should hear"
+    ""
+    "  Every machine syncs through one hub, never with each other. Your drafts go"
+    "  only to your own machines; what you commit goes to everyone. A name changed"
+    "  on two machines is kept at the newer version and recorded on both:"
+    "  `dark conflicts` shows both sides, and settling it on one settles it on all."
+    "  The hub is plain http:// on a tailnet (*.ts.net, 100.64.0.0/10), https://"
+    "  elsewhere."
+    ""
+    "  dark sync export <file>    write everything this store holds but its seed"
+    "  dark sync import <file>    take what another store exported"
+    ""
+    "  dark sync serve [--bind <a>] [--port <n>]   be the hub (port 7750 unless told)"
+    "  dark sync token new <person> [--read-only]  a token for the hub, printed once"
+    "  dark sync token list | revoke <id or person>"
+    "  dark sync stores                            on the hub: each store, how far behind"
+    ""
+    "  Carrying changes on a file: `export` on one store, `import` on the other."
+    "  Importing the same file twice changes nothing. A name changed on both is"
+    "  kept at the newer version and recorded; `dark conflicts` shows both sides."
+    "" ]
+  |> String.join("\n")
+
+
+let complete(_state: AppState, args: List<String>): List<Completion.CompletionItem> =
+  match args with
+  | [] ->
+    [ "status"
+      "add"
+      "now"
+      "off"
+      "watch"
+      "log"
+      "inbox"
+      "export"
+      "import"
+      "serve"
+      "stores"
+      "token" ]
+    |> List.map(Completion.simple)
+  | ["token"] -> [ "new", "list", "revoke" ] |> List.map(Completion.simple)
+  | _ -> []

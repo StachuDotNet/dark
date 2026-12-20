@@ -692,6 +692,13 @@ module Type =
     let conflict = p [ "SCM"; "Conflicts" ] "Conflict"
     let candidate = p [ "SCM"; "Conflicts" ] "Candidate"
 
+  /// What `syncApply` is asked and answers.
+  module Sync =
+    let private p addl = p ("Sync" :: "Store" :: addl)
+    let changes = p [] "Changes"
+    let applied = p [] "Applied"
+    let failure = p [] "Failure"
+
 
 /// Traits are their own item kind.
 module Trait =

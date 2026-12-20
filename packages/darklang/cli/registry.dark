@@ -235,8 +235,8 @@ module Registry =
 
   let acceptsReview(): Accepts.Accepts =
     Accepts.subcommands(
-      [ ("html", Accepts.upTo(1, [])), ("walk", Accepts.upTo(1, [])) ],
-      Accepts.upTo(1, [ "--json" ]))
+      [ ("html", Accepts.upTo(1, [])), ("walk", Accepts.upTo(1, [ "--all" ])) ],
+      Accepts.upTo(1, [ "--json", "--all" ]))
 
 
   let acceptsResolve(): Accepts.Accepts =
@@ -256,6 +256,23 @@ module Registry =
 
   let acceptsUndeprecate(): Accepts.Accepts =
     Accepts.between(1, 2, [ "-y", "--yes" ])
+
+
+  let acceptsSync(): Accepts.Accepts =
+    Accepts.subcommands(
+      [ ("status", Accepts.nothing())
+        ("add", Accepts.between(1, 1, []))
+        ("now", Accepts.nothing())
+        ("off", Accepts.nothing())
+        ("watch", Accepts.nothing())
+        ("log", Accepts.nothing())
+        ("inbox", Accepts.flagsOnly([ "--json" ]))
+        ("stores", Accepts.nothing())
+        ("export", Accepts.between(1, 1, []))
+        ("import", Accepts.between(1, 1, []))
+        ("serve", Accepts.withValues([ "--bind", "--port" ], Accepts.nothing()))
+        ("token", Accepts.between(1, 2, [ "--read-only" ])) ],
+      Accepts.nothing())
 
 
   let acceptsBackups(): Accepts.Accepts =
@@ -909,6 +926,15 @@ module Registry =
         Backups.complete)
 
       (
+        "sync",
+        "Keep this store in step with your other machines through one hub",
+        [],
+        acceptsSync,
+        Sync.execute,
+        Sync.help,
+        Sync.complete)
+
+      (
         "builtins",
         "List all builtin functions and values",
         [],
@@ -1281,7 +1307,8 @@ module Registry =
           "conflicts"
           "constraints"
           "ack"
-          "ops" ])
+          "ops"
+          "sync" ])
 
       (
         "Branches",
@@ -1632,7 +1659,11 @@ module Registry =
       "secrets reveal"
       "secrets copy"
       // Capturing this command would block the page until Ctrl+C.
-      "serve" ]
+      "serve"
+      "sync serve"
+      "sync watch"
+      // Reads the hub's token from stdin.
+      "sync add" ]
 
 
   /// Full-screen TUIs. Capturing one dumps its alternate-screen escapes into a pane, so the bar

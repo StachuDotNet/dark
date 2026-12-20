@@ -154,12 +154,11 @@ let private refuseToOpen
 /// would stamp it as this build's. Nothing is backed up or changed.
 let private refuseNewer (why : string) : 'a =
   let e = System.Console.Error
-  e.WriteLine ""
-  e.WriteLine "dark has not opened your store: a newer dark has used it."
-  e.WriteLine $"  {why}"
-  e.WriteLine ""
   e.WriteLine
-    "Nothing was changed. Use the newer dark, or get it from https://github.com/darklang/dark/releases"
+    "error: a newer dark has used your store, so this dark has not opened it."
+  e.WriteLine $"  {why}; nothing was changed."
+  e.WriteLine
+    "  hint: use the newer dark, or get it from https://github.com/darklang/dark/releases"
   exit 3
 
 
@@ -206,6 +205,35 @@ let private refuseIfUnreadable (dbPath : string) : unit =
     cmd.ExecuteScalar() |> ignore<obj>
   with e when isUnreadableStore e ->
     refuseUnreadable dbPath e
+
+/// A dark from before the stable release made the store, and nothing carries one across. Nothing
+/// is backed up or changed: say how to start a fresh one.
+let private refusePreStable (dbPath : string) : 'a =
+  let e = System.Console.Error
+  let aside =
+    System.IO.Path.Combine(System.IO.Path.GetDirectoryName dbPath, "pre-stable")
+  e.WriteLine
+    "error: a pre-stable dark made your store, so this dark has not opened it."
+  e.WriteLine "  Nothing was changed, and the dark that made it still opens it."
+  e.WriteLine "  hint: to start fresh with this dark, move the store aside:"
+  e.WriteLine $"  mkdir '{aside}' && mv '{dbPath}'* '{aside}/'"
+  exit 3
+
+
+/// A dark from before the stable release made the store, in a shape this one can't take up. The
+/// store is already back as it was: say so, and how to start a fresh one.
+let private refuseTooOld (dbPath : string) (backup : string) (reason : string) : 'a =
+  let e = System.Console.Error
+  let aside =
+    System.IO.Path.Combine(System.IO.Path.GetDirectoryName dbPath, "pre-stable")
+  e.WriteLine
+    "error: an older dark made your store, and this dark can't upgrade one that old."
+  e.WriteLine "  Your store is as it was, and the dark that made it still opens it."
+  e.WriteLine $"  A copy of it is at {backup}"
+  e.WriteLine "  hint: to start fresh with this dark, move the store aside:"
+  e.WriteLine $"  mkdir '{aside}' && mv '{dbPath}'* '{aside}/'"
+  e.WriteLine $"  ({(reason.Split '\n' |> Array.head).Trim()})"
+  exit 3
 
 
 /// One dark at a time through an upgrade; see `LibDB.UpgradeLock`.
@@ -268,54 +296,34 @@ let private reseedFromEmbedded (dbPath : string) : bool * List<HeldBinding> =
         //
         // Against the LEDGER, not against this seed: comparing against the current seed alone would
         // call the entire previous package set locally authored.
-        //
-        // `extract` runs before migrations, so on an older store this table does not exist yet and
-        // every query against it is a startup crash. Declaring it here is the only place that can
-        // be true of both a fresh store and one that predates the ledger.
         let held : List<HeldBinding> =
           if pending = 0 then
             []
           else
-            use ensure = conn.CreateCommand()
-            ensure.CommandText <-
-              "CREATE TABLE IF NOT EXISTS seed_ops (op_id TEXT PRIMARY KEY) WITHOUT ROWID"
+            use mine = conn.CreateCommand()
+            mine.CommandText <-
+              $"SELECT owner, modules, name, item_type, item_hash, source
+               FROM locations
+               WHERE live = 1 AND item_hash <> '' AND branch_id = '{string LibExecution.ProgramTypes.BranchId.Main}'
+                 AND op_id NOT IN (SELECT op_id FROM seed_ops)"
             Telemetry.count "sql.seed"
-            ensure.ExecuteNonQuery() |> ignore<int>
-
-            use ledger = conn.CreateCommand()
-            ledger.CommandText <- "SELECT COUNT(*) FROM seed_ops"
-            Telemetry.count "sql.seed"
-            let known = ledger.ExecuteScalar() |> string |> int
-
-            if known = 0 then
-              // First run on a store that predates the ledger: nothing here can say which ops came
-              // from a build, so claim none rather than guess. Every upgrade after this has provenance.
-              []
-            else
-              use mine = conn.CreateCommand()
-              mine.CommandText <-
-                $"SELECT owner, modules, name, item_type, item_hash, source
-                 FROM locations
-                 WHERE live = 1 AND item_hash <> '' AND branch_id = '{string LibExecution.ProgramTypes.BranchId.Main}'
-                   AND op_id NOT IN (SELECT op_id FROM seed_ops)"
-              Telemetry.count "sql.seed"
-              use r = mine.ExecuteReader()
-              let rows =
-                [ while r.Read() do
-                    yield
-                      (r.GetString 0,
-                       r.GetString 1,
-                       r.GetString 2,
-                       r.GetString 3,
-                       r.GetString 4,
-                       r.GetString 5) ]
-              r.Close()
-              rows
+            use r = mine.ExecuteReader()
+            let rows =
+              [ while r.Read() do
+                  yield
+                    (r.GetString 0,
+                     r.GetString 1,
+                     r.GetString 2,
+                     r.GetString 3,
+                     r.GetString 4,
+                     r.GetString 5) ]
+            r.Close()
+            rows
 
         let toppedUp =
           try
             if pending > 0 then
-              // Record what THIS seed carries, whichever branch ran above.
+              // Record what THIS seed carries.
               use remember = conn.CreateCommand()
               remember.CommandText <-
                 "ATTACH DATABASE $seed AS seed2;
@@ -397,19 +405,24 @@ let inline private timed (label : string) (f : unit -> 'a) : 'a * (string * int6
 let private stampTable =
   "CREATE TABLE IF NOT EXISTS store_stamp_v0 (id INTEGER PRIMARY KEY CHECK (id = 0), build TEXT NOT NULL)"
 
+/// Only reads: a store this build then refuses is left exactly as it was.
 let private storeStamp (dbPath : string) : string option =
   try
     use conn = LibDB.Sqlite.openConnection ($"Data Source={dbPath}")
-    use cmd = conn.CreateCommand()
-    cmd.CommandText <- stampTable
-    Telemetry.count "sql.seed"
-    cmd.ExecuteNonQuery() |> ignore<int>
-    use read = conn.CreateCommand()
-    read.CommandText <- "SELECT build FROM store_stamp_v0 WHERE id = 0"
-    Telemetry.count "sql.seed"
-    match read.ExecuteScalar() with
+    let scalar (sql : string) =
+      use cmd = conn.CreateCommand()
+      cmd.CommandText <- sql
+      Telemetry.count "sql.seed"
+      cmd.ExecuteScalar()
+    match
+      scalar
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'store_stamp_v0'"
+    with
     | null -> None
-    | v -> Some(string v)
+    | _ ->
+      match scalar "SELECT build FROM store_stamp_v0 WHERE id = 0" with
+      | null -> None
+      | v -> Some(string v)
   with _ ->
     None // an unreadable store is not one we should claim is up to date
 
@@ -441,7 +454,7 @@ let extract (store : Prelude.Store) : Extracted =
     // Asked ONCE, and it decides everything below.
     //
     // The stamp says which build last reconciled this store with its own embedded seed. The
-    // schema, the release steps and the seed are all fixed per binary, so a store this same
+    // schema and the seed are both fixed per binary, so a store this same
     // build has already reconciled cannot need any of them again -- and nothing outside can
     // create that need, because an older binary running here records ITS hash and we come back
     // and do the work. Without this guard every command would pay for the schema pass.
@@ -452,22 +465,19 @@ let extract (store : Prelude.Store) : Extracted =
     let reconciled =
       build <> "dev" && File.Exists(dbPath) && storeStamp dbPath = Some build
 
-    // An EXISTING store keeps whatever shape the seed it was born from had: the schema never runs
-    // against it, so a table or column added since is simply absent, and the top-up below is the first
-    // thing to trip over it -- as a raw SQLite error ("table locations has no column named previous"),
-    // on a store that is otherwise fine. Bring the shape forward first, in the order the statements
-    // require.
-    //
-    // In this order, and each one only if the one before it worked: back up, run the steps, top up,
-    // stamp. A step that fails stops dark here (`refuseToOpen`), unstamped, so the next start tries
-    // again; carrying on would run every command against a half-upgraded store.
+    // An EXISTING store opened by another build: refuse it if its tables or packages are in a
+    // shape this build does not read, then in this order, each only if the one before it worked:
+    // back up, add the tables this build has and the store lacks, top up, stamp.
     let upgradeTimings, locallyAuthored =
       if File.Exists(dbPath) && not reconciled then
         refuseIfUnreadable dbPath
         use _upgrading = upgradeLock dbPath
         // Another dark may have done all of this while this one waited for the lock.
         if not (build <> "dev" && storeStamp dbPath = Some build) then
-          LibDB.Releases.newerStore store |> Option.iter refuseNewer
+          match LibDB.Releases.refusal store with
+          | Some LibDB.Releases.PreStable -> refusePreStable dbPath
+          | Some(LibDB.Releases.Newer why) -> refuseNewer why
+          | None -> ()
 
           let backup =
             match backupBeforeUpgrade dbPath build with
@@ -479,34 +489,50 @@ let extract (store : Prelude.Store) : Extracted =
                 "the backup taken before upgrading failed"
                 reason
 
+          let preStable =
+            Option.isNone (LibDB.Releases.storedSchema store)
+            && not (LibDB.Releases.isFresh store)
           let schemaTimings =
             try
               match embeddedSchema () with
               | Some sql ->
-                let (_ : Option<string>), reset =
-                  timed "extract.reset" (fun () ->
-                    LibDB.Releases.resetIfOlderShape store)
-                let (), schema =
+                // Tables first, so every table a step names exists; then the steps, the only
+                // thing that changes a table already there; then the indexes, which may name a
+                // column a step just added.
+                let (), tables =
                   timed "extract.schema" (fun () ->
-                    LibDB.Releases.applySchemaTables store sql)
+                    LibDB.StoreSchema.applyTables store sql)
                 let (), releases =
                   timed "extract.releases" (fun () ->
+                    if preStable then LibDB.Releases.adopt store sql
                     LibDB.Releases.runPending store
-                    LibDB.Releases.recordFormat store)
+                    LibDB.Seed.upgradeBlobFormat
+                      store
+                      System.Console.Error.WriteLine
+                    |> ignore<int>
+                    // derived data that doesn't read in this build is rebuilt, not a failure later
+                    if not (LibDB.Seed.projectionsRead store) then
+                      LibDB.Seed.rebuildProjections store |> ignore<int64>
+                      System.Console.Error.WriteLine
+                        "  upgrade: rebuilt the store's projections from its ops, since some didn't read in this build")
                 let (), indexes =
                   timed "extract.indexes" (fun () ->
-                    LibDB.Releases.applySchemaIndexes store sql)
-                [ reset; schema; releases; indexes ]
+                    LibDB.StoreSchema.applyIndexes store sql)
+                // only a missing step leaves them apart, which the persisted-formats test catches
+                LibDB.StoreSchema.mismatch store sql
+                |> Option.iter (fun reason ->
+                  failwith $"its tables don't match this dark's: {reason}")
+                [ tables; releases; indexes ]
               | None -> []
-            with
-            | LibDB.Releases.StepFailed(step, inner) ->
-              refuseToOpen dbPath (Some backup) $"release step: {step}" inner.Message
-            | e ->
-              refuseToOpen
-                dbPath
-                (Some backup)
-                "bringing the store's tables up to date"
-                e.Message
+            with e ->
+              if preStable && Result.isOk (LibDB.StoreBackups.putBack dbPath backup) then
+                refuseTooOld dbPath backup e.Message
+              else
+                refuseToOpen
+                  dbPath
+                  (Some backup)
+                  "bringing the store's tables up to date"
+                  e.Message
 
           // Top up an existing store with this binary's own package code (see
           // `reseedFromEmbedded`: additive, content-addressed), then `growIfNeeded` folds
@@ -549,8 +575,7 @@ let extract (store : Prelude.Store) : Extracted =
           use conn = LibDB.Sqlite.openConnection ($"Data Source={dbPath}")
           use cmd = conn.CreateCommand()
           cmd.CommandText <-
-            "CREATE TABLE IF NOT EXISTS seed_ops (op_id TEXT PRIMARY KEY) WITHOUT ROWID;
-             INSERT OR IGNORE INTO seed_ops (op_id) SELECT id FROM package_ops;"
+            "INSERT OR IGNORE INTO seed_ops (op_id) SELECT id FROM package_ops;"
           Telemetry.count "sql.seed"
           cmd.ExecuteNonQuery() |> ignore<int>
         with e ->

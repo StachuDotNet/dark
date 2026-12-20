@@ -52,6 +52,8 @@ type Filter =
   /// One row whose `ts` sorts after everything in the log: its latest stamp plus a second, or now
   /// for an empty log.
   | NextStamp
+  /// Which of these ops a branch holds: ids only.
+  | IdsOn of branchId : PT.BranchId * ids : List<string>
 
 
 /// One op row. `ts` is the authoring stamp (`origin_ts`), or when the op landed here (`created_at`)
@@ -189,6 +191,13 @@ let private shape (store : Store) (f : Filter) : Shape =
       "FROM package_ops WHERE branch_id = @b"
       "ORDER BY origin_ts, rowid"
       [ branchParam PT.BranchId.Main ]
+
+  | IdsOn(b, ids) ->
+    s
+      "id"
+      "FROM package_ops WHERE branch_id = @b AND id IN (SELECT value FROM json_each(@ids))"
+      "ORDER BY id"
+      [ branchParam b; "ids", Sql.string (jsonStrings ids) ]
 
   | NextStamp -> Exception.raiseInternal "a stamp case has no row shape" []
 
