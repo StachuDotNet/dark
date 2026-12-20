@@ -98,7 +98,8 @@ containers up.
 ## Backups
 
 Put a store or the hub back with `dark backups restore`: the restored store takes a new
-`instance.id`, so the other side meets it as new and both send all they hold. A file copied over `data.db` keeps the old id, and the other side would trust cursors
+`instance.id`, so the other side meets it as new and both send all they hold. The hub it syncs
+through and what the person granted or turned off stay as they are now, not as the backup had them. A file copied over `data.db` keeps the old id, and the other side would trust cursors
 from after the copy was taken.
 
 ## Where things are

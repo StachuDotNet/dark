@@ -43,6 +43,20 @@ gate_backups_restore() {
   want "and the fn is back" "^4242$" "$(x eval 'BK.T.kept()' | tail -1)"
   want "and the wiped store was put aside, not lost" "pre-restore" "$(x backups)"
 
+  echo "== a restore brings back no permission turned off since"
+  x permissions allow "file read '/tmp/revoked-rule'" > /dev/null
+  x config set http.private on > /dev/null
+  x backups now > /dev/null
+  granted=$(x backups | grep -oE 'data\.db\.manual-[0-9TZ]+(-[0-9]+)?' | head -1)
+  x permissions remove "file read '/tmp/revoked-rule'" > /dev/null
+  x config unset http.private > /dev/null
+  x config set http.loopback on > /dev/null
+  want "the store from before is restored" "^restored $granted" "$(x backups restore "$granted" -y)"
+  want "private addresses stay closed" "not set" "$(x config get http.private)"
+  want "what was turned on since stays on" "= on" "$(x config get http.loopback)"
+  rules=$(x permissions)
+  if grep -q revoked-rule <<<"$rules"; then bad "the rule stays removed" "$rules"; else ok "the rule stays removed"; fi
+
   echo "== a store that can't be read says so and names the newest backup"
   # garbled header: SQLite's "file is not a database". The printed command puts the backup back.
   # checkpointed first, or SQLite reads page 1 from the WAL and never sees the garbling.

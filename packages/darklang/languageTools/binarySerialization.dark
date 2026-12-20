@@ -73,17 +73,17 @@ let readDecimal(b: Bytes, at: Int64): (Decimal * Int64) =
 /// .NET's Guid byte order: the first three groups little-endian, the last two as written.
 let writeUuid(out: List<Bytes>, u: Uuid): List<Bytes> =
   let hex = String.replaceAll(display(u), "-", "")
-  let raw = Base16.decode(hex) |> Result.withDefault(Builtin.bytesFromList([]))
-  let at = fun i -> Builtin.bytesGetAt(raw, i) |> Option.withDefault(0)
+  let raw = Base16.decode(hex) |> Result.withDefault(Bytes.empty)
+  let at = fun i -> Bytes.__at(raw, i) |> Option.withDefault(0)
   let order = [ 3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15 ]
-  Binary.Write.bytes(out, Builtin.bytesFromList(List.map(order, at)))
+  Binary.Write.bytes(out, Bytes.fromList(List.map(order, at)))
 
 
 let readUuid(b: Bytes, at: Int64): (Option<Uuid> * Int64) =
   let (raw, next) = Binary.Read.bytes(b, at, 16)
-  let byteAt = fun i -> Builtin.bytesGetAt(raw, i) |> Option.withDefault(0)
+  let byteAt = fun i -> Bytes.__at(raw, i) |> Option.withDefault(0)
   let hex = fun indexes ->
-    String.toLowercase(Base16.encode(Builtin.bytesFromList(List.map(indexes, byteAt))))
+    String.toLowercase(Base16.encode(Bytes.fromList(List.map(indexes, byteAt))))
 
   let text =
     String.join(
@@ -124,7 +124,7 @@ module Hash =
 
 
   let read(b: Bytes, at: Int64): (ProgramTypes.Hash * Int64) =
-    match Builtin.bytesGetAt(b, at) with
+    match Bytes.__at(b, at) with
     | Some(1) ->
       let (raw, next) = Binary.Read.bytes(b, at + 1, 32)
       (ProgramTypes.Hash.Hash(String.toLowercase(Base16.encode(raw))), next)
