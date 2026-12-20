@@ -125,5 +125,6 @@ if (( outMb > maxMb )); then
   exit 1
 fi
 
-printf '{"file":"data.db"}\n' > "$(dirname "$OUT")/store.json"
+cp "$ROOT/backend/src/LibExecution/package-ref-hashes.txt" "$(dirname "$OUT")/"
+printf '{"file":"data.db","refs":"package-ref-hashes.txt"}\n' > "$(dirname "$OUT")/store.json"
 echo "wrote $OUT ($(du -h "$OUT" | cut -f1)) .br ($(du -h "$OUT.br" | cut -f1)) and .gz ($(du -h "$OUT.gz" | cut -f1)); config_v0 empty, no sync credentials in bytes"

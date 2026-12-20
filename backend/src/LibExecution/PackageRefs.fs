@@ -25,7 +25,7 @@ module LibExecution.PackageRefs
 
 open Prelude
 
-let private parseLines (lines : string seq) =
+let parseLines (lines : string seq) : Map<string, string> =
   lines
   |> Seq.choose (fun line ->
     let line = line.Trim()

@@ -47,6 +47,10 @@ The site is built one way, AOT; the publish refuses `RunAOTCompilation=false`. A
 assemblies stay interpreted in the AOT build; interpreting the BCL wholesale asserts when compiled
 F# generics call into it. `InvariantGlobalization` drops ICU.
 
+The store brings its own `package-ref-hashes.txt`, the hashes of the packages the runtime calls
+(the CLI's entry point is one), so a runtime opens any store whose packages alone differ:
+`build.sh --store-only` is enough after a package change.
+
 ## Keeping a tab's work
 
 The store lives under `/.darklang` in emscripten's in-memory filesystem. The worker keeps a copy in

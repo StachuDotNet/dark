@@ -274,9 +274,10 @@ async function boot({ base, fresh, back }) {
   await actOnAddress(fresh, back);
   const restored = await restore();
   post({ status: restored ? "loading your work from this browser" : "loading the package store" });
-  // store.json names the store file.
+  // store.json names the store file, and the hashes of the packages the runtime calls in it.
   const manifest = await (await fetch(new URL("store.json", base))).json();
-  await dotnetExports.Boot(new URL(manifest.file, base).href);
+  const refs = await (await fetch(new URL(manifest.refs, base))).text();
+  await dotnetExports.Boot(new URL(manifest.file, base).href, refs);
   await keepSaving(restored);
   return { restored: restoreOutcome, notice };
 }

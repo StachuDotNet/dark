@@ -18,7 +18,7 @@ public static partial class Exports
     [JSExport] public static void SetTerminalSize(int cols, int rows) => Browser.SetTerminalSize(cols, rows);
     [JSExport] public static void SetEnv(string name, string value) => Cli.SetEnv(name, value);
     [JSExport] public static string RestoreOutcome() => Cli.RestoreOutcome();
-    [JSExport] public static System.Threading.Tasks.Task Boot(string storeUrl) => Cli.Boot(storeUrl);
+    [JSExport] public static System.Threading.Tasks.Task Boot(string storeUrl, string refs) => Cli.Boot(storeUrl, refs);
 
     [JSExport]
     public static System.Threading.Tasks.Task<int> RunCli([JSMarshalAs<JSType.Array<JSType.String>>] string[] args) => Cli.RunCli(args);

@@ -305,7 +305,8 @@ module BrowserBuiltins =
   module NR = LibExecution.RuntimeTypes.NameResolution
   module Pending = LibExecution.Pending
   module Dval = LibExecution.Dval
-  let private fns : List<BuiltInFn> =
+  // A function, so the package refs in it are looked up after Boot has the store's hashes.
+  let private fns () : List<BuiltInFn> =
     [ { name = fn "syscallPoll" 0
         typeParams = []
         parameters =
@@ -491,7 +492,7 @@ module BrowserBuiltins =
         callEffects = set [ Effect.Stdin; Effect.PackageRead; Effect.Raise ]
         deprecated = NotDeprecated } ]
 
-  let builtins () : Builtins = Builtin.make [] fns
+  let builtins () : Builtins = Builtin.make [] (fns ())
 
 
 
@@ -696,9 +697,14 @@ module Cli =
   /// When the page has put back a store from the browser's own storage (`site.js`, `restore`), that
   /// store is used instead of the shipped one: as it is, when this build reconciled it, or brought
   /// up to this build first when an older one saved it.
-  let Boot (storeUrl : string) : Task =
+  ///
+  /// <param refs> is the store's `package-ref-hashes.txt`: the runtime finds the package items it
+  /// calls by the hashes the store has them under, so one runtime can open any store whose
+  /// packages alone differ.
+  let Boot (storeUrl : string, refs : string) : Task =
     task {
       if not booted then
+        PackageRefs.setHashes (PackageRefs.parseLines (refs.Split '\n'))
         let dbPath = store.path
         // Nothing else writes the store before Boot, so a store already here is one the page put back.
         if IO.File.Exists dbPath then
