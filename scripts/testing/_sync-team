@@ -1,64 +1,89 @@
 # shellcheck shell=bash
-# Sourced by the sync scripts: a hub and people, each a container with its own store and its own
-# dark, on one network in a tailnet range, syncing for real. Needs docker and `team-bench:1`.
+# Sourced by the sync scripts, in the dev container: a hub and people, each with a home directory,
+# a store and a dark of their own, syncing for real over 127.0.0.1.
 #
-#   team <work-dir> <net-name> <subnet /24 prefix> <dark> [<newer-dark>]
-#   person <who> <ip>          a container; its dark is <dark> until `upgrade <who>`
-#   d <who> <args...>          dark in <who>'s container, colours stripped
-#   serve / stopHub            the hub's `dark sync serve` on port 7750
+#   team <name> <port> <dark> [<newer-dark>]   starts over in rundir/<name>/run; the hub's port
+#   person <who>               a home; its dark is <dark> until `upgrade <who>`
+#   d <who> <args...>          dark as <who>, colours stripped; `out` the same, stdout only
+#   as <who> <command...>      any command, with <who>'s HOME and nothing else from here
+#   serve / stopHub            the hub's `dark sync serve`
 #   join <who> [<person>]      a token for <person> (default <who>), then `dark sync add`
 #   joinOnMain <who> [<person>] the same, then `switch main`: `add` goes to the person's root
+#   quiet <who>                stops the background sync, as if it was never meant to run
+#   away <who> / back <who>    the hub refuses <who>'s connections, until `back`
 #   want / same / ok / bad     checks; `report` prints the tally and fails on any FAIL
 
 team() {
-  W=$(readlink -m "$1"); NET=$2; SUB=$3; P=$NET; IMG=team-bench:1; ME="$(id -u):$(id -g)"
-  PEOPLE=()
-  trap teamDown EXIT
-  teamDown
-  docker run --rm -v "$(dirname "$W"):/p" alpine:3.22 rm -rf "/p/$(basename "$W")" >/dev/null 2>&1
+  RUNDIR=$(readlink -f rundir); PORT=$2
+  W="$RUNDIR/${1:?}/run"
+  if curl -s -o /dev/null "http://127.0.0.1:$PORT/health"; then
+    echo "something already listens on port $PORT: is this script running twice?" >&2; exit 1
+  fi
+  # the last run's stores, and nothing that a link leads to
+  [[ "$RUNDIR" == */rundir && "$(readlink -m "$W")" == "$W" ]] || { echo "$W isn't a plain directory under rundir" >&2; exit 1; }
+  rm -rf -- "$W"
   mkdir -p "$W/bin"
-  cp "$(readlink -f "$4")" "$W/bin/old"
-  [[ -n "${5:-}" ]] && cp "$(readlink -f "$5")" "$W/bin/new"
-  docker network create --subnet "$SUB.0/24" "$NET" >/dev/null
+  cp "$3" "$W/bin/old"
+  if [[ -n "${4:-}" ]]; then cp "$4" "$W/bin/new"; fi
   pass=0; fail=0
+  trap teamDown EXIT
 }
 
-teamDown() {
-  docker rm -f $(docker ps -aq --filter "name=^$P-") >/dev/null 2>&1 || true
-  docker network rm "$NET" >/dev/null 2>&1 || true
+# running <who> [<pattern>]: <who>'s dark processes, or everyone's for "", each with its arguments. By
+# the file it runs, as dark names its process itself.
+running() {
+  local pid exe args
+  for pid in $(pgrep dark || true); do
+    exe=$(readlink "/proc/$pid/exe" || true)
+    # shellcheck disable=SC2053  # a pattern: any person's
+    [[ "$exe" == "$W"/${1:-*}/bin/dark* ]] || continue
+    args=$(tr '\0' ' ' < "/proc/$pid/cmdline" || true)
+    if [[ "$args" == *"${2:-}"* ]]; then echo "$pid $args"; fi
+  done 2>/dev/null
 }
+stop() {  # stop <who> [<pattern>] [<signal>]
+  local pids; pids=$(running "$1" "${2:-}" | cut -d' ' -f1)
+  # shellcheck disable=SC2086  # one argument a process
+  if [[ -n "$pids" ]]; then kill "-${3:-TERM}" $pids 2>/dev/null || true; fi
+}
+teamDown() { stop "" "" KILL; echo "stores: $W"; }
 
 person() {
-  mkdir -p "$W/$1/home"
-  docker run -d --init --memory 4g --cpus 4 --user "$ME" --name "$P-$1" --hostname "$1" \
-    --network "$NET" --ip "$2" -v "$W/$1:/work" -v "$W/bin:/bin-dark:ro" \
-    -e HOME=/work/home -w /work "$IMG" sleep infinity >/dev/null
-  docker exec "$P-$1" sh -c 'mkdir -p /work/bin && ln -sf /bin-dark/old /work/bin/dark'
-  PEOPLE+=("$1")
+  local home="$W/$1/home"
+  mkdir -p "$home"
+  [[ "$(readlink -f "$home")" == "$RUNDIR"/*/*/"$1"/home ]] || { echo "$home is outside rundir" >&2; exit 1; }
+  # a link of their own, so a process and the background sync it starts are known by path
+  mkdir "$W/$1/bin"; ln "$W/bin/old" "$W/$1/bin/dark"
+  as "$1" "$W/$1/bin/dark" eval 1 >/dev/null 2>&1 || true
+  [[ -f "$home/.darklang/data.db" ]] || { echo "$1's dark doesn't keep its store in $home" >&2; exit 1; }
+  # a daily copy is as big as the store, and when it's taken would vary from run to run
+  sq "$1" "INSERT OR REPLACE INTO config_v0 (key, value) VALUES ('backups.daily', 'off')"
 }
 
-upgrade() { docker exec "$P-$1" ln -sf /bin-dark/new /work/bin/dark; }
-d() { local who=$1; shift; docker exec -i "$P-$who" /work/bin/dark "$@" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' || true; }
-sq() { docker exec "$P-$1" sqlite3 /work/home/.darklang/data.db "$2"; }
+upgrade() { ln -f "$W/bin/new" "$W/$1/bin/dark"; }
+as() { local who=$1; shift; (cd "$W/$who" && exec env -i HOME="${AT:-$W/$who/home}" PATH="$PATH" "$@"); }
+plain() { sed 's/\x1b\[[0-9;]*m//g'; }
+d() { local who=$1; shift; as "$who" "$W/$who/bin/dark" "$@" 2>&1 | plain || true; }
+out() { local who=$1; shift; as "$who" "$W/$who/bin/dark" "$@" 2>/dev/null | plain || true; }
+sq() { sqlite3 "$W/$1/home/.darklang/data.db" "$2"; }
 
 serve() {
-  docker exec "$P-hub" sh -c "nohup /work/bin/dark sync serve --bind $SUB.10 >> /work/serve.log 2>&1 &"
-  local who=${PEOPLE[1]}
+  as hub nohup "$W/hub/bin/dark" sync serve --port "$PORT" >> "$W/hub/serve.log" 2>&1 < /dev/null &
+  disown  # so a script's `wait` isn't for the hub
   for _ in $(seq 120); do
-    docker exec "$P-$who" curl -sf "http://$SUB.10:7750/health" >/dev/null 2>&1 && return 0
+    curl -sf "http://127.0.0.1:$PORT/health" >/dev/null 2>&1 && return 0
     sleep 1
   done
   echo "the hub didn't come up"; tail -20 "$W/hub/serve.log"; exit 1
 }
-stopHub() { docker exec "$P-hub" sh -c 'pkill -f "[s]ync serve"; sleep 1'; }
+stopHub() { stop hub "sync serve"; sleep 1; }
 
 join() {  # join <who> [<person>]: what `dark sync add` said, run as `token new` printed it
   local said add
   # the token alone on stdout; the hints, with the command to run, on stderr
-  docker exec "$P-hub" sh -c "/work/bin/dark sync token new '${2:-$1}' 2>/work/said > /work/token"
-  cp "$W/hub/token" "$W/$1.tok"
-  said=$(sed 's/\x1b\[[0-9;]*m//g' "$W/hub/said")
-  add=$(grep -o 'dark sync add [^ ]*' <<<"$said" | head -1)
+  as hub "$W/hub/bin/dark" sync token new "${2:-$1}" 2> "$W/hub/said" > "$W/$1.tok"
+  said=$(plain < "$W/hub/said")
+  add=$(grep -o 'dark sync add [^ ;]*' <<<"$said" | head -1)
   [[ -n "$add" ]] || { echo "token new didn't say how to join: $said"; return 1; }
   # shellcheck disable=SC2086  # the printed command, word for word
   d "$1" ${add#dark } < "$W/$1.tok"
@@ -66,6 +91,16 @@ join() {  # join <who> [<person>]: what `dark sync add` said, run as `token new`
 
 # joins, then goes to main: where the scripts about main work
 joinOnMain() { join "$@"; d "$1" switch main >/dev/null; }
+
+quiet() {
+  stop "$1" "sync watch"
+  local pid="$W/$1/home/.darklang/sync/watch.pid"
+  if [[ -f "$pid" ]]; then mv "$pid" "$pid.was"; fi
+}
+away() { sed -i "s/127\.0\.0\.1:$PORT/127.0.0.1:1/" "$W/$1/home/.darklang/sync/link.json"; }
+back() { sed -i "s/127\.0\.0\.1:1\"/127.0.0.1:$PORT\"/" "$W/$1/home/.darklang/sync/link.json"; }
+# KiB over 127.0.0.1 so far, both ways
+wire() { awk '/ lo:/ {print int($2 / 1024)}' /proc/net/dev; }
 
 ok() { pass=$((pass+1)); printf '  ok   %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL %s\n       got: %s\n' "$1" "$(head -c 400 <<<"$2" | tr '\n' ' ')"; }

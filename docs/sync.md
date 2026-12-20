@@ -101,20 +101,20 @@ and the store refuses the hub, and the message names the side to update: the old
 lost while they wait, and once both run the same build, sync takes up from its cursors. Builds that
 differ only in their commit sync.
 
-`scripts/testing/sync-across-upgrade <dark> <newer-dark>` runs that end to end on the host: a hub
-and two people, each a container with its own store, sync; the hub and one person upgrade; the
+`scripts/testing/sync-across-upgrade <dark> <newer-dark>` runs that end to end: a hub
+and two people, each with a store of their own, sync; the hub and one person upgrade; the
 other is refused and loses nothing, then upgrades and catches up. `scripts/testing/build-newer-cli`
 makes the newer dark: this tree with one release step and one op tag more.
 
 ## Scenarios
 
-`scripts/testing/sync-scenarios <dark>` runs what a team meets, each store in a container of its
-own: two people editing one fn, an edit against a rename or a deprecation, one branch name made on
-two stores, drafts against commits, a store offline for a while, a sync killed half way or cut by
-the network, a hub that restarts, a revoked or wrong token, a machine that restarts, a large change,
+`scripts/testing/sync-scenarios <dark>` runs what a team meets, in the dev container, each
+person a home directory under `rundir/` with a store and a dark of its own: two people editing one fn, an edit against a rename or a deprecation, one branch name made on
+two stores, drafts against commits, a store offline for a while, a sync killed half way, a hub that
+goes silent half way, a hub that restarts, a revoked or wrong token, a machine that restarts, a large change,
 secrets and policy, a repeated sync, and a newcomer. Each ends with every store holding the same
 committed names at the same hashes. Name scenarios to run only those; `--keep` leaves the
-containers up.
+hub and the background syncs running. The stores stay in `rundir/` until the next run.
 
 `scripts/testing/root-scenarios <dark>` does the same for roots: joining, reading each other's roots,
 an agent's branch, merges made while someone was away, and a newcomer.
