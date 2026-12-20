@@ -19,6 +19,9 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="OriginTs.fs" />
+    <Compile Include="PackageItem.fs" />
+    <Compile Include="DependencyExtractor.fs" />
+    <Compile Include="StoreMirror.fs" />
     <Compile Include="Sqlite.fs" />
     <Compile Include="AppliedOps.fs" />
     <Compile Include="StoreBackups.fs" />
@@ -33,8 +36,6 @@
     <Compile Include="StoreHealth.fs" />
     <Compile Include="ItemLocation.fs" />
     <Compile Include="Purge.fs" />
-    <Compile Include="PackageItem.fs" />
-    <Compile Include="DependencyExtractor.fs" />
     <Compile Include="AstTransformer.fs" />
     <Compile Include="OpValidation.fs" />
     <Compile Include="ReferenceNamesContent.fs" />

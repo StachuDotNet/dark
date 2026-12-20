@@ -15,6 +15,23 @@ open LibExecution.ProgramTypes
 module PT = LibExecution.ProgramTypes
 module BS = LibSerialization.Binary.Serialization
 
+/// <param sql> with the branch's id, name and parent, in a transaction of its own: a write to the
+/// branch registry goes through `Sqlite.Transaction`, like every write of the store's truth.
+let private writeBranch
+  (store : Store)
+  (sql : string)
+  (id : PT.BranchId)
+  (name : string)
+  (parentId : PT.BranchId)
+  : unit =
+  Sql.executeTransactionSync
+    store
+    [ sql,
+      [ [ "id", Sql.string (string id)
+          "name", Sql.string name
+          "parent", Sql.string (string parentId) ] ] ]
+  |> ignore<List<int>>
+
 /// Create a branch off `parentId` (main for a top-level branch). The fork point is tracked PER
 /// NAME (branch_name_bases, recorded on authoring), not a whole-branch watermark, so there's no
 /// base column here. Idempotent on id.
@@ -30,15 +47,13 @@ let createBranch
   // Upsert: re-using an existing id REVIVES it (clears archived_at/merged_at), so an archived
   // branch re-created is active and visible again. Parent and name are first-write-wins, which
   // keeps branch identity stable.
-  Sql.query
+  writeBranch
     store
     "INSERT INTO branches (id, name, parent_id) VALUES (@id, @name, @parent)
      ON CONFLICT(id) DO UPDATE SET archived_at = NULL, merged_at = NULL"
-  |> Sql.parameters
-    [ "id", Sql.string (string id)
-      "name", Sql.string name
-      "parent", Sql.string (string parentId) ]
-  |> Sql.executeStatement
+    id
+    name
+    parentId
 
 /// Register a branch if it is new, and leave an existing row alone. Never revives: that is
 /// `createBranch`'s job, for the paths that mean it (a bundle arriving says the branch is alive
@@ -49,14 +64,12 @@ let registerIfNew
   (name : string)
   (parentId : PT.BranchId)
   : unit =
-  Sql.query
+  writeBranch
     store
     "INSERT OR IGNORE INTO branches (id, name, parent_id) VALUES (@id, @name, @parent)"
-  |> Sql.parameters
-    [ "id", Sql.string (string id)
-      "name", Sql.string name
-      "parent", Sql.string (string parentId) ]
-  |> Sql.executeStatement
+    id
+    name
+    parentId
 
 /// Merged or archived: finished, and not somewhere you can author. An op on a finished branch
 /// is stranded, with nothing left to merge it.
@@ -181,22 +194,17 @@ let private mintBranch
   // SQLite's write lock makes it atomic; the loser writes nothing and re-reads the winner.
   let id = PT.BranchId.Id(System.Guid.NewGuid())
 
-  let insert =
-    Sql.query
-      store
-      "INSERT INTO branches (id, name, parent_id)
-       SELECT @id, @name, @parent
-       WHERE NOT EXISTS (
-         SELECT 1 FROM branches
-         WHERE name = @name AND archived_at IS NULL AND merged_at IS NULL
-       )"
-    |> Sql.parameters
-      [ "id", Sql.string (string id)
-        "name", Sql.string name
-        "parent", Sql.string (string parentId) ]
-    |> Sql.executeStatement
-
-  insert
+  writeBranch
+    store
+    "INSERT INTO branches (id, name, parent_id)
+     SELECT @id, @name, @parent
+     WHERE NOT EXISTS (
+       SELECT 1 FROM branches
+       WHERE name = @name AND archived_at IS NULL AND merged_at IS NULL
+     )"
+    id
+    name
+    parentId
   let winner = liveIdForName store name
 
   match winner with

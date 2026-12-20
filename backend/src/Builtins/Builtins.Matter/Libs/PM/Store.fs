@@ -201,6 +201,66 @@ let fns () : List<BuiltInFn> =
       callEffects = Set.empty
       deprecated = NotDeprecated }
 
+    // The store's own files, read: the mirror's `log` and `pack` (`LibDB.StoreMirror`). File
+    // builtins refuse them as they refuse data.db; these carry PackageRead instead.
+    { name = fn "storeFileSize" 0
+      typeParams = []
+      parameters = [ Param.make "file" TString "log or pack" ]
+      returnType = TypeReference.result TInt64 TString
+      description =
+        "The size of one of the store's own files, <param file>: log or pack."
+      fn =
+        (function
+        | state, _, _, [| DString file |] ->
+          match LibDB.StoreMirror.fileSize state.store.path file with
+          | Ok size -> Dval.resultOk KTInt64 KTString (Dval.dint64 size)
+          | Error e -> Dval.resultError KTInt64 KTString (DString e)
+        | _ -> incorrectArgs ())
+      previewable = Impure
+      callEffects = set [ Effect.PackageRead ]
+      deprecated = NotDeprecated }
+
+    { name = fn "storeFileRead" 0
+      typeParams = []
+      parameters =
+        [ Param.make "file" TString "log or pack"
+          Param.make "offset" TInt64 ""
+          Param.make "length" TInt64 "" ]
+      returnType = TypeReference.result TBytes TString
+      description =
+        "<param length> bytes at <param offset> of one of the store's own files, <param file>: log or pack."
+      fn =
+        (function
+        | state, _, _, [| DString file; DInt64 offset; DInt64 length |] ->
+          match LibDB.StoreMirror.fileRead state.store.path file offset length with
+          | Ok bytes ->
+            Dval.resultOk KTBytes KTString (LibExecution.Bytes.newEphemeral bytes)
+          | Error e -> Dval.resultError KTBytes KTString (DString e)
+        | _ -> incorrectArgs ())
+      previewable = Impure
+      callEffects = set [ Effect.PackageRead ]
+      deprecated = NotDeprecated }
+
+    // `view`, the fold `Store.View` keeps beside the mirror's log, written by whoever folded it.
+    // Derived from the log and never read as truth, so it carries PackageRead like the reads.
+    { name = fn "storeFileReplace" 0
+      typeParams = []
+      parameters = [ Param.make "file" TString "view"; Param.make "bytes" TBytes "" ]
+      returnType = TypeReference.result TUnit TString
+      description =
+        "Replaces the store's own file <param file> (view) with <param bytes>, all at once."
+      fn =
+        (function
+        | state, _, _, [| DString file; DBytes bytes |] ->
+          LibExecution.Bytes.withBytes state bytes (fun b ->
+            match LibDB.StoreMirror.fileReplace state.store.path file b with
+            | Ok() -> Dval.resultOk KTUnit KTString DUnit
+            | Error e -> Dval.resultError KTUnit KTString (DString e))
+        | _ -> incorrectArgs ())
+      previewable = Impure
+      callEffects = set [ Effect.PackageRead ]
+      deprecated = NotDeprecated }
+
     // The store-change signal for a process that stays up (a TUI, `serve`, a daemon). See
     // `LibDB.Sqlite.DataVersion`: a counter that moves when a commit lands through any other
     // connection, so a host loop can ask "anything new?" for the cost of one pragma instead of
