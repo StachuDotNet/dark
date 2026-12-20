@@ -73,7 +73,7 @@ test readsAnOpLine =
           (
             true,
             "value:2222222222222222222222222222222222222222222222222222222222222222",
-            Store.Log.Blob.InPack(69, 126),
+            Store.Log.Place.InPack(69, 126),
             [ Store.Log.Dependency
                 { hash =
                     "1111111111111111111111111111111111111111111111111111111111111111"
@@ -90,7 +90,7 @@ test readsAnOpLine =
             "Tests.Mirror.seven",
             "fn:" + seven,
             "deprecated",
-            Store.Log.Blob.InRecord(0, 75)))) ])
+            Store.Log.Place.InRecord(0, 75)))) ])
 
 
 test readsTheOtherLines =
