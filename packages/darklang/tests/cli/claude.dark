@@ -1,0 +1,388 @@
+module Darklang.Cli.Tests.Claude
+
+// Tests for `dark claude`: how a shell line is read, what a call needs, and which grants cover it.
+
+module Shell =
+  let rewritten(line: String): Result<String, String> =
+    Cli.Claude.Shell.parse(line) |> Result.map(Cli.Claude.Shell.write)
+
+
+  test quotesAndEscapesBecomeTheirText =
+    rewritten("""grep -n "a b" 'c d' e\ f""")
+    |> Test.equal(Ok("grep -n 'a b' 'c d' 'e f'"))
+
+
+  test aQuoteInAWordCannotCloseTheQuoting =
+    rewritten("""echo "it's; rm x" """)
+    |> Test.equal(Ok("""echo 'it'\''s; rm x'"""))
+
+
+  test aDollarInSingleQuotesStaysText =
+    rewritten("echo '$HOME'") |> Test.equal(Ok("echo '$HOME'"))
+
+
+  test joinsAndRedirectsAreKept =
+    rewritten("a && b | c 2>&1 > out.txt; d 2>/dev/null")
+    |> Test.equal(Ok("a && b | c 2>&1 > out.txt ; d 2> /dev/null"))
+
+
+  test newlinesEndCommands = rewritten("a\nb\n\n") |> Test.equal(Ok("a ; b"))
+
+
+  test aBackslashJoinsLines = rewritten("a \\\n b") |> Test.equal(Ok("a b"))
+
+
+  test whatTheShellExpandsIsRefused =
+    [ "echo $(id)"
+      "echo `id`"
+      "echo $HOME"
+      "echo \"$HOME\""
+      "ls *.txt"
+      "cat {a,b}"
+      "cat ~/x"
+      "(a)"
+      "a &"
+      "cat <<EOF"
+      "cat <(id)"
+      "a >| b"
+      "a 2>&3"
+      "a # b"
+      "a 'b"
+      "a >"
+      "| a"
+      "a &&"
+      "" ]
+    |> List.filter(fun line -> Result.isOk(rewritten(line)))
+    |> Test.equal([])
+
+
+/// A machine with one link, `/work/out` to `/private`, and one folder Dark can't look into.
+let machine(): Cli.Claude.Hook.Machine =
+  Cli.Claude.Hook.Machine
+    { resolve =
+        (fun path ->
+           let path = Cli.Path.normalize(path)
+           if String.startsWith(path, "/hidden") then
+             Error($"Dark can't see {path}")
+           else
+             match String.stripPrefix(path, "/work/out") with
+             | Some(rest) -> Ok("/private" + rest)
+             | None -> Ok(path))
+      program =
+        (fun name ->
+           if String.startsWith(name, "/") then
+             Some(name)
+           else if name == "nosuch" then
+             None
+           else
+             Some("/usr/bin/" + name)) }
+
+
+let grant(rule: String): Cli.Claude.Grants.Grant =
+  Cli.Claude.Grants.Grant
+    { rule = rule, session = None, folder = None, branch = None, until = None }
+
+
+val work = [ "file read /work", "file write /work" ]
+
+
+let call(tool: String, input: List<(String * String)>): Cli.Claude.Hook.Call =
+  Cli.Claude.Hook.Call
+    { tool = tool
+      input =
+        AltJson.Json.Object(
+          input |> List.map(fun((k, v)) -> (k, AltJson.Json.String(v))))
+      caller =
+        Cli.Claude.Grants.Caller
+          { session = "s1", folder = "/work", branch = None } }
+
+
+let decide(
+  rules: List<String>,
+  tool: String,
+  input: List<(String * String)>)
+  : Cli.Claude.Hook.Verdict =
+  Cli.Claude.Hook.decide(machine(), List.map(rules, grant), call(tool, input))
+
+
+let allowed(
+  rules: List<String>,
+  tool: String,
+  input: List<(String * String)>)
+  : Bool =
+  match decide(rules, tool, input) with
+  | Allow(_) -> true
+  | _ -> false
+
+
+let runs(rules: List<String>, line: String): Bool =
+  allowed(rules, "Bash", [ ("command", line) ])
+
+
+module FileTools =
+  test nothingIsAllowedWithoutAGrant =
+    [ ("Read", "file_path")
+      ("Write", "file_path")
+      ("Edit", "file_path")
+      ("Grep", "path") ]
+    |> List.filter(fun((tool, name)) ->
+      allowed([], tool, [ (name, "/work/a") ]))
+    |> Test.equal([])
+
+
+  test aFolderGrantCoversWhatIsUnderIt =
+    [ "/work/a"
+      "/work"
+      "/work2/a"
+      "/work/../etc/passwd"
+      "/work/out/key"
+      "/hidden/a" ]
+    |> List.filter(fun path -> allowed(work, "Read", [ ("file_path", path) ]))
+    |> Test.equal([ "/work/a", "/work" ])
+
+
+  test writesNeverReachGitOrClaudeFolders =
+    [ "/work/a"
+      "/work/.git/hooks/pre-commit"
+      "/work/x/.claude/settings.json"
+      "/work/.GIT/config" ]
+    |> List.filter(fun path -> allowed(work, "Write", [ ("file_path", path) ]))
+    |> Test.equal([ "/work/a" ])
+
+
+  test noGrantReachesDarksOwnFolder =
+    [ "/home/me/.darklang/data.db", "/home/me/a" ]
+    |> List.filter(fun path ->
+      allowed([ "file read /", "file-read" ], "Read", [ ("file_path", path) ]))
+    |> Test.equal([ "/home/me/a" ])
+
+
+  test aGlobPatternStaysInItsFolder =
+    [ "*.md", "../*", "/etc/*" ]
+    |> List.filter(fun pattern ->
+      allowed(work, "Glob", [ ("pattern", pattern) ]))
+    |> Test.equal([ "*.md" ])
+
+
+  test anAccentedPathIsRefused =
+    allowed(work, "Read", [ ("file_path", "/work/café") ]) |> Test.equal(false)
+
+
+module Commands =
+  test commandsThatOnlyReadNeedOnlyTheirFiles =
+    [ "cat a b"
+      "ls -la"
+      "head -20 a | grep -n x | sort -u | uniq -c"
+      "grep -rn 'x y' ."
+      "sed -n 1,80p a"
+      "find . -name '*.md' -type f"
+      "cd sub && ls"
+      "git status --short"
+      "git diff HEAD -- a"
+      "git -C /work log --oneline -5"
+      "mkdir -p a/b && touch a/b/c"
+      "echo hi > a"
+      "dark claude trash a" ]
+    |> List.filter(fun line -> Bool.not(runs(work, line)))
+    |> Test.equal([])
+
+
+  test commandsThatReachFurtherAreRefused =
+    [ "cat /etc/passwd"
+      "cat out/key"
+      "cat a /etc/passwd"
+      "cd / && cat etc/passwd"
+      "cd /etc && ls"
+      "ls; cd /etc"
+      "echo hi > /etc/x"
+      "echo hi > .git/hooks/pre-commit"
+      "sort -o /etc/x a"
+      "sort --compress-program=sh a"
+      "find . -delete"
+      "find . -exec sh {} +"
+      "find /etc -name x"
+      "grep -f /etc/passwd a"
+      "grep -R x ."
+      "sed -i s/a/b/ a"
+      "sed -n 'w /etc/x' a"
+      "rg --pre sh x"
+      "uniq a b"
+      "git push"
+      "git diff --no-index /etc/passwd a"
+      "git diff ../../etc/passwd a"
+      "git -c core.pager=sh log"
+      "git log --output=/etc/x"
+      "python3 -c 1"
+      "env cat a"
+      "LD_PRELOAD=x cat a"
+      "./cat a"
+      "/work/cat a"
+      "nosuch"
+      "rm a"
+      "dark permissions allow all"
+      "dark claude allow all --everywhere"
+      "dark claude trash /etc"
+      "dark claude hook"
+      "dark eval 1"
+      "dark run Me.main"
+      "dark config set http.loopback on" ]
+    |> List.filter(fun line -> runs(work, line))
+    |> Test.equal([])
+
+
+  test programsRunByTheirFullPath =
+    decide(work, "Bash", [ ("command", "cat a | wc -l") ])
+    |> Test.equal(
+      Cli.Claude.Hook.Verdict.Allow(Some("/usr/bin/cat a | /usr/bin/wc -l")))
+
+
+  test cdLastsForOneLine =
+    decide(work, "Bash", [ ("command", "cd sub && cat a") ])
+    |> Test.equal(
+      Cli.Claude.Hook.Verdict.Allow(
+        Some("(cd /work/sub || exit 1; /usr/bin/cat a)")))
+
+
+  test aProcessGrantCoversItsArgumentsOnly =
+    let rules = [ "process /usr/bin/make test" ]
+    (
+      runs(rules, "make test"),
+      runs(rules, "make install"),
+      runs(rules, "make test > /etc/x"))
+    |> Test.equal((true, false, false))
+
+
+  test deletingPointsToTheTrash =
+    let pointed =
+      match decide(work, "Bash", [ ("command", "rm -rf a") ]) with
+      | Refuse(why) -> String.contains(why, "dark claude trash")
+      | _ -> false
+
+    Test.equal(pointed, true)
+
+
+  test anAgentCannotAskToChangeGrants =
+    [ "dark permissions allow all"
+      "dark claude allow 1"
+      "sudo -u grants dark claude hook" ]
+    |> List.filter(fun line ->
+      match decide([ "all", "process *" ], "Bash", [ ("command", line) ]) with
+      | Refuse(_) -> false
+      | _ -> true)
+    |> Test.equal([])
+
+
+module OtherTools =
+  test aFetchNeedsItsHost =
+    let rules = [ "http GET https://docs.example.com" ]
+    [ "https://docs.example.com/a"
+      "http://docs.example.com/a"
+      "https://example.com/a"
+      "https://docs.example.com.evil.test/a"
+      "https://docs.example.com@evil.test/a" ]
+    |> List.filter(fun url -> allowed(rules, "WebFetch", [ ("url", url) ]))
+    |> Test.equal([ "https://docs.example.com/a", "http://docs.example.com/a" ])
+
+
+  test anUnknownToolNeedsItsName =
+    (
+      allowed(work, "mcp__x__y", []),
+      allowed([ "tool mcp__x__y" ], "mcp__x__y", []))
+    |> Test.equal((false, true))
+
+
+  test subagentsStartFreely =
+    decide([], "Agent", []) |> Test.equal(Cli.Claude.Hook.Verdict.Pass)
+
+
+module Scopes =
+  let caller(): Cli.Claude.Grants.Caller =
+    Cli.Claude.Grants.Caller
+      { session = "s1", folder = "/work/app", branch = Some("main") }
+
+
+  let applies(grant: Cli.Claude.Grants.Grant): Bool =
+    Cli.Claude.Grants.applies(100, caller(), grant)
+
+
+  test everyScopeGivenHasToMatch =
+    let g = grant("file read /work")
+    [ g
+      { g with session = Some("s1") }
+      { g with folder = Some("/work") }
+      { g with branch = Some("main"), until = Some(101) } ]
+    |> List.all(applies)
+    |> Test.equal(true)
+
+
+  test anyScopeThatDiffersEndsIt =
+    let g = grant("file read /work")
+    [ { g with session = Some("s2") }
+      { g with folder = Some("/work/ap") }
+      { g with branch = Some("other") }
+      { g with session = Some("s1"), branch = Some("other") }
+      { g with until = Some(100) } ]
+    |> List.any(applies)
+    |> Test.equal(false)
+
+
+module Queue =
+  test theSameRefusalIsCountedNotRepeated =
+    let queued = fun requests ->
+      Cli.Claude.Grants.queued(
+        requests,
+        5,
+        Scopes.caller(),
+        "Read",
+        [ "file read /a" ])
+
+    let (once, first) = queued([])
+    let (twice, second) = queued(once)
+    (first, second, List.map(twice, fun r -> r.times))
+    |> Test.equal((1, 1, [ 2 ]))
+
+
+module Links =
+  test linksAreFollowedAsTheKernelFollowsThem =
+    Cli.Dir.withTemp(fun made ->
+      let dir = Cli.Claude.Hook.resolve(made) |> Result.withDefault(made)
+      let _ = Cli.Posix.mkdirRecursive(dir + "/far/in")
+      let _ = Cli.Posix.symlink("far/in", dir + "/link")
+      let _ = Cli.Posix.symlink("loop", dir + "/loop")
+      [ "link", "link/new", "link/../x", "far/../x", "loop" ]
+      |> List.map(fun path ->
+        Cli.Claude.Hook.resolve(dir + "/" + path)
+        |> Result.map(fun found -> String.replaceAll(found, dir, ""))
+        |> Result.toOption))
+    |> Test.equal(
+      Ok(
+        [ Some("/far/in")
+          Some("/far/in/new")
+          Some("/far/x")
+          Some("/x")
+          None ]))
+
+
+  test whatDiffersPerProgramIsRefused =
+    [ "/proc/self/environ", "/dev/stdin", "/dev/null" ]
+    |> List.filter(fun path -> Result.isOk(Cli.Claude.Hook.resolve(path)))
+    |> Test.equal([ "/dev/null" ])
+
+
+module Answers =
+  test aCallDarkCannotReadIsRefused =
+    [ "", "x", "{}", """{"hook_event_name": "PreToolUse"}""" ]
+    |> List.filter(fun given -> Result.isOk(Cli.Claude.Hook.answer(given)))
+    |> Test.equal([])
+
+
+  test aFailedHookRefusesTheCall =
+    let settings =
+      AltJson.format(
+        Cli.Claude.Command.settingsJson("/usr/local/bin/dark", Some("grants")))
+
+    [ "\"onFailure\":\"block\""
+      "\"allowManagedHooksOnly\":true"
+      "\"/usr/bin/sudo\"" ]
+    |> List.filter(fun part -> Bool.not(String.contains(settings, part)))
+    |> Test.equal([])

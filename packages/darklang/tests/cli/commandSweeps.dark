@@ -449,6 +449,7 @@ let knownGood(
     ("secrets", [ "list" ])
     ("alias", [ "ls" ])
     ("permissions", [ "show", fnName ])
+    ("claude", [ "settings" ])
     ("effects", [ fnName ])
     ("typecheck", [ "Darklang.Stdlib.Bool" ])
     ("impls", [ "Darklang.Stdlib.Add" ])

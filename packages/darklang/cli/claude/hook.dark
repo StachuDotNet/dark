@@ -1,0 +1,467 @@
+/// Claude Code's `PreToolUse` hook: a tool call as JSON in, allow or deny as JSON out.
+///
+/// Every call is refused unless a grant covers all of it. A shell command runs only as Dark read
+/// it: the reply replaces it with the parsed words, quoted, and each program by its full path.
+module Darklang.Cli.Claude.Hook
+
+type Call =
+  { tool: String
+    input: AltJson.Json
+    caller: Grants.Caller }
+
+
+type Verdict =
+  /// Run it, with this command in place of the one given.
+  | Allow(command: Option<String>)
+
+  /// No grant covers these.
+  | NotGranted(needs: List<Programs.Need>, hint: String)
+
+  /// No grant would help.
+  | Refuse(String)
+
+  /// Not Dark's to decide: the tool touches nothing itself.
+  | Pass
+
+
+/// Tools that only talk to the person, or to agents whose own calls come through here.
+val harmless =
+  [ "Agent"
+    "Task"
+    "TaskCreate"
+    "TaskUpdate"
+    "TaskList"
+    "TaskGet"
+    "TaskOutput"
+    "TaskStop"
+    "TodoWrite"
+    "AskUserQuestion"
+    "EnterPlanMode"
+    "ExitPlanMode"
+    "ToolSearch"
+    "Skill"
+    "SendMessage"
+    "ListAgents"
+    "SubagentHandback" ]
+
+
+let field(json: AltJson.Json, name: String): Option<AltJson.Json> =
+  match json with
+  | Object(fields) ->
+    fields
+    |> List.findFirst(fun((key, _)) -> key == name)
+    |> Option.map(fun((_, value)) -> value)
+  | _ -> None
+
+
+let text(json: AltJson.Json, name: String): Option<String> =
+  match field(json, name) with
+  | Some(String(s)) -> Some(s)
+  | _ -> None
+
+
+let withField(json: AltJson.Json, name: String, value: AltJson.Json): AltJson.Json =
+  match json with
+  | Object(fields) ->
+    AltJson.Json.Object(
+      fields |> List.map(fun((key, old)) -> (key, if key == name then value else old)))
+  | _ -> json
+
+
+/// What the machine says: where a path leads, and which file a program's name means.
+type Machine =
+  { resolve: String -> Result<String, String>
+    program: String -> Option<String> }
+
+
+/// <param segments> walked from <param from> as the kernel walks them, so `..` after a link goes to
+/// the parent of what the link names.
+let walk(from: String, segments: List<String>, linksLeft: Int64): Result<String, String> =
+  match segments with
+  | [] -> Ok(from)
+  | [segment, ...rest] ->
+    if segment == "" || segment == "." then
+      walk(from, rest, linksLeft)
+    else if segment == ".." then
+      walk(Cli.Path.parent(from), rest, linksLeft)
+    else
+      let path = if from == "/" then "/" + segment else from + "/" + segment
+      match Cli.Posix.readlink(path) with
+      | Ok(target) ->
+        if linksLeft == 0 then
+          Error($"{path} goes through too many links")
+        else
+          let start = if String.startsWith(target, "/") then "/" else from
+          walk(start, List.concat(String.split(target, "/"), rest), linksLeft - 1)
+      | Error(e) ->
+        match Cli.Posix.Error.kind(e) with
+        | InvalidInput | NotFound -> walk(path, rest, linksLeft)
+        | _ -> Error($"Dark can't see {path} from its own account")
+
+
+/// The full path the kernel opens for the absolute path <param path>, with every link followed.
+let resolve(path: String): Result<String, String> =
+  match walk("/", String.split(path, "/"), 40) with
+  | Error(e) -> Error(e)
+  | Ok(found) ->
+    if
+      found != "/dev/null" && (Grants.isUnder("/proc", found) || Grants.isUnder("/dev", found))
+    then
+      // `/proc/self` is one process here and another in the call.
+      Error($"Dark can't check {path}, which differs from one program to the next")
+    else
+      Ok(found)
+
+
+/// The full path of the program <param name>, with links followed in its folder but not in the
+/// name itself, since a program may act on the name it was started by. Programs are looked for in
+/// the system's folders, not `PATH`, which can name a folder an agent writes to.
+let program(name: String): Option<String> =
+  let inFolder(folder: String, short: String): Option<String> =
+    match resolve(folder) with
+    | Error(_) -> None
+    | Ok(folder) ->
+      let path = folder + "/" + short
+      if Result.isOk(Cli.Posix.isSymlink(path)) then Some(path) else None
+
+  if String.startsWith(name, "/") then
+    inFolder(Cli.Path.parent(name), Cli.Path.basename(name))
+  else if String.contains(name, "/") then
+    None
+  else
+    [ "/usr/local/bin", "/usr/bin", "/bin" ]
+    |> List.filterMap(fun folder -> inFolder(folder, name))
+    |> List.head
+
+
+let machine(): Machine =
+  Machine { resolve = resolve, program = program }
+
+
+let absolute(folder: String, path: String): String =
+  if String.startsWith(path, "/") then path else folder + "/" + path
+
+
+/// <param need> with its path made absolute from <param folder>, and links followed.
+let located(m: Machine, folder: String, need: Programs.Need): Result<Programs.Need, String> =
+  match need with
+  | Read(path) -> m.resolve(absolute(folder, path)) |> Result.map(fun p -> Programs.Need.Read(p))
+  | Write(path) -> m.resolve(absolute(folder, path)) |> Result.map(fun p -> Programs.Need.Write(p))
+  | _ -> Ok(need)
+
+
+/// One command's needs, and the words to run in its place.
+let commandNeeds(
+  m: Machine,
+  command: Shell.Command)
+  : Result<(List<String> * List<Programs.Need> * String), String> =
+  match command.words with
+  | [] -> Error("an empty command")
+  | [name, ...args] ->
+    let short = Cli.Path.basename(name)
+    if Programs.deletes(short) then
+      Error(
+        $"`{short}` deletes for good; `dark claude trash <path>…` is a delete that can be undone")
+    else if List.contains([ "sudo", "su", "doas" ], short) then
+      Error($"`{short}` runs as another account")
+    else if short == "dark" && Programs.dark(args) == None then
+      Error("that `dark` command is for a person to run, not an agent")
+    else
+      match m.program(name) with
+      | None -> Error($"`{name}` isn't a program Dark can find; give its full path")
+      | Some(path) ->
+        // Only the system's own program is the one `Programs` describes.
+        let known = m.program(short) == Some(path)
+        let words = [ path, ...args ]
+        let run(hint: String): (List<String> * List<Programs.Need> * String) =
+          let hint = String.trim(hint + " " + Option.withDefault(Programs.instead(short), ""))
+          (words, [ Programs.Need.Run(path, args) ], hint)
+
+        let checked =
+          if Bool.not(known) then
+            None
+          else
+            match short with
+            | "sed" -> Programs.sed(args) |> Option.map(fun needs -> (words, needs, ""))
+            | "dark" -> Programs.dark(args) |> Option.map(fun needs -> (words, needs, ""))
+            | "echo" | "printf" -> Some((words, [], ""))
+            | "git" ->
+              Programs.git(args) |> Option.map(fun((args, needs)) -> ([ path, ...args ], needs, ""))
+            | _ ->
+              match Programs.find(short) with
+              | None -> None
+              | Some(p) ->
+                match Programs.needs(p, args) with
+                | Ok(needs) -> Some((words, needs, ""))
+                | Error(flag) -> Some(run($"Dark doesn't know what `{short} {flag}` does."))
+
+        Ok(Option.withDefault(checked, run("")))
+
+
+let redirectNeeds(command: Shell.Command): List<Programs.Need> =
+  command.redirects
+  |> List.filterMap(fun r ->
+    if r.target == "" || r.target == "/dev/null" then
+      None
+    else if r.op == "<" then
+      Some(Programs.Need.Read(r.target))
+    else
+      Some(Programs.Need.Write(r.target)))
+
+
+/// A leading `cd <folder> &&`, and the commands after it.
+let takeCd(commands: List<Shell.Command>): Result<(Option<String> * List<Shell.Command>), String> =
+  let (folder, rest) =
+    match commands with
+    | [{ words = ["cd", folder], redirects = [], joined = "&&" }, ...rest] -> (Some(folder), rest)
+    | _ -> (None, commands)
+
+  if List.any(rest, fun c -> List.head(c.words) == Some("cd")) then
+    Error("`cd` only works first, as `cd <folder> && …`")
+  else
+    Ok((folder, rest))
+
+
+/// Everything a shell line needs, with the line to run instead. The folder it names with `cd` lasts
+/// for this line only.
+let shellNeeds(
+  m: Machine,
+  folder: String,
+  line: String)
+  : Result<(String * List<Programs.Need> * String), String> =
+  match Shell.parse(line)
+        |> Result.mapError(fun what -> $"Dark can't check a command with {what}") with
+  | Error(e) -> Error(e)
+  | Ok(commands) ->
+    match takeCd(commands) with
+    | Error(e) -> Error(e)
+    | Ok((cd, commands)) ->
+      let inside =
+        match cd with
+        | None -> Ok(folder)
+        | Some(path) -> m.resolve(absolute(folder, path))
+
+      let each =
+        commands
+        |> List.map(fun c ->
+          commandNeeds(m, c)
+          |> Result.map(fun((words, needs, hint)) ->
+            ({ c with words = words }, List.concat(needs, redirectNeeds(c)), hint)))
+        |> Result.collect
+
+      match inside, each with
+      | (Error(e), _) | (_, Error(e)) -> Error(e)
+      | Ok(inside), Ok(each) ->
+        let needs =
+          each
+          |> List.map(fun((_, needs, _)) -> needs)
+          |> List.flatten
+          |> List.map(fun need -> located(m, inside, need))
+          |> Result.collect
+
+        match needs with
+        | Error(e) -> Error(e)
+        | Ok(needs) ->
+          let written = Shell.write(each |> List.map(fun((c, _, _)) -> c))
+          let line =
+            match cd with
+            | None -> written
+            | Some(_) -> $"(cd {Shell.quote(inside)} || exit 1; {written})"
+
+          let hint =
+            each
+            |> List.map(fun((_, _, hint)) -> hint)
+            |> List.filter(fun h -> h != "")
+            |> List.unique
+            |> String.join(" ")
+
+          Ok((line, needs, hint))
+
+
+let missing(grants: List<Grants.Grant>, needs: List<Programs.Need>): List<Programs.Need> =
+  needs
+  |> List.filter(fun need -> Bool.not(List.any(grants, fun g -> Grants.covers(g.rule, need))))
+  |> List.unique
+
+
+/// A file tool's path. Dark strings are NFC, so an accented name may not be the file Claude opens.
+let filePath(call: Call, name: String): Result<String, String> =
+  match text(call.input, name) with
+  | None -> Error($"the call has no {name}")
+  | Some(path) ->
+    if Bytes.length(Utf8.encode(path)) != String.codepointLength(path) then
+      Error("Dark can't check a path with accents or other non-English letters yet")
+    else
+      Ok(path)
+
+
+let decideNeeds(
+  m: Machine,
+  grants: List<Grants.Grant>,
+  call: Call,
+  needs: Result<List<Programs.Need>, String>)
+  : Verdict =
+  let located =
+    needs
+    |> Result.andThen(fun needs ->
+      needs
+      |> List.map(fun need -> located(m, call.caller.folder, need))
+      |> Result.collect)
+
+  match located with
+  | Error(e) -> Verdict.Refuse(e)
+  | Ok(needs) ->
+    match missing(grants, needs) with
+    | [] -> Verdict.Allow(None)
+    | needs -> Verdict.NotGranted(needs, "")
+
+
+/// Decide one call, given the grants that apply to its caller.
+let decide(m: Machine, grants: List<Grants.Grant>, call: Call): Verdict =
+  let needs(needs: Result<List<Programs.Need>, String>): Verdict =
+    decideNeeds(m, grants, call, needs)
+
+  let folder(): Result<String, String> =
+    if text(call.input, "path") == None then Ok(".") else filePath(call, "path")
+
+  let read(path: String): List<Programs.Need> = [ Programs.Need.Read(path) ]
+  match call.tool with
+  | "Read" -> needs(Result.map(filePath(call, "file_path"), read))
+  | "Edit" ->
+    filePath(call, "file_path")
+    |> Result.map(fun p -> [ Programs.Need.Read(p), Programs.Need.Write(p) ])
+    |> needs
+  | "Write" -> needs(Result.map(filePath(call, "file_path"), fun p -> [ Programs.Need.Write(p) ]))
+  | "NotebookEdit" ->
+    needs(Result.map(filePath(call, "notebook_path"), fun p -> [ Programs.Need.Write(p) ]))
+  | "Grep" -> needs(Result.map(folder(), read))
+  | "Glob" ->
+    let pattern = Option.withDefault(text(call.input, "pattern"), "")
+    if
+      String.startsWith(pattern, "/")
+      || String.startsWith(pattern, "~")
+      || String.contains(pattern, "..")
+    then
+      Verdict.Refuse("put the folder in `path`, and a pattern inside it in `pattern`")
+    else
+      needs(Result.map(folder(), read))
+  | "WebFetch" ->
+    match text(call.input, "url") with
+    | None -> Verdict.Refuse("the call has no url")
+    | Some(url) ->
+      // Claude Code fetches http: pages over https:.
+      let url =
+        match String.stripPrefix(url, "http://") with
+        | Some(rest) -> "https://" + rest
+        | None -> url
+
+      if LanguageTools.Permissions.httpRule("GET", url) == None || String.contains(url, "*") then
+        Verdict.Refuse("Dark can't read that URL")
+      else
+        needs(Ok([ Programs.Need.Fetch(url) ]))
+  | "Bash" | "Monitor" when Option.isSome(text(call.input, "command")) ->
+    let line = Option.withDefault(text(call.input, "command"), "")
+    match shellNeeds(m, call.caller.folder, line) with
+    | Error(e) -> Verdict.Refuse(e)
+    | Ok((line, needs, hint)) ->
+      match missing(grants, needs) with
+      | [] -> Verdict.Allow(Some(line))
+      | needs -> Verdict.NotGranted(needs, hint)
+  | tool ->
+    if List.contains(harmless, tool) then
+      Verdict.Pass
+    else
+      needs(Ok([ Programs.Need.Tool(tool) ]))
+
+
+/// The reply Claude Code reads.
+let allowed(input: Option<AltJson.Json>): String =
+  let fields =
+    [ ("hookEventName", AltJson.Json.String("PreToolUse"))
+      ("permissionDecision", AltJson.Json.String("allow"))
+      ("permissionDecisionReason", AltJson.Json.String("granted in Dark")) ]
+
+  let fields =
+    match input with
+    | Some(input) -> List.append(fields, ("updatedInput", input))
+    | None -> fields
+
+  AltJson.format(AltJson.Json.Object([ ("hookSpecificOutput", AltJson.Json.Object(fields)) ]))
+
+
+/// The branch checked out in <param folder>, when it is in a git repository.
+let branchOf(folder: String): Option<String> =
+  let head(path: String): Option<String> =
+    match Cli.File.readText(path) with
+    | Ok(text) -> String.stripPrefix(String.trim(text), "ref: refs/heads/")
+    | Error(_) -> None
+
+  let git = folder + "/.git"
+  if Cli.Posix.isDirectory(git) then
+    head(git + "/HEAD")
+  else
+    match Cli.File.readText(git) with
+    | Ok(link) ->
+      match String.stripPrefix(String.trim(link), "gitdir: ") with
+      | Some(path) -> head(absolute(folder, path) + "/HEAD")
+      | None -> None
+    | Error(_) ->
+      let parent = Cli.Path.parent(folder)
+      if parent == folder || parent == "" then None else branchOf(parent)
+
+
+let readCall(json: AltJson.Json): Result<Call, String> =
+  match text(json, "hook_event_name"), text(json, "tool_name"), text(json, "session_id"), text(
+          json,
+          "cwd"), field(json, "tool_input") with
+  | Some("PreToolUse"), Some(tool), Some(session), Some(cwd), Some(input) ->
+    match resolve(cwd) with
+    | Error(e) -> Error(e)
+    | Ok(folder) ->
+      let branch = branchOf(folder)
+      Ok(
+        Call
+          { tool = tool
+            input = input
+            caller = Grants.Caller { session = session, folder = folder, branch = branch } })
+  | _ -> Error("that isn't a PreToolUse call")
+
+
+/// Answer the hook input <param given>, queueing what was refused for want of a grant: {{Ok}} with
+/// the reply, or {{Error}} with why not.
+let answer(given: String): Result<String, String> =
+  let call =
+    match AltJson.parse(given) with
+    | Ok(json) -> readCall(json)
+    | Error(_) -> Error("Dark couldn't read the call")
+
+  match call with
+  | Error(e) -> Error($"Dark refused this: {e}.")
+  | Ok(call) ->
+    let now = DateTime.toSeconds(DateTime.now())
+    let grants = Grants.readGrants() |> List.filter(fun g -> Grants.applies(now, call.caller, g))
+    match decide(machine(), grants, call) with
+    | Pass -> Ok("")
+    | Allow(None) -> Ok(allowed(None))
+    | Allow(Some(command)) ->
+      let input = withField(call.input, "command", AltJson.Json.String(command))
+      Ok(allowed(Some(input)))
+    | Refuse(why) -> Error($"Dark refused this: {why}.")
+    | NotGranted(needs, hint) ->
+      let rules = List.map(needs, Grants.ruleFor)
+      let asked =
+        match Grants.queue(now, call.caller, call.tool, rules) with
+        | Some(id) -> $"It's request {display(id)} in the person's queue."
+        | None -> "The request couldn't be saved, so tell the person."
+
+      let lines =
+        [ $"""Dark refused this: no grant for {String.join(rules, "; ")}."""
+          asked
+          hint
+          "Don't retry it or look for another way to do the same thing. Go on with work that"
+          + " doesn't need it, and list what is waiting when you finish." ]
+
+      Error(
+        lines
+        |> List.filter(fun l -> l != "")
+        |> String.join(" "))

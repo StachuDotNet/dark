@@ -1,0 +1,412 @@
+/// `dark claude`: what Claude Code may do on this machine, decided by Dark's grants.
+module Darklang.Cli.Claude.Command
+
+let scopeText(g: Grants.Grant): String =
+  let parts =
+    [ Option.map(g.session, fun s -> $"conversation {String.first(s, 8)}")
+      Option.map(g.folder, fun f -> $"conversations in {f}")
+      Option.map(g.branch, fun b -> $"branch {b}") ]
+    |> List.filterMap(fun p -> p)
+
+  if List.isEmpty(parts) then "every conversation" else String.join(parts, ", ")
+
+
+let grantLine(now: Int64, number: Int64, g: Grants.Grant): String =
+  let left =
+    match g.until with
+    | Some(until) -> $" ({Permissions.Command.timeLeft(until - now)})"
+    | None -> ""
+
+  $"  {display(number)}  {g.rule}  [{scopeText(g)}]{left}"
+
+
+let numbered(items: List<'a>): List<(Int64 * 'a)> =
+  List.zipShortest(List.range(1, List.length(items)), items)
+
+
+let now(): Int64 =
+  DateTime.toSeconds(DateTime.now())
+
+
+/// Requests no live grant answers yet.
+let waiting(now: Int64): List<Grants.Request> =
+  let grants = Grants.readGrants()
+  Grants.readRequests()
+  |> List.filter(fun r ->
+    let caller = Grants.Caller { session = r.session, folder = r.folder, branch = r.branch }
+    let live = grants |> List.filter(fun g -> Grants.applies(now, caller, g))
+    r.rules
+    |> List.any(fun rule -> Bool.not(List.any(live, fun g -> Grants.textCovers(g.rule, rule)))))
+
+
+let requestLines(r: Grants.Request): List<String> =
+  let times = if r.times == 1 then "" else $", {display(r.times)} times"
+  let branch =
+    r.branch
+    |> Option.map(fun b -> $" on {b}")
+    |> Option.withDefault("")
+
+  let rules = r.rules |> List.map(fun rule -> $"       {rule}")
+  List.prepend(
+    rules,
+    $"  {display(r.id)}  {r.tool} in {r.folder}{branch}, conversation {String.first(r.session, 8)}{times}")
+
+
+let list(state: AppState): AppState =
+  let now = now()
+  let grants = numbered(Grants.readGrants()) |> List.filter(fun((_, g)) -> Grants.isLive(now, g))
+  if List.isEmpty(grants) then
+    printLine("Claude may do nothing here yet: no grants.")
+  else
+    printLine("Claude may:")
+    grants |> List.iter(fun((n, g)) -> printLine(grantLine(now, n, g)))
+
+  match waiting(now) with
+  | [] -> printLine("No refused calls are waiting.")
+  | requests ->
+    printLine("Refused, waiting for you:")
+    requests
+    |> List.map(requestLines)
+    |> List.flatten
+    |> printLines
+
+    printHint("`dark claude allow <number> for 1h` grants one to its conversation.")
+
+  state
+
+
+/// <param rule> with links in its path followed, as the hook follows them in a call.
+let settled(rule: LanguageTools.Permissions.Rule): LanguageTools.Permissions.Rule =
+  let scope(path: String): LanguageTools.Permissions.Scope =
+    LanguageTools.Permissions.Scope.Only(Result.withDefault(Hook.resolve(path), path))
+
+  match rule with
+  | FileRead(Only(path)) -> LanguageTools.Permissions.Rule.FileRead(scope(path))
+  | FileWrite(Only(path)) -> LanguageTools.Permissions.Rule.FileWrite(scope(path))
+  | _ -> rule
+
+
+/// The rules in <param words>, with links in their paths followed.
+let rulesOf(words: List<String>): Result<List<String>, String> =
+  match words with
+  | [text] when String.startsWith(text, "tool ") -> Ok([ text ])
+  | ["tool", name] -> Ok([ $"tool {name}" ])
+  | _ ->
+    Permissions.Command.parseRuleList(words)
+    |> Result.map(fun rules ->
+      rules
+      |> List.map(settled)
+      |> List.map(LanguageTools.Permissions.renderRule))
+
+
+type Scope =
+  { session: Option<String>
+    folder: Option<String>
+    branch: Option<String> }
+
+
+let save(state: AppState, rules: List<String>, scope: Scope, seconds: Option<Int64>): AppState =
+  let now = now()
+  let until = Option.map(seconds, fun s -> now + s)
+  let added =
+    rules
+    |> List.map(fun rule ->
+      Grants.Grant
+        { rule = rule
+          session = scope.session
+          folder = scope.folder
+          branch = scope.branch
+          until = until })
+
+  let kept = Grants.readGrants() |> List.filter(fun g -> Grants.isLive(now, g))
+  match Grants.saveGrants(List.concat(kept, added)) with
+  | Error(e) ->
+    printError(e)
+    failed(state)
+  | Ok(_) ->
+    added
+    |> List.iter(fun g ->
+      let left =
+        match seconds with
+        | Some(s) -> $", {Permissions.Command.timeLeft(s)}"
+        | None -> ", until you remove it"
+
+      printLine(Cli.UI.Colors.success($"✓ allowed {g.rule} for {scopeText(g)}{left}")))
+
+    state
+
+
+val needsScope =
+  "say who it is for: --session <id>, --folder <path>, --branch <name>, or --everywhere"
+
+
+let allow(state: AppState, args: List<String>): AppState =
+  let parsed =
+    FlagParser.parse(
+      FlagParser.Spec
+        { flags = [ ("--everywhere", []) ]
+          valueFlags = [ ("--session", []), ("--folder", []), ("--branch", []) ] },
+      args)
+
+  let refuse(message: String): AppState =
+    printError(message)
+    failed(state)
+
+  let given =
+    Scope
+      { session = FlagParser.getOption(parsed, "--session")
+        folder =
+          FlagParser.getOption(parsed, "--folder")
+          |> Option.map(fun f ->
+            Cli.Path.resolveToAbsolute(f)
+            |> Result.withDefault(f)
+            |> Hook.resolve
+            |> Result.withDefault(f))
+        branch = FlagParser.getOption(parsed, "--branch") }
+
+  let anyScope =
+    Option.isSome(given.session) || Option.isSome(given.folder) || Option.isSome(given.branch)
+
+  match Permissions.Command.takeExpiry(parsed.positionals) with
+  | Error(e) -> refuse(e)
+  | Ok((_, [])) -> refuse("missing argument; usage: claude allow <request or rule> [for <time>]")
+  | Ok((seconds, ([first, ...rest] as words))) ->
+    match Int64.parse(first) with
+    | Ok(id) ->
+      match Grants.readRequests() |> List.findFirst(fun r -> r.id == id) with
+      | None -> refuse($"no request {display(id)}; `dark claude` lists them")
+      | Some(request) ->
+        let scope =
+          if anyScope || FlagParser.hasFlag(parsed, "--everywhere") then
+            given
+          else
+            Scope { session = Some(request.session), folder = None, branch = None }
+
+        let rules = if List.isEmpty(rest) then Ok(request.rules) else rulesOf(rest)
+        match rules with
+        | Ok(rules) -> save(state, rules, scope, seconds)
+        | Error(bad) -> refuse(Permissions.Command.invalidRule([ bad ]))
+    | Error(_) ->
+      if Bool.not(anyScope || FlagParser.hasFlag(parsed, "--everywhere")) then
+        refuse(needsScope)
+      else
+        match rulesOf(words) with
+        | Ok(rules) -> save(state, rules, given, seconds)
+        | Error(bad) -> refuse(Permissions.Command.invalidRule([ bad ]))
+
+
+let remove(state: AppState, which: String): AppState =
+  let grants = Grants.readGrants()
+  let kept =
+    if which == "all" then
+      []
+    else
+      numbered(grants)
+      |> List.filter(fun((n, _)) -> display(n) != which)
+      |> List.map(fun((_, g)) -> g)
+
+  if List.length(kept) == List.length(grants) then
+    printError($"no grant {which}; `dark claude` lists them")
+    failed(state)
+  else
+    match Grants.saveGrants(kept) with
+    | Ok(_) ->
+      printLine(Cli.UI.Colors.success("✓ removed"))
+      state
+    | Error(e) ->
+      printError(e)
+      failed(state)
+
+
+let dismiss(state: AppState, which: String): AppState =
+  let kept =
+    if which == "all" then
+      []
+    else
+      Grants.readRequests() |> List.filter(fun r -> display(r.id) != which)
+
+  match Grants.saveRequests(kept) with
+  | Ok(_) ->
+    printLine(Cli.UI.Colors.success("✓ dismissed"))
+    state
+  | Error(e) ->
+    printError(e)
+    failed(state)
+
+
+/// Claude Code settings for the admin to install. With <param account>, the hook runs as that
+/// account, so its grants are out of reach of the account Claude runs as.
+let settingsJson(dark: String, account: Option<String>): AltJson.Json =
+  let strings(items: List<String>): AltJson.Json =
+    AltJson.Json.Array(List.map(items, fun s -> AltJson.Json.String(s)))
+
+  let (command, args) =
+    match account with
+    | Some(account) -> ("/usr/bin/sudo", [ "-n", "-H", "-u", account, dark, "claude", "hook" ])
+    | None -> (dark, [ "claude", "hook" ])
+
+  let hook =
+    AltJson.Json.Object(
+      [ ("type", AltJson.Json.String("command"))
+        ("command", AltJson.Json.String(command))
+        ("args", strings(args))
+        ("timeout", AltJson.Json.Integer(20))
+        ("onFailure", AltJson.Json.String("block")) ])
+
+  let on = AltJson.Json.Bool(true)
+  AltJson.Json.Object(
+    [ ("requiredMinimumVersion", AltJson.Json.String("2.1.295"))
+      (
+        "hooks",
+        AltJson.Json.Object(
+          [ (
+              "PreToolUse",
+              AltJson.Json.Array(
+                [ AltJson.Json.Object([ ("hooks", AltJson.Json.Array([ hook ])) ]) ])) ]))
+
+      (
+        "permissions",
+        AltJson.Json.Object([ ("disableBypassPermissionsMode", AltJson.Json.String("disable")) ]))
+
+      ("allowManagedHooksOnly", on)
+      ("allowManagedPermissionRulesOnly", on)
+      ("allowManagedMcpServersOnly", on)
+      ("allowedMcpServers", AltJson.Json.Array([]))
+      ("disableSkillShellExecution", on)
+      ("disableSideloadFlags", on)
+      (
+        "pluginConfigs",
+        AltJson.Json.Object(
+          [ (
+              "cc-plugin-sec-default@builtin",
+              AltJson.Json.Object(
+                [ ("options", AltJson.Json.Object([ ("allowManagedModsOnly", on) ])) ])) ])) ])
+
+
+let settings(state: AppState, args: List<String>): AppState =
+  let account =
+    match args with
+    | ["--account", account] -> Some(account)
+    | _ -> None
+
+  let dark = Cli.Sys.currentExecutablePath()
+  printLine(AltJson.formatPretty(settingsJson(dark, account), 2))
+  printNote("Nothing was installed. An admin saves this as /etc/claude-code/managed-settings.json")
+
+  printNote(
+    "(macOS: /Library/Application Support/ClaudeCode/), owned by root, with that `dark` too.")
+
+  match account with
+  | None ->
+    printNote("The hook runs as Claude's own account, so a program Claude may start can change")
+    printNote("the grants. `--account <name>` runs it as another account.")
+  | Some(account) ->
+    printNote("It also needs one sudoers line, where CLAUDE is the account Claude runs as:")
+    printNote($"  CLAUDE ALL=({account}) NOPASSWD: {dark} claude hook")
+
+  state
+
+
+let hook(state: AppState): AppState =
+  let given = Cli.Stdin.readAll() |> Result.withDefault("")
+  match Hook.answer(given) with
+  | Ok(reply) ->
+    if reply != "" then printLine(reply) else ()
+    state
+  | Error(why) ->
+    // Exit code 2 refuses whatever else was printed; a refusal in JSON is lost if anything is.
+    printErrorLine(why)
+    { state with exitCode = 2 }
+
+
+let trash(state: AppState, paths: List<String>): AppState =
+  match paths with
+  | [] ->
+    match Trash.items() with
+    | [] -> printLine("The trash is empty.")
+    | items ->
+      items |> List.iter(fun i -> printLine($"  {display(i.id)}  {i.from}"))
+      printHint("`dark claude restore <number>` puts one back.")
+
+    state
+  | _ ->
+    let results = List.map(paths, Trash.put)
+    results
+    |> List.iter(fun r ->
+      match r with
+      | Ok(item) ->
+        printLine($"trashed {item.from}; `dark claude restore {display(item.id)}` undoes it")
+      | Error(e) -> printError(e))
+
+    exitWith(state, List.all(results, Result.isOk))
+
+
+let restore(state: AppState, which: String): AppState =
+  match Int64.parse(which)
+        |> Result.mapError(fun _ -> $"{which} isn't a number")
+        |> Result.andThen(Trash.restore) with
+  | Ok(path) ->
+    printLine(Cli.UI.Colors.success($"✓ {path} is back"))
+    state
+  | Error(e) ->
+    printError(e)
+    failed(state)
+
+
+let accepts(): Accepts.Accepts =
+  Accepts.subcommands(
+    [ ("hook", Accepts.nothing())
+      ("allow", Accepts.text(1))
+      ("remove", Accepts.between(1, 1, []))
+      ("dismiss", Accepts.between(1, 1, []))
+      ("settings", Accepts.withValues([ "--account" ], Accepts.nothing()))
+      ("trash", Accepts.freeText(0, []))
+      ("restore", Accepts.between(1, 1, [])) ],
+    Accepts.nothing())
+
+
+let execute(state: AppState, args: List<String>): AppState =
+  match args with
+  | [] -> list(state)
+  | ["hook"] -> hook(state)
+  | ["allow", ...args] -> allow(state, args)
+  | ["remove", which] -> remove(state, which)
+  | ["dismiss", which] -> dismiss(state, which)
+  | ["settings", ...args] -> settings(state, args)
+  | ["trash", ...paths] -> trash(state, paths)
+  | ["restore", which] -> restore(state, which)
+  | _ ->
+    printError("unknown claude command: " + String.join(args, " "))
+    printErrorLine(help(state))
+    failed(state)
+
+
+let complete(_state: AppState, args: List<String>): List<Completion.CompletionItem> =
+  match args with
+  | [] | [_] ->
+    [ "allow", "remove", "dismiss", "settings", "trash", "restore" ] |> List.map(Completion.simple)
+  | ["allow", ...] ->
+    [ "--session", "--folder", "--branch", "--everywhere" ] |> List.map(Completion.simple)
+  | _ -> []
+
+
+let help(_state: AppState): String =
+  [ "Usage: claude                          what Claude may do, and refused calls waiting"
+    "       claude allow <request> [<rule>] [for <time>]"
+    "       claude allow <rule> --session <id> | --folder <path> | --branch <name> | --everywhere"
+    "       claude remove <grant> | dismiss <request>    (or all)"
+    "       claude settings [--account <name>]           print the Claude Code settings to install"
+    "       claude trash [<path>…] | restore <number>    a delete that can be undone"
+    "       claude hook                                  answer Claude Code's PreToolUse hook"
+    ""
+    "Claude Code asks Dark before every tool call. A call runs only when grants cover all of it;"
+    "any other is refused, and queued here for you. Rules are the ones `dark permissions` takes,"
+    "and `tool <name>` for a tool with no other rule, such as an MCP tool:"
+    "  claude allow 'file read /home/me/app; file write /home/me/app' --folder /home/me/app"
+    "  claude allow 12 for 1h                  request 12, for its conversation"
+    "  claude allow 12 'file read /home/me/notes' for 10m"
+    ""
+    "A write grant leaves out .git and .claude folders inside it. Dark checks what a program is"
+    "started with, not what it does next: a grant to start python3 or git is a grant to do"
+    "anything your account can." ]
+  |> String.join("\n")

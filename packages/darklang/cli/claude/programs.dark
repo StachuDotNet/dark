@@ -1,0 +1,329 @@
+/// The programs whose arguments Dark can check: which flags they take, and which words are files.
+/// A program or a flag that is not here needs a `process` grant, since Dark can't say what it does.
+module Darklang.Cli.Claude.Programs
+
+/// What a call needs before it may run. Paths are as written, until the hook resolves them.
+type Need =
+  | Read(String)
+
+  | Write(String)
+
+  | Fetch(String)
+
+  | Run(program: String, args: List<String>)
+
+  /// A tool Dark has no kind of rule for, such as an MCP tool.
+  | Tool(String)
+
+
+type Words =
+  /// Every word is a file or folder to read.
+  | Reads
+
+  /// The first word is a pattern unless a flag gave one; the rest are read.
+  | PatternThenReads
+
+  /// Every word is a file or folder to write.
+  | Writes
+
+  /// No word names a file.
+  | Text
+
+  /// It takes no words here: `uniq`'s second one is a file it writes.
+  | NoWords
+
+
+type Program =
+  { /// Single-letter flags that take no value.
+    letters: String
+
+    /// Single-letter flags that take one.
+    valued: String
+
+    /// Whole flags that take no value, and that take one: `--color`, and all of `find`'s.
+    long: List<String>
+
+    longValued: List<String>
+
+    words: Words
+
+    /// With no file named, it reads the folder it runs in.
+    readsHere: Bool }
+
+
+let simple(letters: String, valued: String, words: Words): Program =
+  Program
+    { letters = letters
+      valued = valued
+      long = []
+      longValued = []
+      words = words
+      readsHere = false }
+
+
+let here(program: Program): Program =
+  { program with readsHere = true }
+
+
+let find(name: String): Option<Program> =
+  match name with
+  | "cat" -> Some(simple("AbeEnstTv", "", Words.Reads))
+  | "head" -> Some(simple("qv0123456789", "nc", Words.Reads))
+  | "tail" -> Some(simple("qvfF0123456789", "nc", Words.Reads))
+  | "wc" -> Some(simple("lwcmL", "", Words.Reads))
+  | "ls" -> Some(here(simple("lahAtrR1dSFinsgGoXp", "", Words.Reads)))
+  | "stat" -> Some(simple("", "c", Words.Reads))
+  | "file" -> Some(simple("bi", "", Words.Reads))
+  | "du" -> Some(here(simple("shackmb", "d", Words.Reads)))
+  | "sort" -> Some(simple("nrufVhbgMs", "kt", Words.Reads))
+  | "cut" -> Some(simple("s", "dfcb", Words.Reads))
+  | "tac" | "nl" | "cmp" | "realpath" | "readlink" -> Some(simple("", "", Words.Reads))
+  | "grep" ->
+    Some(
+      { simple("nirlLcowvEFHhqsxP0123456789", "mABCe", Words.PatternThenReads) with
+          long = [ "--color=never" ]
+          longValued = [ "--include", "--exclude", "--exclude-dir" ] })
+  | "rg" ->
+    Some(
+      here(
+        { simple("nilcowvFSNuHsxU0123456789", "gtTABCme", Words.PatternThenReads) with
+            long = [ "--hidden", "--no-ignore", "--no-heading" ]
+            longValued = [ "--glob", "--type" ] }))
+  | "find" ->
+    Some(
+      here(
+        Program
+          { letters = ""
+            valued = ""
+            long = [ "-print", "-not", "-o", "-a", "-empty", "-prune" ]
+            longValued =
+              [ "-name"
+                "-iname"
+                "-path"
+                "-ipath"
+                "-type"
+                "-maxdepth"
+                "-mindepth"
+                "-mtime"
+                "-mmin"
+                "-size" ]
+            words = Words.Reads
+            readsHere = false }))
+  | "mkdir" -> Some(simple("pv", "", Words.Writes))
+  | "touch" -> Some(simple("", "", Words.Writes))
+  | "uniq" -> Some(simple("cdui", "", Words.NoWords))
+  | "hostname" -> Some(simple("", "", Words.NoWords))
+  | "tr" -> Some(simple("dscC", "", Words.Text))
+  | "date" -> Some(simple("u", "d", Words.Text))
+  | "basename" | "dirname" | "pwd" | "sleep" | "seq" | "which" | "true" | "false" | "nproc" ->
+    Some(simple("", "", Words.Text))
+  | _ -> None
+
+
+type Args =
+  { words: List<String>
+    patterned: Bool
+    recursive: Bool
+    skip: Bool
+    onlyWords: Bool
+    unknown: Option<String> }
+
+
+let letterFlags(p: Program, a: Args, arg: String): Args =
+  let letters = String.toList(String.dropFirst(arg, 1)) |> List.map(String.fromChar)
+  let before = letters |> List.takeWhile(fun l -> String.contains(p.letters, l))
+  let a = { a with recursive = a.recursive || List.contains(before, "r") }
+  match List.drop(letters, List.length(before)) with
+  | [] -> a
+  | [valued, ...value] when String.contains(p.valued, valued) ->
+    { a with skip = List.isEmpty(value), patterned = a.patterned || valued == "e" }
+  | [unknown, ...] -> { a with unknown = Some("-" + unknown) }
+
+
+let readArg(p: Program, a: Args, arg: String): Args =
+  if a.skip then
+    { a with skip = false }
+  else if a.onlyWords || arg == "-" || Bool.not(String.startsWith(arg, "-")) then
+    { a with words = List.append(a.words, arg) }
+  else if arg == "--" then
+    { a with onlyWords = true }
+  else if List.contains(p.long, arg) then
+    a
+  else if List.contains(p.longValued, arg) then
+    { a with skip = true }
+  else if List.any(p.longValued, fun f -> String.startsWith(arg, f + "=")) then
+    a
+  else if String.startsWith(arg, "--") || p.letters + p.valued == "" then
+    { a with unknown = Some(arg) }
+  else
+    letterFlags(p, a, arg)
+
+
+/// What running <param p> with <param args> needs, or the flag Dark doesn't know.
+let needs(p: Program, args: List<String>): Result<List<Need>, String> =
+  let start =
+    Args
+      { words = []
+        patterned = false
+        recursive = false
+        skip = false
+        onlyWords = false
+        unknown = None }
+
+  let read = List.fold(args, start, fun(a, arg) -> readArg(p, a, arg))
+  match read.unknown, p.words, read.words with
+  | Some(flag), _, _ -> Error(flag)
+  | None, NoWords, [word, ...] -> Error(word)
+  | None, _, _ ->
+    let files =
+      match p.words with
+      | Text -> []
+      | PatternThenReads when Bool.not(read.patterned) -> List.drop(read.words, 1)
+      | _ -> read.words
+
+    let files = files |> List.filter(fun f -> f != "-")
+    let reading = p.words == Words.Reads || p.words == Words.PatternThenReads
+    if List.isEmpty(files) && reading && (p.readsHere || read.recursive) then
+      Ok([ Need.Read(".") ])
+    else if p.words == Words.Writes then
+      Ok(List.map(files, fun f -> Need.Write(f)))
+    else
+      Ok(List.map(files, fun f -> Need.Read(f)))
+
+
+/// `sed -n 1,80p <files>`, the one form of sed that only prints.
+let sed(args: List<String>): Option<List<Need>> =
+  match args with
+  | ["-n", script, ...files] when Bool.not(List.any(files, fun f -> String.startsWith(f, "-"))) ->
+    let lines = String.dropLast(script, 1)
+    let numbers = String.split(lines, ",")
+    let printsLines =
+      String.endsWith(script, "p")
+      && List.length(numbers) <= 2
+      && List.all(numbers, fun n -> n == "$" || Option.isSome(Int64.parse(n) |> Result.toOption))
+
+    if printsLines then Some(List.map(files, fun f -> Need.Read(f))) else None
+  | _ -> None
+
+
+/// Options before the subcommand that stop a repository's own config from starting programs.
+val gitGuards =
+  [ "--no-pager"
+    "-c"
+    "safe.bareRepository=explicit"
+    "-c"
+    "core.fsmonitor=false"
+    "-c"
+    "log.showSignature=false" ]
+
+
+/// The read-only git commands, with flags that only change what is printed: the arguments to run,
+/// and what they need.
+let git(args: List<String>): Option<(List<String> * List<Need>)> =
+  let (folder, rest) =
+    match args with
+    | ["-C", folder, ...rest] -> (folder, rest)
+    | _ -> (".", args)
+
+  match rest with
+  | [command, ...args]
+    when List.contains([ "status", "diff", "log", "show", "rev-parse" ], command) ->
+    let plain =
+      [ "-s"
+        "--short"
+        "-b"
+        "--branch"
+        "--stat"
+        "--shortstat"
+        "--name-only"
+        "--name-status"
+        "--cached"
+        "--staged"
+        "--oneline"
+        "--graph"
+        "-p"
+        "--"
+        "HEAD"
+        "--abbrev-ref"
+        "--show-toplevel"
+        "--porcelain" ]
+
+    let isCount(a: String): Bool =
+      String.startsWith(a, "-") && Result.isOk(Int64.parse(String.dropFirst(a, 1)))
+
+    let isFine(a: String): Bool =
+      List.contains(plain, a)
+      || isCount(a)
+      || String.startsWith(a, "--format=")
+      || Bool.not(String.startsWith(a, "-"))
+         && Bool.not(String.startsWith(a, "/"))
+         && Bool.not(List.contains(String.split(a, "/"), ".."))
+
+    let shown =
+      if List.contains([ "diff", "log", "show" ], command) then
+        [ "--no-ext-diff", "--no-textconv" ]
+      else
+        []
+
+    if List.all(args, isFine) then
+      Some(
+        (
+          List.flatten([ [ "-C", folder ], gitGuards, [ command ], shown, args ]),
+          [ Need.Read(folder) ]))
+    else
+      None
+  | _ -> None
+
+
+/// The `dark` commands an agent may run: looking, and writing package code. Running it needs the
+/// grant `tool dark-run`, since the agent's own Dark then decides what it reaches. Not
+/// `permissions`, `config`, `secrets`, or the rest of `claude`.
+let dark(args: List<String>): Option<List<Need>> =
+  match args with
+  | ["claude", "trash", ...paths]
+    when Bool.not(List.any(paths, fun p -> String.startsWith(p, "-"))) ->
+    Some(List.map(paths, fun p -> Need.Write(p)))
+  | ["eval" | "test", ...] -> Some([ Need.Tool("dark-run") ])
+  | ["run", target, ...] ->
+    if String.contains(target, "/") || String.endsWith(target, ".dark") then
+      Some([ Need.Tool("dark-run"), Need.Read(target) ])
+    else
+      Some([ Need.Tool("dark-run") ])
+  | [command, ...]
+    when List.contains(
+           [ "docs"
+             "help"
+             "version"
+             "search"
+             "grep"
+             "view"
+             "ls"
+             "tree"
+             "deps"
+             "effects"
+             "typecheck"
+             "status"
+             "diff"
+             "show"
+             "commits"
+             "fn"
+             "val"
+             "type" ],
+           command) ->
+    Some([])
+  | _ -> None
+
+
+/// What to use in place of a program Dark won't start, when there is something.
+let instead(name: String): Option<String> =
+  match name with
+  | "sed" | "awk" | "perl" | "tee" -> Some("The Edit and Write tools change files.")
+  | "python" | "python3" | "node" | "jq" -> Some("`dark eval '<code>'` runs Dark code instead.")
+  | "curl" | "wget" -> Some("The WebFetch tool fetches a page.")
+  | "cp" | "mv" -> Some("The Read and Write tools copy a file; `dark claude trash` removes one.")
+  | _ -> None
+
+
+/// Programs that delete for good: no grant is asked for, since trash does the job.
+let deletes(name: String): Bool =
+  List.contains([ "rm", "rmdir", "unlink", "shred" ], name)

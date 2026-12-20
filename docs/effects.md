@@ -343,6 +343,12 @@ dark permissions allow 'file read /tmp' for 1h
 dark permissions remove --for Me.reports.report --all
 ```
 
+### Claude Code
+
+`dark claude` keeps grants of its own for what Claude Code may do, for a
+conversation, a folder, or a Git branch. They use the same rules, but don't change
+what Dark code may do. See `dark docs claude`.
+
 ### Profiles
 
 Profiles are ready-made instance rules:

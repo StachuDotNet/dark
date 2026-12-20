@@ -1,0 +1,73 @@
+/// `dark claude trash`: a delete that can be undone. Files move to a folder beside the store.
+module Darklang.Cli.Claude.Trash
+
+type Item =
+  { id: Int64
+    from: String }
+
+
+let folder(): String =
+  Cli.Path.parent(LanguageTools.LocalStore.path()) + "/trash"
+
+
+let itemFolder(id: Int64): String =
+  folder() + "/" + display(id)
+
+
+let items(): List<Item> =
+  match Cli.Posix.listDir(folder()) with
+  | Error(_) -> []
+  | Ok(names) ->
+    names
+    |> List.filterMap(fun name -> Int64.parse(name) |> Result.toOption)
+    |> List.sort
+    |> List.filterMap(fun id ->
+      match Cli.File.readText(itemFolder(id) + "/from") with
+      | Ok(from) -> Some(Item { id = id, from = from })
+      | Error(_) -> None)
+
+
+/// Move <param path> into the trash. A move on one disk, so nothing is copied or lost part way.
+let put(path: String): Result<Item, String> =
+  let failed(e: Cli.Posix.Error): String =
+    if Cli.Posix.Error.kind(e) == Cli.Posix.ErrorKind.CrossesDevices then
+      $"{path} is on another disk than the trash, so it can't be moved there"
+    else
+      $"couldn't move {path} to the trash: {display(e)}"
+
+  match Cli.Path.resolveToAbsolute(path) with
+  | Error(e) -> Error(failed(e))
+  | Ok(from) ->
+    let used =
+      Cli.Posix.listDir(folder())
+      |> Result.withDefault([])
+      |> List.filterMap(fun name -> Int64.parse(name) |> Result.toOption)
+
+    let id = 1 + List.fold(used, 0, fun(top, n) -> if n > top then n else top)
+    let moved =
+      Cli.Posix.mkdirRecursive(folder())
+      |> Result.andThen(fun _ -> Cli.Posix.mkdir(itemFolder(id), Cli.Posix.Modes.ownerOnlyDir))
+      |> Result.andThen(fun _ -> Cli.File.writeText(itemFolder(id) + "/from", from))
+      |> Result.andThen(fun _ -> Cli.Posix.rename(from, itemFolder(id) + "/item"))
+
+    match moved with
+    | Ok(_) -> Ok(Item { id = id, from = from })
+    | Error(e) ->
+      let _ = Cli.Posix.unlink(itemFolder(id) + "/from")
+      let _ = Cli.Posix.rmdir(itemFolder(id))
+      Error(failed(e))
+
+
+/// Put an item back where it was, unless something is there now.
+let restore(id: Int64): Result<String, String> =
+  match items() |> List.findFirst(fun i -> i.id == id) with
+  | None -> Error($"nothing in the trash is numbered {display(id)}")
+  | Some(item) ->
+    if Result.isOk(Cli.Posix.readlink(item.from)) || Result.isOk(Cli.Posix.stat(item.from)) then
+      Error($"{item.from} exists again; move it first")
+    else
+      Cli.Posix.rename(itemFolder(id) + "/item", item.from)
+      |> Result.andThen(fun _ -> Cli.Posix.unlink(itemFolder(id) + "/from"))
+      |> Result.andThen(fun _ -> Cli.Posix.rmdir(itemFolder(id)))
+      |> Result.map(fun _ -> item.from)
+      |> Result.mapError(fun e -> $"couldn't put {item.from} back: {display(e)}")

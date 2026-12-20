@@ -1,0 +1,255 @@
+/// What agents may do: grants limited to a conversation, a folder, or a branch, and the queue of
+/// calls that were refused. Both are in this instance's config, under keys only the CLI itself may
+/// write (`LibDB.Config.personOnly`).
+module Darklang.Cli.Claude.Grants
+
+type Grant =
+  { /// A permission rule, as `dark permissions allow` takes it, or `tool <name>`.
+    rule: String
+
+    /// Each scope that is given has to match. None of them means every conversation.
+    session: Option<String>
+
+    folder: Option<String>
+
+    branch: Option<String>
+
+    /// Seconds since 1970.
+    until: Option<Int64> }
+
+
+type Request =
+  { id: Int64
+    session: String
+    folder: String
+    branch: Option<String>
+    tool: String
+    rules: List<String>
+    at: Int64
+    times: Int64 }
+
+
+/// Where a call comes from.
+type Caller =
+  { session: String
+    folder: String
+    branch: Option<String> }
+
+
+val grantsKey = "claude.grants"
+
+val requestsKey = "claude.requests"
+
+
+/// Older requests are dropped past this many.
+val requestsKept = 200
+
+
+let readGrants(): List<Grant> =
+  match LanguageTools.LocalStore.configGet(grantsKey) with
+  | Some(text) -> Json.parse<List<Grant>>(text) |> Result.withDefault([])
+  | None -> []
+
+
+let readRequests(): List<Request> =
+  match LanguageTools.LocalStore.configGet(requestsKey) with
+  | Some(text) -> Json.parse<List<Request>>(text) |> Result.withDefault([])
+  | None -> []
+
+
+let saveGrants(grants: List<Grant>): Result<Unit, String> =
+  LanguageTools.LocalStore.configSet(grantsKey, Json.serialize<List<Grant>>(grants))
+
+
+let saveRequests(requests: List<Request>): Result<Unit, String> =
+  LanguageTools.LocalStore.configSet(requestsKey, Json.serialize<List<Request>>(requests))
+
+
+let isLive(now: Int64, grant: Grant): Bool =
+  match grant.until with
+  | Some(until) -> now < until
+  | None -> true
+
+
+/// Whether <param path> is <param root> or under it. Both are resolved paths.
+let isUnder(root: String, path: String): Bool =
+  path == root || String.startsWith(path, if root == "/" then "/" else root + "/")
+
+
+let applies(now: Int64, caller: Caller, grant: Grant): Bool =
+  isLive(now, grant)
+  && (grant.session == None || grant.session == Some(caller.session))
+  && (grant.branch == None || grant.branch == caller.branch)
+  && (match grant.folder with
+      | Some(folder) -> isUnder(folder, caller.folder)
+      | None -> true)
+
+
+/// Folders inside a granted folder that a write grant leaves out unless it names them: git's hooks
+/// and config, and Claude's settings, are ways to run programs later.
+let isSealed(root: String, path: String): Bool =
+  let below = String.toLowercase(String.dropFirst(path, String.length(root)))
+  String.split(below, "/")
+  |> List.any(fun part -> part == ".git" || part == ".claude" || part == ".mcp.json")
+
+
+/// Dark's own store and permissions are never an agent's to touch, whatever was granted.
+let isDarks(path: String): Bool =
+  List.contains(String.split(String.toLowercase(path), "/"), ".darklang")
+
+
+let scopeCovers(scope: LanguageTools.Permissions.Scope<'a>, value: 'a): Bool =
+  match scope with
+  | All -> true
+  | Only(only) -> only == value
+
+
+let hostCovers(
+  granted: LanguageTools.Permissions.HostRule,
+  asked: LanguageTools.Permissions.HostRule)
+  : Bool =
+  match granted, asked with
+  | Any, _ -> true
+  | Exact(g), Exact(a) -> g == a
+  | SubdomainsOf(g), Exact(a) -> a == g || String.endsWith(a, "." + g)
+  | _ -> false
+
+
+let httpCovers(
+  granted: LanguageTools.Permissions.HttpRule,
+  asked: LanguageTools.Permissions.HttpRule)
+  : Bool =
+  let path =
+    match granted.path, asked.path with
+    | All, _ -> true
+    | Exact(g), Exact(a) -> g == a
+    | Subtree(g), Exact(a) -> isUnder(g, a)
+    | _ -> false
+
+  let scopes =
+    match asked.method, asked.scheme, asked.port with
+    | Only(method), Only(scheme), Only(port) ->
+      scopeCovers(granted.method, method)
+      && scopeCovers(granted.scheme, scheme)
+      && scopeCovers(granted.port, port)
+    | _ -> false
+
+  let query =
+    match granted.query with
+    | All -> true
+    | Only(_) -> granted.query == asked.query
+
+  path && scopes && query && hostCovers(granted.host, asked.host)
+
+
+/// Whether one rule allows what a call needs. Paths in <param need> are resolved.
+let ruleCovers(rule: LanguageTools.Permissions.Rule, need: Programs.Need): Bool =
+  match rule, need with
+  | (Effect(FileRead) | FileRead(All)), Read(path) -> Bool.not(isDarks(path))
+  | FileRead(Only(root)), Read(path) -> isUnder(root, path) && Bool.not(isDarks(path))
+  | (Effect(FileWrite) | FileWrite(All)), Write(path) ->
+    Bool.not(isSealed("", path)) && Bool.not(isDarks(path))
+  | FileWrite(Only(root)), Write(path) ->
+    isUnder(root, path) && Bool.not(isSealed(root, path)) && Bool.not(isDarks(path))
+  | Http(granted), Fetch(url) ->
+    match LanguageTools.Permissions.httpRule("GET", url) with
+    | Some(Http(asked)) -> httpCovers(granted, asked)
+    | _ -> false
+  | Process(granted), Run(program, args) ->
+    scopeCovers(granted.executable, program) && scopeCovers(granted.args, args)
+  | _ -> false
+
+
+let covers(text: String, need: Programs.Need): Bool =
+  match need, String.stripPrefix(text, "tool ") with
+  | Tool(name), Some(granted) -> granted == name
+  | Tool(_), None -> false
+  | _, Some(_) -> false
+  | _, None ->
+    match LanguageTools.Permissions.parseRuleText(text) with
+    | Some(rules) -> List.any(rules, fun rule -> ruleCovers(rule, need))
+    | None -> false
+
+
+/// Whether the granted <param text> covers everything the <param asked> rule does.
+let textCovers(text: String, asked: String): Bool =
+  if text == asked then
+    true
+  else
+    match LanguageTools.Permissions.parseRuleText(asked) with
+    | Some([FileRead(Only(path))]) -> covers(text, Programs.Need.Read(path))
+    | Some([FileWrite(Only(path))]) -> covers(text, Programs.Need.Write(path))
+    | Some([Process({ executable = Only(program), args = Only(args) })]) ->
+      covers(text, Programs.Need.Run(program, args))
+    | Some([Http(asked)]) ->
+      match LanguageTools.Permissions.parseRuleText(text) with
+      | Some([Http(granted)]) -> httpCovers(granted, asked)
+      | _ -> false
+    | _ -> false
+
+
+/// The narrowest rule that would allow <param need>.
+let ruleFor(need: Programs.Need): String =
+  match need with
+  | Read(path) ->
+    LanguageTools.Permissions.renderRule(
+      LanguageTools.Permissions.Rule.FileRead(LanguageTools.Permissions.Scope.Only(path)))
+  | Write(path) ->
+    LanguageTools.Permissions.renderRule(
+      LanguageTools.Permissions.Rule.FileWrite(LanguageTools.Permissions.Scope.Only(path)))
+  | Fetch(url) -> $"http GET {LanguageTools.Permissions.quoteToken(url)}"
+  | Run(program, args) ->
+    LanguageTools.Permissions.renderRule(
+      LanguageTools.Permissions.Rule.Process(
+        LanguageTools.Permissions.ProcessRule
+          { executable = LanguageTools.Permissions.Scope.Only(program)
+            args = LanguageTools.Permissions.Scope.Only(args) }))
+  | Tool(name) -> $"tool {name}"
+
+
+/// Add a refused call to the queue, or count it again. Returns the queue and the request's number.
+let queued(
+  requests: List<Request>,
+  now: Int64,
+  caller: Caller,
+  tool: String,
+  rules: List<String>)
+  : (List<Request> * Int64) =
+  match requests |> List.findFirst(fun r -> r.session == caller.session && r.rules == rules) with
+  | Some(same) ->
+    let again = { same with times = same.times + 1, at = now }
+    (requests |> List.map(fun r -> if r.id == same.id then again else r), same.id)
+  | None ->
+    let id = 1 + List.fold(requests, 0, fun(top, r) -> if r.id > top then r.id else top)
+    let request =
+      Request
+        { id = id
+          session = caller.session
+          folder = caller.folder
+          branch = caller.branch
+          tool = tool
+          rules = rules
+          at = now
+          times = 1 }
+
+    let kept = List.drop(requests, List.length(requests) - requestsKept + 1)
+    (List.append(kept, request), id)
+
+
+/// Queue a refused call. Calls run side by side, so this reads the queue back and tries again when
+/// another call's write replaced it.
+let queue(now: Int64, caller: Caller, tool: String, rules: List<String>): Option<Int64> =
+  let attempt(found: Option<Int64>, _try: Int64): Option<Int64> =
+    let held =
+      readRequests()
+      |> List.findFirst(fun r -> r.session == caller.session && r.rules == rules && r.at >= now)
+
+    match held with
+    | Some(r) -> Some(r.id)
+    | None ->
+      let (requests, id) = queued(readRequests(), now, caller, tool, rules)
+      match saveRequests(requests) with
+      | Ok(_) -> Some(id)
+      | Error(_) -> found
+
+  List.fold(List.range(1, 3), None, attempt)

@@ -84,7 +84,7 @@ let settings : List<string> =
     "ai.agent" ]
 
 /// The settings that open HTTP's network guard or decide what traces record, the grant calls
-/// the person allowed, and their answer to the starter-set offer. They are the person's to change,
+/// the person allowed, what agents may do, and their answer to the starter-set offer. They are the person's to change,
 /// like the permission policy: `dark config set` or `dark permissions`, never code Dark runs,
 /// whatever that code was granted.
 let personOnly : List<string> =
@@ -92,7 +92,9 @@ let personOnly : List<string> =
     "http.private"
     "trace.record"
     "permissions.grants"
-    "permissions.starter" ]
+    "permissions.starter"
+    "claude.grants"
+    "claude.requests" ]
 
 /// Every key `dark config` answers for: the settings, and `instance.id`, which is read but
 /// never set.
@@ -106,6 +108,8 @@ let private internalKeys =
     "trace.offHintShown"
     "permissions.grants"
     "permissions.starter"
+    "claude.grants"
+    "claude.requests"
     "onboarding"
     "workspace.panes"
     "workspace.reviewTests" ]

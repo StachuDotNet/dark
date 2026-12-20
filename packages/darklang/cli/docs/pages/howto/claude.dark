@@ -1,0 +1,63 @@
+module Darklang.Cli.Docs.Pages.HowTo.Claude
+
+val aliases = [ "claude", "claude-code", "hooks" ]
+
+
+val page =
+  """# Deciding what Claude Code may do
+
+Claude Code can ask a program before every tool call. `dark claude hook` is such
+a program: a call runs only when your grants cover all of it. Anything else is
+refused with a reason, and waits in a queue for you. Claude isn't stopped; it
+goes on with other work.
+
+## Set it up
+
+`dark claude settings` prints the settings to install, and changes nothing. Run
+the agent in an account of its own, and keep the grants in another:
+
+```text
+$ dark claude settings --account grants
+```
+
+An admin saves that as `/etc/claude-code/managed-settings.json` and adds the one
+sudoers line it names. The agent's account can then ask, but can't read or
+change the grants. Without `--account`, any program you let Claude start can
+change them.
+
+## Grant something
+
+Grants are made from your terminal, never from Claude's:
+
+```text
+$ dark claude allow 'file read /home/me/app' --folder /home/me/app
+$ dark claude
+$ dark claude allow 12 for 1h
+$ dark claude remove 3
+```
+
+A grant is for one conversation (`--session`), the conversations working in a
+folder (`--folder`) or on a Git branch (`--branch`), or `--everywhere`, and can
+end by itself. A request's number grants it to the conversation that asked.
+
+A write grant leaves out the `.git` and `.claude` folders inside it.
+
+## Shell commands
+
+Dark reads the command, works out which files it touches, and runs each program
+by its full path. It knows the common ones that read or list, such as `ls`,
+`grep`, `find`, and `git status`. Other programs need a `process` grant. A
+command the shell would expand (`$x`, `*`, here-documents) is refused.
+
+Running Dark code (`dark eval`, `dark run`, `dark test`) needs the grant
+`tool dark-run`. That code answers to the agent account's own
+`dark permissions`.
+
+`rm` is always refused. `dark claude trash <path>` moves files to a trash
+instead, and `dark claude restore <number>` puts them back.
+
+## What it doesn't cover
+
+Dark checks how a program is started, not what it does afterwards. Letting
+Claude start `python3`, `make`, or `ssh` lets it do anything its account can.
+"""

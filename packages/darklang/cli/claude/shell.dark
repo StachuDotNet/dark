@@ -1,0 +1,275 @@
+/// Reading a shell command as data, so it can be checked and then written back as exactly what
+/// was checked. Only plain commands, joined by `&&`, `||`, `|` and `;`, with quotes and file
+/// redirects. Anything the shell would expand or run while reading the line is an Error.
+module Darklang.Cli.Claude.Shell
+
+type Token =
+  | Word(String)
+  | Op(String)
+
+
+/// `<op> <target>`: `>`, `>>`, `2>`, `2>>`, `&>`, or `<`; or `2>&1` with no target.
+type Redirect =
+  { op: String
+    target: String }
+
+
+type Command =
+  { words: List<String>
+
+    redirects: List<Redirect>
+
+    /// What joins this to the next command, "" for the last.
+    joined: String }
+
+
+type Mode =
+  | Plain
+  | Single
+  | Double
+
+
+type Scan =
+  { mode: Mode
+
+    /// The last byte was a backslash.
+    escaped: Bool
+
+    /// The word so far, newest byte first. None between words, which `''` is not.
+    word: Option<List<UInt8>>
+
+    /// Some of the word was quoted, so `2` in it is not a descriptor.
+    quoted: Bool
+
+    op: String
+
+    tokens: List<Token>
+
+    error: Option<String> }
+
+
+let textOf(reversed: List<UInt8>): String =
+  Utf8.decodeWithReplacement(Bytes.fromList(List.reverse(reversed)))
+
+
+let problem(s: Scan, message: String): Scan =
+  { s with error = Some(message) }
+
+
+/// The operator a run of operator characters is. Newlines end a command, like `;`.
+let operator(run: String): Result<String, String> =
+  match String.replaceAll(run, "\n", "") with
+  | "" -> Ok(";")
+  | "&&" | "||" | "|" | ";" | ">" | ">>" | "2>" | "2>>" | "<" | "&>" | "2>&" as op -> Ok(op)
+  | "&" -> Error("`&` starts work in the background")
+  | "<<" | "<<<" | "<<-" -> Error("a here-document")
+  | op -> Error($"`{op}`")
+
+
+let endOp(s: Scan): Scan =
+  if s.op == "" then
+    s
+  else
+    match operator(s.op) with
+    | Ok(op) -> { s with op = "", tokens = List.prepend(s.tokens, Token.Op(op)) }
+    | Error(what) -> problem(s, what)
+
+
+let endWord(s: Scan): Scan =
+  match s.word with
+  | None -> s
+  | Some(word) ->
+    { s with
+        word = None
+        quoted = false
+        tokens = List.prepend(s.tokens, Token.Word(textOf(word))) }
+
+
+let add(s: Scan, byte: UInt8): Scan =
+  let s = endOp(s)
+  { s with word = Some(List.prepend(Option.withDefault(s.word, []), byte)) }
+
+
+let openQuote(s: Scan, mode: Mode): Scan =
+  let s = endOp(s)
+  { s with mode = mode, quoted = true, word = Some(Option.withDefault(s.word, [])) }
+
+
+let isPlain(b: UInt8): Bool =
+  b >= 97 && b <= 122
+  || b >= 64 && b <= 90
+  || b >= 43 && b <= 58
+  || b == 61
+  || b == 95
+  || b == 37
+  || b == 94
+  || b >= 128
+
+
+let addOp(s: Scan, text: String): Scan =
+  // `2>`: a word that is just `2`, with nothing between it and the `>`.
+  if text == ">" && s.op == "" && s.word == Some([ 50 ]) && Bool.not(s.quoted) then
+    { s with word = None, op = "2>" }
+  else
+    let s = endWord(s)
+    { s with op = s.op + text }
+
+
+let plainByte(s: Scan, b: UInt8): Scan =
+  if isPlain(b) then
+    add(s, b)
+  else
+    match b with
+    | 32 | 9 -> endOp(endWord(s))
+    | 10 -> addOp(s, "\n")
+    | 38 -> addOp(s, "&")
+    | 124 -> addOp(s, "|")
+    | 59 -> addOp(s, ";")
+    | 60 -> addOp(s, "<")
+    | 62 -> addOp(s, ">")
+    | 39 -> openQuote(s, Mode.Single)
+    | 34 -> openQuote(s, Mode.Double)
+    | 92 -> { s with escaped = true }
+    | 126 | 35 when Option.isSome(s.word) -> add(s, b)
+    | 126 -> problem(s, "`~`; write the whole path")
+    | 35 -> problem(s, "a comment")
+    | 36 -> problem(s, "`$`, which the shell replaces with something else")
+    | 96 -> problem(s, "a command inside backquotes")
+    | 42 | 63 | 91 | 93 | 123 | 125 ->
+      problem(s, "a pattern the shell expands; `find <folder> -name <pattern>` finds files")
+    | 40 | 41 -> problem(s, "parentheses")
+    | 33 -> problem(s, "`!`")
+    | _ -> problem(s, "a control character")
+
+
+let step(s: Scan, b: UInt8): Scan =
+  match s.error, s.escaped, s.mode with
+  | Some(_), _, _ -> s
+  | _, true, Double ->
+    let s = { s with escaped = false }
+    match b with
+    | 34 | 92 | 36 | 96 -> add(s, b)
+    | 10 -> s
+    | _ -> add(add(s, 92), b)
+  | _, true, _ ->
+    let s = { s with escaped = false }
+    if b == 10 then s else { add(s, b) with quoted = true }
+  | _, _, Single -> if b == 39 then { s with mode = Mode.Plain } else add(s, b)
+  | _, _, Double ->
+    match b with
+    | 34 -> { s with mode = Mode.Plain }
+    | 92 -> { s with escaped = true }
+    | 36 -> problem(s, "`$`, which the shell replaces with something else")
+    | 96 -> problem(s, "a command inside backquotes")
+    | _ -> add(s, b)
+  | _, _, Plain -> plainByte(s, b)
+
+
+let tokens(text: String): Result<List<Token>, String> =
+  let bytes = Bytes.toList(Utf8.encode(text))
+  let start =
+    Scan
+      { mode = Mode.Plain
+        escaped = false
+        word = None
+        quoted = false
+        op = ""
+        tokens = []
+        error = None }
+
+  let scanned = List.fold(bytes, start, step)
+  let ended = if Option.isSome(scanned.error) then scanned else endOp(endWord(scanned))
+  match ended.error with
+  | Some(what) -> Error(what)
+  | None ->
+    if ended.mode != Mode.Plain || ended.escaped then
+      Error("a quote that never closes")
+    else if List.contains(bytes, 0) then
+      Error("a control character")
+    else
+      Ok(List.reverse(ended.tokens))
+
+
+type Build =
+  { commands: List<Command>
+    words: List<String>
+    redirects: List<Redirect>
+    waiting: Option<String>
+    error: Option<String> }
+
+
+let endCommand(b: Build, joined: String): Build =
+  match b.words, b.waiting with
+  | _, Some(_) -> { b with error = Some("a redirect with no file") }
+  | [], None ->
+    // An empty line, or a newline after `&&`.
+    if joined == ";" && List.isEmpty(b.redirects) then
+      b
+    else
+      { b with error = Some($"`{joined}` with no command before it") }
+  | words, None ->
+    let command =
+      Command
+        { words = List.reverse(words), redirects = List.reverse(b.redirects), joined = joined }
+
+    { b with commands = List.prepend(b.commands, command), words = [], redirects = [] }
+
+
+let build(b: Build, token: Token): Build =
+  match b.error, token, b.waiting with
+  | Some(_), _, _ -> b
+  | _, Word("1"), Some("2>&") ->
+    { b with
+        waiting = None
+        redirects = List.prepend(b.redirects, Redirect { op = "2>&1", target = "" }) }
+  | _, Word(_), Some("2>&") -> { b with error = Some("a redirect to a descriptor") }
+  | _, Word(target), Some(op) ->
+    { b with
+        waiting = None
+        redirects = List.prepend(b.redirects, Redirect { op = op, target = target }) }
+  | _, Word(word), None -> { b with words = List.prepend(b.words, word) }
+  | _, Op("&&" | "||" | "|" | ";" as op), _ -> endCommand(b, op)
+  | _, Op(_), Some(_) -> { b with error = Some("a redirect with no file") }
+  | _, Op(op), None -> { b with waiting = Some(op) }
+
+
+/// The commands of a line, or what in it can't be checked.
+let parse(text: String): Result<List<Command>, String> =
+  match tokens(text) with
+  | Error(what) -> Error(what)
+  | Ok(tokens) ->
+    let start = Build { commands = [], words = [], redirects = [], waiting = None, error = None }
+    let built = List.fold(List.append(tokens, Token.Op(";")), start, build)
+    match built.error, built.commands with
+    | Some(what), _ -> Error(what)
+    | None, [] -> Error("an empty command")
+    | None, [last, ...before] ->
+      if last.joined != ";" then
+        Error("a line that ends early")
+      else
+        Ok(List.reverse([ { last with joined = "" }, ...before ]))
+
+
+/// <param word> as the shell reads it back unchanged.
+let quote(word: String): String =
+  let bytes = Utf8.encode(word)
+  let safe = Bytes.toList(bytes) |> List.all(fun b -> isPlain(b) && b < 128 && b != 94)
+  if safe && word != "" then
+    word
+  else
+    let inner = Bytes.replaceAll(bytes, Utf8.encode("'"), Utf8.encode("'\\''"))
+    "'" + Utf8.decodeWithReplacement(inner) + "'"
+
+
+let writeRedirect(r: Redirect): String =
+  if r.target == "" then r.op else r.op + " " + quote(r.target)
+
+
+/// The line the shell runs: what was parsed, every word quoted, so nothing in it is expanded.
+let write(commands: List<Command>): String =
+  commands
+  |> List.map(fun c ->
+    let parts = List.concat(List.map(c.words, quote), List.map(c.redirects, writeRedirect))
+    let line = String.join(parts, " ")
+    if c.joined == "" then line else $"{line} {c.joined} ")
+  |> String.join("")

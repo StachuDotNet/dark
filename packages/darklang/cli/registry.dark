@@ -1026,6 +1026,15 @@ module Registry =
         Permissions.Command.complete)
 
       (
+        "claude",
+        "Decide what Claude Code may do on this machine",
+        [],
+        Claude.Command.accepts,
+        Claude.Command.execute,
+        Claude.Command.help,
+        Claude.Command.complete)
+
+      (
         "secrets",
         "Set the values of declared secrets on this machine",
         [ "secret" ],
@@ -1288,7 +1297,7 @@ module Registry =
         [ "branch", "branches", "switch", "merge", "rebase", "diff", "review", "resolve" ])
 
       ("Installation", [ "install", "update", "uninstall", "version", "install-status" ])
-      ("Security", [ "effects", "permissions", "secrets" ])
+      ("Security", [ "effects", "permissions", "claude", "secrets" ])
       (
         "Utilities",
         [ "clear", "help", "docs", "tour", "quit", "experiment", "backups", "config" ]) ]
