@@ -440,6 +440,23 @@ let execute
   }
 
 
+/// The exit code an entry fn returned, or None when it returned something else.
+let returnedCode (say : string -> unit) (returned : RT.Dval) : Option<int> =
+  // Exit codes are bounded; narrow safely rather than letting an out-of-Int32 result throw.
+  let ofBigInt (i : RT.DarkBigInt) : int =
+    match RT.DarkBigInt.toInt32 i with
+    | Some n -> n
+    | None ->
+      say
+        $"internal error: main function returned a BigInt outside exit-code range: {RT.DarkBigInt.toBigInt i}"
+      1
+  match returned with
+  | RT.DUInt8 i -> Some(int i)
+  | RT.DInt64 i -> Some(ofBigInt (RT.DarkBigInt.Finite i))
+  | RT.DBigInt i -> Some(ofBigInt i)
+  | _ -> None
+
+
 /// A command's exit code, from what its entry fn returned. A runtime error is said through
 /// <param say>, rendered by the CLI's own Dark code; <param releaseSeeded> is whether this binary
 /// carries its seed.
@@ -451,15 +468,6 @@ let exitCode
   (say : string -> unit)
   (result : RT.ExecutionResult)
   : int =
-  // Exit codes are bounded; narrow safely rather than letting an out-of-Int32 result throw.
-  let bigIntToExitCode (i : RT.DarkBigInt) : int =
-    match RT.DarkBigInt.toInt32 i with
-    | Some n -> n
-    | None ->
-      say
-        $"internal error: main function returned a BigInt outside exit-code range: {RT.DarkBigInt.toBigInt i}"
-      1
-
   match result with
   | Error(rte, callStack) ->
     // Error formatting uses trusted Darklang functions shipped with the CLI.
@@ -513,19 +521,19 @@ let exitCode
           $"internal error: Encountered a Runtime Error, tried to stringify it, and then _that_ failed.\nOriginal Error: {rte}\n{errorCallStackStr ()}\n\nError encountered when trying to stringify:\n{newErr}"
 
     1
-  | Ok(RT.DUInt8 i) -> int i
-  | Ok(RT.DInt64 i) -> bigIntToExitCode (RT.DarkBigInt.Finite i)
-  | Ok(RT.DBigInt i) -> bigIntToExitCode i
   | Ok dval ->
-    // Result formatting uses trusted Darklang functions shipped with the CLI.
-    let state =
-      state
-        store
-        builtins
-        packageManager
-        (LibExecution.Host.Config.defaults (protectedPaths store))
-      |> Exe.setInstancePolicy LibExecution.Permissions.Policy.allowAll
-    let output =
-      LibExecution.HostEvents.runHere (fun () -> Exe.dvalToRepr state dval)
-    say $"internal error: main function must return an int (returned {output})"
-    1
+    match returnedCode say dval with
+    | Some code -> code
+    | None ->
+      // Result formatting uses trusted Darklang functions shipped with the CLI.
+      let state =
+        state
+          store
+          builtins
+          packageManager
+          (LibExecution.Host.Config.defaults (protectedPaths store))
+        |> Exe.setInstancePolicy LibExecution.Permissions.Policy.allowAll
+      let output =
+        LibExecution.HostEvents.runHere (fun () -> Exe.dvalToRepr state dval)
+      say $"internal error: main function must return an int (returned {output})"
+      1

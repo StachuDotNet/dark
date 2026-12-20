@@ -361,6 +361,26 @@ let private registeredCommands (state : Target) : Task<List<string>> =
 ///
 /// The test makes its own big commit: which commit in the store is big depends on how the store was
 /// built (a reload, or a seed with a reload on top).
+/// The browser CLI runs the entry fn itself, so nothing else there notices when what the fn
+/// returns stops being an exit code.
+let private theEntryFnReturnsAnExitCode =
+  cliTest "what the CLI's entry fn returns is read as an exit code" (fun target ->
+    task {
+      let! (result : RT.ExecutionResult) =
+        Exe.executeFunction
+          (executionState target)
+          (RT.FQFnName.fqPackage (
+            LibExecution.PackageRefs.Fn.Cli.executeCliCommand ()
+          ))
+          []
+          (NEList.singleton (Dval.list RT.KTString [ RT.DString "no-such-command" ]))
+      let code =
+        match result with
+        | Ok returned -> Builtins.CliHost.Command.returnedCode failtest returned
+        | Error(rte, _) -> failtest $"the entry fn failed: {rte}"
+      Expect.equal code (Some 2) "an unknown command is a usage error"
+    })
+
 let private showingACommitDoesNotFetchEveryOp =
   instanceTest
     "showing a big commit's ops is capped, not fetched whole"
@@ -752,6 +772,7 @@ let tests : List<Test> =
     runStopsWhenStdoutCloses
     stdoutBytesArriveUnchanged
     testHelpCommand
+    theEntryFnReturnsAnExitCode
     showingACommitDoesNotFetchEveryOp
     permissionsRefusesAnEmptyRule
     permissionsAllowTakesSeveralRules

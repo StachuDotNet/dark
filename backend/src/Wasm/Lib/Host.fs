@@ -816,10 +816,13 @@ module Cli =
         |> Dval.list RT.KTString
         |> NEList.singleton
       match! Exe.executeFunction state fnName [] args with
-      | Ok(RT.DInt64 code) -> return int code
-      | Ok other ->
-        Browser.writeToTerminal $"\r\nCLI returned {other}\r\n"
-        return 0
+      | Ok returned ->
+        let say (line : string) = Browser.writeToTerminal $"\r\n{line}\r\n"
+        match Builtins.CliHost.Command.returnedCode say returned with
+        | Some code -> return code
+        | None ->
+          say $"CLI returned {returned}"
+          return 0
       | Error(rte, _) ->
         let! msg = Exe.runtimeErrorToString state rte
         let text =
