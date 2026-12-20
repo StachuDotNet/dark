@@ -17,15 +17,9 @@ module Fixtures =
     printLine("hello")
 
 
-  let countsFns(_args: List<String>): Int64 =
-    match LanguageTools.ProgramTypes.ItemLocation.parse(
-            "Darklang.Stdlib.List.map")
-          |> Option.andThen(fun l ->
-            LanguageTools.PackageManager.Function.find(
-              SCM.Branch.mainBranchId,
-              l)) with
-    | Some(_) -> 0
-    | None -> 1
+  let readsTraces(_args: List<String>): Int64 =
+    let _ = Tracing.Store.query(Tracing.TraceQuery.Newest(1))
+    0
 
 
   let catFile(args: List<String>): Int64 =
@@ -60,16 +54,13 @@ module Fixtures =
 
 /// Fns that only an instance can run.
 module StoreOnly =
-  let findsMap(): Bool =
-    LanguageTools.ProgramTypes.ItemLocation.parse("Darklang.Stdlib.List.map")
-    |> Option.andThen(fun l ->
-      LanguageTools.PackageManager.Function.find(SCM.Branch.mainBranchId, l))
-    |> Option.isSome
+  let readsTraces(): Tracing.TraceAnswer =
+    Tracing.Store.query(Tracing.TraceQuery.Newest(1))
 
 
   module Below =
-    let findsMapToo(): Bool =
-      Cli.Compile.Tests.StoreOnly.findsMap()
+    let readsTracesToo(): Tracing.TraceAnswer =
+      Cli.Compile.Tests.StoreOnly.readsTraces()
 
 
 val fixtures = "Darklang.Cli.Compile.Tests.Fixtures"
@@ -118,13 +109,13 @@ test unknownFn =
 
 
 test aFnThatNeedsTheStoreIsRefusedWithItsPath =
-  let name = $"{fixtures}.countsFns"
+  let name = $"{fixtures}.readsTraces"
   match Cli.Compile.entry(SCM.Branch.mainBranchId, name) with
   | Error(message) ->
     String.splitOnNewline(message)
     |> Test.equal(
-      [ $"{name} is not yet compiled: it needs the store, as it reads the package store."
-        $"  {name} -> Darklang.LanguageTools.PackageManager.Function.find -> Darklang.LanguageTools.PackageManager.findItem -> Builtin.pmFind"
+      [ $"{name} is not yet compiled: it needs the store, as it reads traces."
+        $"  {name} -> Darklang.Tracing.Store.query -> Builtin.tracesQuery"
         $"`dark run {name}` runs it here." ])
   | Ok(_) -> Test.fail("expected a refusal")
 
@@ -155,16 +146,25 @@ test theCliEntryGetsItsAccessWithoutApproval =
   |> Test.equal(None)
 
 
-test theCliEntryStillNeedsAnInstanceForTheStore =
+test theCliEntryStillNeedsAnInstanceForTraces =
   let cli = "Darklang.Cli.executeCliCommand"
   let reasons =
     reasonsFor(
-      [ LanguageTools.Permissions.Effect.PackageRead
+      [ LanguageTools.Permissions.Effect.TraceRead
         LanguageTools.Permissions.Effect.FileRead ])
 
   Compiler.Access.gated(cli, reasons)
   |> List.map(fun r -> r.effect)
-  |> Test.equal([ LanguageTools.Permissions.Effect.PackageRead ])
+  |> Test.equal([ LanguageTools.Permissions.Effect.TraceRead ])
+
+
+test readingThePackageStoreNeedsApprovalNotAnInstance =
+  [ LanguageTools.Permissions.Effect.PackageRead
+    LanguageTools.Permissions.Effect.PackageWrite ]
+  |> List.map(fun e -> (Compiler.Access.blocker(e), Compiler.Access.needsApproval(e)))
+  |> Test.equal(
+    [ (None, true)
+      (Some(Compiler.Access.Blocker.NeedsInstance), false) ])
 
 
 test otherEntriesStayGated =
@@ -298,7 +298,7 @@ test aLongCompilerMessageIsCut =
 
 
 test checkAnswersInstanceOnlyFnsItself =
-  [ Cli.Compile.precheck(SCM.Branch.mainBranchId, $"{fixtures}.countsFns")
+  [ Cli.Compile.precheck(SCM.Branch.mainBranchId, $"{fixtures}.readsTraces")
     Cli.Compile.precheck(SCM.Branch.mainBranchId, "Stdlib.NoSuch.fn") ]
   |> List.map(fun row -> Tuple2.first(Cli.Compile.rowColumns(row)))
   |> Test.equal([ "needs store", "not found" ])
@@ -731,7 +731,7 @@ test aKeptBuildSaysWhatMadeIt =
 
 
 test checkVerdictsAreKeptByHash =
-  let name = $"{fixtures}.countsFns"
+  let name = $"{fixtures}.readsTraces"
   let row = Cli.Compile.precheck(SCM.Branch.mainBranchId, name)
   match row.hash, Cli.Compile.verdictText(row) with
   | Some(hash), Some(text) ->
@@ -745,7 +745,7 @@ test checkVerdictsAreKeptByHash =
       (
         true,
         Some(
-          "needs store (reads the package store, via Darklang.LanguageTools.PackageManager.Function.find -> Darklang.LanguageTools.PackageManager.findItem -> Builtin.pmFind)")))
+          "needs store (reads traces, via Darklang.Tracing.Store.query -> Builtin.tracesQuery)")))
   | _ -> Test.fail("expected a verdict")
 
 
@@ -759,26 +759,27 @@ test aModuleListsTheFnsBelowIt =
   |> Test.equal(
     (
       "Darklang.Cli.Compile.Tests.StoreOnly",
-      [ "Darklang.Cli.Compile.Tests.StoreOnly.findsMap"
-        "Darklang.Cli.Compile.Tests.StoreOnly.Below.findsMapToo" ]))
+      [ "Darklang.Cli.Compile.Tests.StoreOnly.readsTraces"
+        "Darklang.Cli.Compile.Tests.StoreOnly.Below.readsTracesToo" ]))
 
 
 /// A call names its callee by hash, so changing the callee changes the caller's hash too.
 test aCallerNamesItsCalleeByHash =
-  let caller = fnHash("Darklang.Cli.Compile.Tests.StoreOnly.Below.findsMapToo")
+  let caller = fnHash("Darklang.Cli.Compile.Tests.StoreOnly.Below.readsTracesToo")
   Cli.Compile.walk([ caller ], Dict.empty)
   |> Dict.get(caller)
   |> Option.map(fun calls -> calls.fns)
   |> Test.equal(
-    Some([ fnHash("Darklang.Cli.Compile.Tests.StoreOnly.findsMap") ]))
+    Some([ fnHash("Darklang.Cli.Compile.Tests.StoreOnly.readsTraces") ]))
 
 
 test builtinsSayWhyTheyBlock =
   let blocked = Cli.Compile.blockedBuiltins()
-  [ "pmFind", "parse", "int64Add" ]
+  [ "tracesQuery", "pmFind", "pmSearch", "int64Add" ]
   |> List.map(fun b -> Dict.get(blocked, b))
   |> Test.equal(
-    [ Some("needs the store: reads the package store")
+    [ Some("needs the store: reads traces")
+      None
       Some("not yet: compiled code doesn't have it")
       None ])
 
@@ -790,7 +791,7 @@ let calls(fns: List<String>, builtins: List<String>): Cli.Compile.Calls =
 /// `a` reaches two blockers; `b` reaches `store` twice, through `c` and `d`; `p` and `q` call
 /// each other on the way to `x`; `y` calls `Builtin.x` too.
 val someGraph =
-  [ ("store", calls([], [ "pmFind" ]))
+  [ ("store", calls([], [ "tracesQuery" ]))
     ("x", calls([], [ "x" ]))
     ("a", calls([ "store", "x" ], []))
     ("b", calls([ "c", "d" ], []))
@@ -804,7 +805,7 @@ val someGraph =
 
 
 val someBlocked =
-  [ ("pmFind", "needs the store: reads the package store")
+  [ ("tracesQuery", "needs the store: reads traces")
     ("x", "not yet: compiled code doesn't have it") ]
   |> Dict.fromList
 
@@ -833,8 +834,8 @@ test aFnCountsAgainstEveryBlockerItReaches =
             fns = 3 }
 
         Cli.Compile.Blocker
-          { name = "Builtin.pmFind"
-            why = "needs the store: reads the package store"
+          { name = "Builtin.tracesQuery"
+            why = "needs the store: reads traces"
             fns = 2 } ]))
 
 
@@ -842,8 +843,8 @@ test eachRowSaysWhatItReaches =
   (Cli.Compile.summarize("A", someFns, someReached())).rows
   |> List.map(fun r -> (r.name, r.blockers))
   |> Test.equal(
-    [ ("A.a", [ "Builtin.pmFind", "Builtin.x" ])
-      ("A.b", [ "Builtin.pmFind" ])
+    [ ("A.a", [ "Builtin.tracesQuery", "Builtin.x" ])
+      ("A.b", [ "Builtin.tracesQuery" ])
       ("A.p", [ "Builtin.x" ])
       ("A.y", [ "Builtin.x" ])
       ("A.ok", []) ])
@@ -854,9 +855,9 @@ test aReportSaysHowManyCompileAndWhatBlocksTheRest =
   |> Test.equal(
     [ "A: 1 of 5 fns compile, 4 don't."
       ""
-      "fns reaching  blocker         why"
-      "           3  Builtin.x       not yet: compiled code doesn't have it"
-      "           2  Builtin.pmFind  needs the store: reads the package store"
+      "fns reaching  blocker              why"
+      "           3  Builtin.x            not yet: compiled code doesn't have it"
+      "           2  Builtin.tracesQuery  needs the store: reads traces"
       ""
       "A fn counts against every blocker it reaches, so the counts overlap."
       "`dark compile --check <fn>` says why one fn doesn't." ])
@@ -877,7 +878,7 @@ test aModuleIsReportedOn = Cli.Tests.Instance.withInstance(fun i ->
 
       Cli.Tests.Instance.says(
         out,
-        "           2  Builtin.pmFind  needs the store: reads the package store",
+        "           2  Builtin.tracesQuery  needs the store: reads traces",
         "it names the blocker") ]))
 
 

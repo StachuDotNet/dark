@@ -17,20 +17,19 @@ type Blocker =
 let blocker(effect: Effect): Option<Blocker> =
   match effect with
   // a secret's value lives in this machine's vault
-  | PackageRead | PackageWrite | TraceRead | TraceWrite | Runtime | Secret ->
-    Some(Blocker.NeedsInstance)
+  | PackageWrite | TraceRead | TraceWrite | Runtime | Secret -> Some(Blocker.NeedsInstance)
   | Http | HttpServer -> Some(Blocker.NeedsVettedTls)
   | _ -> None
 
 
 /// Whether compiling a fn with <param effect> needs that fn version's approval on this machine.
-/// Every executable may read stdin, print, read the clock and use randomness.
+/// Every executable may read stdin, print, read the clock and use randomness. One that reads the
+/// package store reads it through the store's mirror (`Store.View`).
 let needsApproval(effect: Effect): Bool =
   match effect with
   | Stdin | Stdout | Clock | Random | Raise | Concurrency -> false
-  | PackageRead | PackageWrite | TraceRead | TraceWrite | Runtime | Secret | Http | HttpServer ->
-    false
-  | FileRead | FileWrite | EnvRead | EnvWrite | Process | Native -> true
+  | PackageWrite | TraceRead | TraceWrite | Runtime | Secret | Http | HttpServer -> false
+  | PackageRead | FileRead | FileWrite | EnvRead | EnvWrite | Process | Native -> true
 
 
 let describe(effect: Effect): String =
