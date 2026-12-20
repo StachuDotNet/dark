@@ -305,6 +305,15 @@ module BrowserBuiltins =
   module NR = LibExecution.RuntimeTypes.NameResolution
   module Pending = LibExecution.Pending
   module Dval = LibExecution.Dval
+
+  /// The CLI's own read, for any descriptor but stdin: a file of the tab's.
+  let private readDescriptor : Lazy<BuiltInFnSig> =
+    lazy
+      (Builtins.Cli.Libs.Posix.fns ()
+       |> List.find (fun f -> f.name = fn "syscallRead" 0)
+       |> Exception.unwrapOptionInternal "no syscallRead builtin" []
+       |> _.fn)
+
   let private fns : List<BuiltInFn> =
     [ { name = fn "syscallPoll" 0
         typeParams = []
@@ -348,11 +357,14 @@ module BrowserBuiltins =
         typeParams = []
         parameters = [ Param.make "fd" TBigInt ""; Param.make "count" TInt64 "" ]
         returnType = TypeReference.result TBytes TInt64
-        description = "Reads the keys the page pushes in, as stdin (0)."
+        description =
+          "Reads the keys the page pushes in, as stdin (0), or a file open in the tab."
         fn =
           (function
-          | _, _, _, [| DBigInt fd; DInt64 count |] ->
-            if fd = DarkBigInt.Finite 0L && count >= 0L then
+          | state, vm, typeArgs, ([| DBigInt fd; DInt64 count |] as args) ->
+            if fd <> DarkBigInt.Finite 0L then
+              readDescriptor.Value(struct (state, vm, typeArgs, args))
+            elif count >= 0L then
               Browser.read (int (min count (int64 Int32.MaxValue)))
               |> Pending.map (fun bytes ->
                 Dval.resultOk
