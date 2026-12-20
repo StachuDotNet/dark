@@ -107,7 +107,7 @@ chmod 644 "$OUT" # the web server has to read it
 # The page fetches data.db and the host sends it precompressed: brotli_static serves the .br
 # (about half the .gz), gzip_static the .gz to a client without brotli. The browser's fetch
 # inflates either, so the runtime never decodes the store itself.
-python3 -c "import brotli,sys; open(sys.argv[1]+'.br','wb').write(brotli.compress(open(sys.argv[1],'rb').read(), quality=11, lgwin=24))" "$OUT"
+python3 -c "import brotli,sys; open(sys.argv[1]+'.br','wb').write(brotli.compress(open(sys.argv[1],'rb').read(), quality=9, lgwin=24))" "$OUT"
 gzip -9 -k -f "$OUT"
 # The script has never had an opinion on its own output. It printed the size and shipped
 # whatever it got, which is how a store built from a clone somebody had worked in all day
