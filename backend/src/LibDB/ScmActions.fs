@@ -468,7 +468,8 @@ let preview (store : Store) (b : PT.BranchId) : List<Detect.Conflict> =
   let onlyFollowed (b : Detect.Binding) : Detect.Binding =
     let before = Map.tryFind (b.owner, b.modules, b.name) editAtBase
     { b with
-        followed = b.followed && before |> Option.exists (fun ts -> b.originTs <= ts) }
+        followed =
+          b.followed && before |> Option.exists (fun ts -> b.originTs <= ts) }
   // What a branch edit replaced, as the PARENT sees it, is what the parent held at the branch's base.
   // The op says what the parent held when it was made (`SCM.Lineage`), and once the parent has moved
   // that is a version the branch never saw: read as written, a branch's second edit after the parent
@@ -660,35 +661,33 @@ type Failure =
 
 /// One op in a draft.
 type private DraftOp =
-  {
-    id : string
-    ts : string
-    /// Propagation wrote it.
-    followed : bool
-    op : PT.PackageOp
-  }
+  { id : string; ts : string; source : string; op : PT.PackageOp }
+
+/// The ops a query of (id, origin_ts, op_blob, source) answers with, those this build can decode.
+let private decodedOps
+  (conn : SqliteConnection)
+  (sql : string)
+  (ps : List<Param>)
+  : List<DraftOp> =
+  rows conn sql ps (fun r ->
+    (r.GetString 0, textOr r 1, r.GetFieldValue<byte[]> 2, r.GetString 3))
+  |> List.choose (fun (id, ts, blob, source) ->
+    match System.Guid.TryParse id with
+    | true, g ->
+      BS.PT.PackageOp.tryDeserialize g blob
+      |> Option.map (fun op -> { id = id; ts = ts; source = source; op = op })
+    | _ -> None)
 
 /// <param b>'s draft, oldest first, on the given connection. An op this build cannot decode is not in
 /// it: nothing here may drop what it could not read.
 let private draftOn (conn : SqliteConnection) (b : PT.BranchId) : List<DraftOp> =
   let where, ps = draftWhere b
-  let found =
-    rows
-      conn
-      ("SELECT p.id, p.origin_ts, p.op_blob, p.source FROM package_ops p WHERE "
-       + where
-       + " ORDER BY p.origin_ts, p.rowid")
-      ps
-      (fun r ->
-        (r.GetString 0, textOr r 1, r.GetFieldValue<byte[]> 2, r.GetString 3))
-  found
-  |> List.choose (fun (id, ts, blob, source) ->
-    match System.Guid.TryParse id with
-    | true, g ->
-      BS.PT.PackageOp.tryDeserialize g blob
-      |> Option.map (fun op ->
-        { id = id; ts = ts; followed = (source = "propagation"); op = op })
-    | _ -> None)
+  decodedOps
+    conn
+    ("SELECT p.id, p.origin_ts, p.op_blob, p.source FROM package_ops p WHERE "
+     + where
+     + " ORDER BY p.origin_ts, p.rowid")
+    ps
 
 /// Which draft ops a discard keeps.
 type DiscardWhat =
@@ -697,7 +696,8 @@ type DiscardWhat =
   /// One name's uncommitted bindings: `SetName`s and the overrides an `undo` writes. The content
   /// stays, since dropping content needs a reachability check.
   | Name of PT.ItemLocation
-  /// Superseded namings: per name, keep the binding that wrote the row the name has now.
+  /// Superseded namings: per name, keep the binding that wrote the row the name has now, and the
+  /// last edit it carries when it only followed that one.
   | Collapse
   /// Exactly these ops.
   | Ops of List<string>
@@ -746,53 +746,178 @@ let private kept
     let drop = Set.ofList dropIds
     draft |> List.filter (fun d -> not (Set.contains d.id drop))
   | Merged _
-  | Collapse ->
-    // The naming to KEEP for each name is the one that WROTE the row the name has now. A rebind to
-    // the hash a name already holds folds to nothing, so the keeper moves on only when the hash
-    // changes: A -> A keeps the first, A -> B -> A the third.
-    let key (loc : PT.ItemLocation) =
-      loc.owner + "|" + modulesOf loc + "|" + loc.name
-    // One that only followed a change keeps what it follows on from too, back to the last edit: that
-    // chain is how the fold tells it from an edit (`Layers.editStamp`).
-    let keepers =
-      draft
-      |> List.fold
-        (fun (acc : Map<string, List<string * string>>) d ->
-          match d.op with
-          | PT.PackageOp.SetName(loc, target, previous) ->
-            let k = key loc
-            let h = hashText target.hash
-            match Map.tryFind k acc with
-            | Some((_, standing) :: _) when standing = h -> acc
-            | standing ->
-              let before =
-                match previous, standing with
-                | Some p, Some chain when d.followed ->
-                  chain |> List.skipWhile (fun (_, h) -> h <> hashText p)
-                | _ -> []
-              Map.add k ((d.id, h) :: before) acc
-          | _ -> acc)
-        Map.empty
-    // A `Restore` names the revision it went back to, by op id. Keep that revision so undo can still
-    // find its predecessor after the draft is committed.
-    let restoredRevisions =
-      draft
-      |> List.choose (fun d ->
-        match d.op with
-        | PT.PackageOp.Decision(_, _, _, PT.DecisionKind.Restore(revision, _, _)) ->
-          Some(string revision)
-        | _ -> None)
-      |> Set.ofList
+  | Collapse -> draft
+
+/// What a compaction of <param draft> does: the ids it drops, and the namings it says again with the
+/// predecessor they have once those are gone (each with the op it replaces).
+///
+/// Per name it keeps the naming that won, and, when that one only followed a change, the last edit it
+/// follows on from: the fold tells an edit from a version nobody chose by that chain
+/// (`Layers.editStamp`), here and on every store these ops reach. A kept naming whose predecessor
+/// goes is said again with the one before that, so the chain reads on.
+let private compacted
+  (conn : SqliteConnection)
+  (branch : PT.BranchId)
+  (draft : List<DraftOp>)
+  : List<string> * List<DraftOp * PT.PackageOp> =
+  // A `Restore` names the revision it went back to, by op id. Keep that revision as it is, so undo
+  // can still find its predecessor after the draft is committed.
+  let restored =
     draft
-    |> List.filter (fun d ->
+    |> List.choose (fun d ->
       match d.op with
-      | PT.PackageOp.SetName(loc, _, _) ->
-        match Map.tryFind (key loc) keepers with
-        | Some chain ->
-          List.exists (fun (id, _) -> id = d.id) chain
-          || Set.contains d.id restoredRevisions
-        | None -> true
-      | _ -> true)
+      | PT.PackageOp.Decision(_, _, _, PT.DecisionKind.Restore(revision, _, _)) ->
+        Some(string revision)
+      | _ -> None)
+    |> Set.ofList
+  let namings =
+    draft
+    |> List.choose (fun d ->
+      match d.op with
+      | PT.PackageOp.SetName(loc, target, previous) ->
+        Some((loc, target, previous |> Option.map hashText), d)
+      | _ -> None)
+    |> List.groupBy (fun ((loc, _, _), _) -> (loc.owner, modulesOf loc, loc.name))
+    |> Map.toList
+  // Best first at each name. A naming that folded to nothing (the name held that hash already)
+  // wrote no row, and isn't here.
+  let order =
+    ids
+      conn
+      ("SELECT x.op_id FROM locations x
+        WHERE x.branch_id = @b AND x.op_id IN (SELECT value FROM json_each(@ids))
+        ORDER BY "
+       + Layers.locations.newestFirst)
+      [ "@b", box (string branch)
+        "@ids", box (jsonStrings (namings |> List.collect snd |> List.map (fun (_, d) -> d.id))) ]
+    |> List.mapi (fun i id -> (id, i))
+    |> Map.ofList
+  namings
+  |> List.map (fun (_, group) ->
+    let group = Array.ofList group
+    let at i =
+      let ((loc, target, previous), d) = group[i]
+      (loc, target, previous, d)
+    let ranked =
+      [ 0 .. group.Length - 1 ]
+      |> List.choose (fun i ->
+        let (_, _, _, d) = at i
+        Map.tryFind d.id order |> Option.map (fun rank -> (rank, i)))
+    match ranked with
+    | [] -> ([], [])
+    | _ ->
+      let keeper = ranked |> List.min |> snd
+      // the naming before <param i> that a predecessor of <param hash> means
+      let before (i : int) (hash : Option<string>) : Option<int> =
+        hash
+        |> Option.bind (fun h ->
+          [ i - 1 .. -1 .. 0 ]
+          |> List.tryFind (fun j ->
+            let (_, target, _, _) = at j
+            hashText target.hash = h))
+      let rec lastEdit (i : int) : Option<int> =
+        let (_, _, previous, d) = at i
+        if d.source <> "propagation" then
+          Some i
+        else
+          before i previous |> Option.bind lastEdit
+      let keeps =
+        keeper
+        :: Option.toList (lastEdit keeper)
+        @ ([ 0 .. group.Length - 1 ]
+           |> List.filter (fun i ->
+             let (_, _, _, d) = at i
+             Set.contains d.id restored))
+        |> Set.ofList
+      let rec leftBefore (i : int) (previous : Option<string>) : Option<string> =
+        match before i previous with
+        | Some j when not (Set.contains j keeps) ->
+          let (_, _, earlier, _) = at j
+          leftBefore j earlier
+        | _ -> previous
+      let dropped =
+        [ 0 .. group.Length - 1 ]
+        |> List.filter (fun i -> not (Set.contains i keeps))
+        |> List.map (fun i ->
+          let (_, _, _, d) = at i
+          d.id)
+      let again =
+        keeps
+        |> Set.toList
+        |> List.choose (fun i ->
+          let (loc, target, previous, d) = at i
+          let left = leftBefore i previous
+          if left = previous || Set.contains d.id restored then
+            None
+          else
+            Some(d, PT.PackageOp.SetName(loc, target, Option.map PT.Hash left)))
+      (dropped, again))
+  |> List.unzip
+  |> fun (dropped, again) -> (List.concat dropped, List.concat again)
+
+/// Say <param again>'s ops in place of those they replace, as they were: same stamp, commit and
+/// person. An op the branch already holds stays, and so does the one it would have replaced.
+let private sayAgainOn
+  (store : Store)
+  (conn : SqliteConnection)
+  (branch : PT.BranchId)
+  (again : List<DraftOp * PT.PackageOp>)
+  : unit =
+  let b = box (string branch)
+  let held =
+    ids
+      conn
+      "SELECT id FROM package_ops
+       WHERE branch_id = @b AND id IN (SELECT value FROM json_each(@ids))"
+      [ "@b", b
+        "@ids",
+        box (jsonStrings (again |> List.map (snd >> Inserts.computeOpHash >> string))) ]
+    |> Set.ofList
+  let again =
+    again
+    |> List.filter (fun (_, op) ->
+      not (Set.contains (string (Inserts.computeOpHash op)) held))
+    |> List.sortBy (fun (d, _) -> d.ts)
+  let was =
+    rows
+      conn
+      "SELECT id, commit_hash, author, authored_on, created_at FROM package_ops
+       WHERE branch_id = @b AND id IN (SELECT value FROM json_each(@ids))"
+      [ "@b", b; "@ids", box (jsonStrings (again |> List.map (fun (d, _) -> d.id))) ]
+      (fun r ->
+        (r.GetString 0,
+         ((if r.IsDBNull 1 then None else Some(r.GetString 1)),
+          r.GetValue 2,
+          r.GetValue 3,
+          r.GetValue 4)))
+    |> Map.ofList
+  let _ = dropOpsOn conn branch (again |> List.map (fun (d, _) -> d.id))
+  let ctx = PreparedBatch.newCtx conn
+  try
+    for (d, op) in again do
+      let (commit, author, authoredOn, createdAt) = Map.findUnsafe d.id was
+      let _ =
+        Inserts.storeAndFoldOn
+          store
+          ctx
+          branch
+          d.source
+          (fun _ -> d.ts)
+          (fun _ -> commit)
+          [ op ]
+      let _ =
+        exec
+          conn
+          "UPDATE package_ops SET author = @author, authored_on = @on, created_at = @at
+           WHERE branch_id = @b AND id = @id"
+          [ "@author", author
+            "@on", authoredOn
+            "@at", createdAt
+            "@b", b
+            "@id", box (string (Inserts.computeOpHash op)) ]
+      ()
+  finally
+    PreparedBatch.disposeCtx ctx
 
 /// Drop what <param what> names from <param branchId>'s draft, in one transaction: the ops and what
 /// they wrote. What their draft rows had superseded is live again, since a draft never touches the
@@ -811,26 +936,26 @@ let discard
         let draft =
           match what with
           | Merged merged ->
-            rows
+            decodedOps
               conn
-              "SELECT p.id, p.origin_ts, p.op_blob FROM package_ops p
+              "SELECT p.id, p.origin_ts, p.op_blob, p.source FROM package_ops p
                WHERE p.branch_id = @b AND p.authored_on = @merged
                ORDER BY p.origin_ts, p.rowid"
               [ "@b", box (string branchId); "@merged", box (string merged) ]
-              (fun r -> (r.GetString 0, textOr r 1, r.GetFieldValue<byte[]> 2))
-            |> List.choose (fun (id, ts, blob) ->
-              match System.Guid.TryParse id with
-              | true, g ->
-                BS.PT.PackageOp.tryDeserialize g blob
-                |> Option.map (fun op -> { id = id; ts = ts; op = op })
-              | _ -> None)
           | _ -> draftOn conn branchId
-        let keptIds = kept branchId what draft |> List.map _.id |> Set.ofList
-        let dropped =
-          draft
-          |> List.map _.id
-          |> List.filter (fun id -> not (Set.contains id keptIds))
+        let dropped, again =
+          match what with
+          | Collapse
+          | Merged _ -> compacted conn branchId draft
+          | _ ->
+            let keptIds = kept branchId what draft |> List.map _.id |> Set.ofList
+            let dropped =
+              draft
+              |> List.map _.id
+              |> List.filter (fun id -> not (Set.contains id keptIds))
+            (dropped, [])
         let n = dropOpsOn conn branchId dropped
+        sayAgainOn store conn branchId again
         step "discard.ops"
         // Delete the row of each dropped value that was never read and that no name
         // points at: nothing can reach it.
@@ -1192,9 +1317,7 @@ let private keepNewNamesOn
           match effect with
           | PT.PackageOp.SetName(loc, _, _) when
             not (
-              Set.contains
-                (Detect.fqn loc.owner (modulesOf loc) loc.name)
-                parentsNames
+              Set.contains (Detect.fqn loc.owner (modulesOf loc) loc.name) parentsNames
             )
             ->
             Inserts.storeAndFoldOn
@@ -1385,14 +1508,12 @@ let rebase
                 [ "@b", box (string branchId) ]
                 (fun r ->
                   (r.GetString 0,
-                   (r.GetString 1,
-                    if r.IsDBNull 2 then None else Some(r.GetString 2))))
+                   (r.GetString 1, if r.IsDBNull 2 then None else Some(r.GetString 2))))
               |> Map.ofList
             own
             |> List.filter (fun (id, _) -> Set.contains id takenIds)
             |> List.choose (fun (id, op) ->
-              Map.tryFind id stamps
-              |> Option.map (fun (ts, commit) -> (ts, commit, op)))
+              Map.tryFind id stamps |> Option.map (fun (ts, commit) -> (ts, commit, op)))
           let _ = dropOpsOn conn branchId (List.distinct (taken @ orphans))
           keepNewNamesOn store conn branchId renames parentsNames
           step "rebase.took-parents"

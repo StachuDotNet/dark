@@ -1,4 +1,4 @@
-/// Edits made apart, on a branch and on main or on two branches: each is in force once they meet, or on record as
+/// Edits made apart, on a branch and on main, on two branches or on two stores: each is in force once they meet, or on record as
 /// a conflict. `f` calls `g` and `h` calls `f`, so an edit of one makes the next follow.
 ///
 /// Part of `Darklang.Cli.Tests`.
@@ -61,6 +61,18 @@ let pendingIds(i: Instance.T): List<String> =
 /// `f` edited, and then following an edit of `g`: the last naming only followed, and still carries
 /// the edit.
 val fThenG = [ ("f", "Me.Meet.g() + 100"), ("g", "2") ]
+
+
+test anEditThatThenFollowedReachesAnotherStore = Sync.withTwo(fun(a, b) ->
+  let _ = seed(a)
+  let _ = Sync.carry(a, b)
+  let _ = onMain(a, fThenG)
+  let _ = Sync.carry(a, b)
+  Stdlib.Test.all(
+    [ Stdlib.Test.equal(value(a, "f"), "102")
+      Stdlib.Test.equal(value(b, "f"), "102")
+      Stdlib.Test.equal(value(b, "h"), "1102")
+      Stdlib.Test.equal(Sync.pendingIds(b), []) ]))
 
 
 test anEditThatThenFollowedLandsFromABranch = Instance.withProcess(fun i ->
@@ -181,3 +193,17 @@ test aConflictFromARebaseStaysUntilSettled = Instance.withProcess(fun i ->
       Stdlib.Test.expect(
         Stdlib.List.length(pending) == 1,
         $"one conflict, on f: {pending}") ]))
+
+
+test editsOnTwoStoresMeet = Sync.withTwo(fun(a, b) ->
+  let _ = seed(a)
+  let _ = Sync.carry(a, b)
+  let _ = onMain(a, [ ("f", "Me.Meet.g() + 100") ])
+  let _ = onMain(b, [ ("g", "2") ])
+  let _ = Sync.carry(a, b)
+  let _ = Sync.carry(b, a)
+  Stdlib.Test.all(
+    [ Stdlib.Test.equal(value(a, "h"), "1102")
+      Stdlib.Test.equal(value(b, "h"), "1102")
+      Stdlib.Test.equal(Sync.pendingIds(a), [])
+      Stdlib.Test.equal(Sync.pendingIds(b), []) ]))

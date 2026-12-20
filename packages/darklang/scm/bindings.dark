@@ -55,6 +55,9 @@ type BindingFilter =
   /// removals included (hash ""); kind "" for any. Fills `followed` and `author` too.
   | Held(branchId: Uuid, keys: List<(String * String * String * String)>)
 
+  /// Each of these (owner, modules, name, hash) this store has a naming for, on any branch: the newest.
+  | Versions(keys: List<(String * String * String * String)>)
+
 
 /// One binding. Which fields a filter fills is said on its case; the rest are ""
 /// (or None).
@@ -75,6 +78,9 @@ type BindingRow =
     /// The `origin_ts` of the last edit it carries: its own, or, when `followed`, that of the edit it
     /// follows. "" where the filter doesn't fill `followed`.
     editedTs: String
+
+    /// The hash that edit bound. `Held` only.
+    editedHash: String
 
     /// The hash this binding replaced, when the op said.
     previous: Option<String>

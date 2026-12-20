@@ -82,6 +82,13 @@ let private bindingFilterFromDT (f : Dval) : Bindings.Query =
   | DEnum(_, _, _, "Propagated", [ DUuid g ]) -> Bindings.Propagated(br g)
   | DEnum(_, _, _, "AuthoringOrder", [ DUuid g; o; m; n ]) ->
     Bindings.AuthoringOrder(br g, bindingName o m n)
+  | DEnum(_, _, _, "Versions", [ DList(_, Items(keys)) ]) ->
+    keys
+    |> List.map (function
+      | DTuple(o, m, [ n; DString h ]) -> (bindingName o m n, h)
+      | other ->
+        Exception.raiseInternal "expected a (name, hash) tuple" [ "got", other ])
+    |> Bindings.Versions
   | DEnum(_, _, _, ("EverBound" | "Held" as case), [ DUuid g; DList(_, Items(keys)) ]) ->
     let keys =
       keys
@@ -117,6 +124,8 @@ let private bindingRowToDT (b : Bindings.Binding) : Dval =
         "itemType", DString b.itemType
         "hash", DString b.hash
         "originTs", DString b.originTs
+        "editedTs", DString b.editedTs
+        "editedHash", DString b.editedHash
         "previous", Dval.option KTString (Option.map DString b.previous)
         "followed", DBool b.followed
         "author", DString b.author ]

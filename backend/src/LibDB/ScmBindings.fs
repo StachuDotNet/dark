@@ -48,8 +48,6 @@ type Query =
   /// Every hash the branch and its ancestors below main bound by an op or by propagation, per name,
   /// oldest first: a branch's own authoring history, which main's rows do not hold.
   | BranchHistory of branch : PT.BranchId
-  /// Each of these (name, hash) pairs this store has a naming for, on any branch: the newest one.
-  | Versions of List<Name * string>
   /// The names the branch's view shows as removed by a branch below main -- the branch itself or an
   /// ancestor -- with the removal's stamp. Main's own removals are not among them: a merge compares
   /// against those as main's bindings, not as removals.
@@ -63,6 +61,8 @@ type Query =
   /// What the branch's own layers hold at each (name, kind), its draft first, removals included
   /// (hash ""); kind "" for any. With whose op wrote it.
   | Held of branch : PT.BranchId * List<Name * string>
+  /// Each of these (name, hash) pairs this store has a naming for, on any branch: the newest one.
+  | Versions of List<Name * string>
 
 
 /// One answer row. Which fields are filled depends on the query; the rest are ""
@@ -79,6 +79,8 @@ type Binding =
     /// The `origin_ts` of the last edit it carries: its own, or, when `followed`, that of the edit it
     /// follows (`Layers.editStamp`). Filled where `followed` is.
     editedTs : string
+    /// The hash that edit bound. `Held` only.
+    editedHash : string
     /// The hash this binding replaced, when the op said.
     previous : Option<string>
     /// Propagation wrote it: it followed a change to something it uses, nobody edited it.
@@ -95,6 +97,7 @@ let private empty : Binding =
     hash = ""
     originTs = ""
     editedTs = ""
+    editedHash = ""
     previous = None
     followed = false
     author = "" }
@@ -140,6 +143,7 @@ let private fullBinding (read : RowReader) : Option<Binding> =
         hash = h
         originTs = orEmpty read "ts"
         editedTs = orEmpty read "edited"
+        editedHash = ""
         previous = read.stringOrNone "previous"
         followed = read.int64OrNone "followed" = Some 1L
         author = "" }
@@ -167,6 +171,7 @@ let private fullCols (x : string) =
 
 let private visibleCols = fullCols "visible"
 let private rowCols = fullCols "l"
+let private heldEdit = Layers.editStamp "l"
 
 let private view (store : Store) (b : PT.BranchId) = Layers.sqlParams store b true
 
@@ -399,9 +404,12 @@ let query (store : Store) (q : Query) : List<Binding> =
     else
       run
         store
-        $"SELECT {fullCols},
+        $"SELECT {rowCols},
                  COALESCE((SELECT author FROM package_ops a WHERE a.id = l.op_id LIMIT 1), '')
-                   AS author
+                   AS author,
+                 COALESCE((SELECT e.item_hash FROM locations e
+                           WHERE e.owner = l.owner AND e.modules = l.modules AND e.name = l.name
+                             AND e.origin_ts = {heldEdit} LIMIT 1), l.item_hash) AS edited_hash
           FROM json_each(@keys) j
           CROSS JOIN locations l
             ON l.owner = json_extract(j.value, '$[0]')
@@ -419,4 +427,30 @@ let query (store : Store) (q : Query) : List<Binding> =
           "branch", Sql.string (string b) ]
         (fun read ->
           fullBinding read
-          |> Option.map (fun b -> { b with author = orEmpty read "author" }))
+          |> Option.map (fun b ->
+            { b with
+                author = orEmpty read "author"
+                editedHash = orEmpty read "edited_hash" }))
+
+  | Versions keys ->
+    if List.isEmpty keys then
+      []
+    else
+      run
+        store
+        $"SELECT {rowCols}
+          FROM json_each(@keys) j
+          CROSS JOIN locations l ON l.rowid = (
+            SELECT v.rowid FROM locations v
+            WHERE v.owner = json_extract(j.value, '$[0]')
+              AND v.modules = json_extract(j.value, '$[1]')
+              AND v.name = json_extract(j.value, '$[2]')
+              AND v.item_hash = json_extract(j.value, '$[3]')
+            ORDER BY v.origin_ts DESC, v.rowid DESC LIMIT 1)"
+        [ "keys",
+          Sql.string (
+            keys
+            |> List.map (fun (n, h) -> [ n.owner; n.modules; n.name; h ])
+            |> jsonRows
+          ) ]
+        fullBinding

@@ -100,20 +100,65 @@ let withRename(c: SCM.Conflicts.Conflict, renamedTo: String): SCM.Conflicts.Conf
         reason = if c.reason == "removal is newer" then "the rename is newer" else c.reason }
 
 
-/// Some version on <param line> is <param hash>, or was built on it.
-let onLine(line: Line, hash: String): Bool =
-  line.versions |> List.any(fun v -> v.naming.hash == hash || v.naming.previous == Some(hash))
+/// <param line> without <param hash> and what was built on it: the versions made apart from it.
+let apartFrom(line: Line, hash: String): Line =
+  let (_, apart) =
+    line.versions
+    |> List.fold(([ hash ], []), fun((built, apart), v) ->
+      let onTop =
+        match v.naming.previous with
+        | Some(p) -> List.contains(built, p)
+        | None -> false
+
+      if onTop || v.naming.hash == hash then
+        (List.append(built, v.naming.hash), apart)
+      else
+        (built, List.append(apart, v)))
+
+  { line with versions = apart }
 
 
-/// The divergence one line makes with what this store holds, if any.
+/// The stamp of the last edit a line carries, and whether it only followed a change. A version
+/// propagation wrote carries the edit it followed on from: one on the line, or the one this store's
+/// copy of the line's start carries. Where this store lacks that start, the line counts as an edit.
+let lineEdit(line: Line): (String * Bool) =
+  match line.versions
+        |> List.filter(fun v -> Bool.not(v.followed))
+        |> List.last with
+  | Some(edit) -> (edit.originTs, false)
+  | None ->
+    match List.head(line.versions) with
+    | Some(first) ->
+      match first.baseEditedTs with
+      | Some(ts) -> (ts, true)
+      | None -> (first.originTs, false)
+    | None -> ("", false)
+
+
+/// The hash of the last edit <param line> carries; its last version's when that only followed.
+let lineEditHash(line: Line): String =
+  match line.versions |> List.filter(fun v -> Bool.not(v.followed)) |> List.last with
+  | Some(edit) -> edit.naming.hash
+  | None -> line.versions |> List.last |> Option.map(fun v -> v.naming.hash) |> Option.withDefault("")
+
+
+/// The divergence one line makes with what this store holds, if any. Both sides are stamped with the
+/// last edit they carry, as the fold goes by.
 let divergence(
   line: Line,
   localLabel: String,
   incomingLabel: String)
   : List<SCM.Conflicts.Conflict> =
+  let held = line.versions |> List.last |> Option.andThen(fun v -> v.held)
+  let line =
+    match held with
+    // The incoming line may have built on what this store holds.
+    | Some(local) when local.hash != "" -> apartFrom(line, local.hash)
+    | _ -> line
+
   match List.head(line.versions), List.last(line.versions) with
   | Some(first), Some(last) ->
-    match last.held with
+    match held with
     | None -> []
     | Some(local) ->
       // each side is named by its person, where sync knows whose it is
@@ -121,10 +166,13 @@ let divergence(
       let incomingLabel = if last.author == "" then incomingLabel else last.author
       let n = last.naming
       let kind = kindOf(line, local)
+      let (lineTs, lineFollowed) = lineEdit(line)
+      let localFollowed =
+        match first.baseEditedTs with
+        | Some(ts) -> local.followed && local.editedTs <= ts
+        | None -> false
+
       if local.hash == n.hash then
-        []
-      else if local.hash != "" && onLine(line, local.hash) then
-        // The incoming line built on what this store holds.
         []
       else if local.hash == "" && n.hash == "" then
         []
@@ -136,11 +184,11 @@ let divergence(
         match local.previous with
         | Some(removed) ->
           let builtOnIt = line.versions |> List.any(fun v -> v.naming.previous == Some(removed))
-          if removed != n.hash && (builtOnIt || last.originTs < local.originTs) then
+          if removed != n.hash && (builtOnIt || lineTs < local.originTs) then
             SCM.Conflicts.detectRemovals(
               incomingLabel,
               localLabel,
-              [ binding(n, kind, n.hash, last.originTs, first.naming.previous, last.followed) ],
+              [ binding(n, kind, n.hash, lineTs, first.naming.previous, lineFollowed) ],
               [ removal(n, local.originTs, Some(removed)) ])
             |> List.map(swapped)
           else
@@ -151,7 +199,7 @@ let divergence(
         SCM.Conflicts.detectRemovals(
           localLabel,
           incomingLabel,
-          [ binding(n, kind, local.hash, local.originTs, local.previous, local.followed) ],
+          [ binding(n, kind, local.hash, local.editedTs, local.previous, localFollowed) ],
           [ removal(n, last.originTs, n.previous) ])
         |> List.map(fun c -> withRename(c, n.renamedTo))
       else
@@ -167,12 +215,21 @@ let divergence(
                   name = n.name
                   baseHash = Option.withDefault(start, "") } ]
 
-        SCM.Conflicts.detect(
-          localLabel,
-          incomingLabel,
-          [ binding(n, kind, local.hash, local.originTs, local.previous, local.followed) ],
-          [ binding(n, kind, n.hash, last.originTs, first.naming.previous, last.followed) ],
-          bases)
+        let between = fun(mine, theirs) ->
+          SCM.Conflicts.detect(
+            localLabel,
+            incomingLabel,
+            [ binding(n, kind, mine, local.editedTs, local.previous, localFollowed) ],
+            [ binding(n, kind, theirs, lineTs, first.naming.previous, lineFollowed) ],
+            bases)
+
+        // Known by the two edits, not by versions that followed on from them since: other stores meet
+        // the same two edits at another moment, and settling it on one settles it on all.
+        let id =
+          between(local.editedHash, lineEditHash(line)) |> List.head |> Option.map(fun c -> c.id)
+
+        between(local.hash, n.hash)
+        |> List.map(fun c -> { c with id = Option.withDefault(id, c.id) })
   | _ -> []
 
 

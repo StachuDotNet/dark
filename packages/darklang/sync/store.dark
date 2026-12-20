@@ -152,6 +152,12 @@ type Held =
 
     originTs: String
 
+    /// the stamp of the last edit it carries: its own, or that of the edit it followed
+    editedTs: String
+
+    /// the hash that edit bound
+    editedHash: String
+
     previous: Option<String>
 
     kind: String
@@ -177,7 +183,11 @@ type Incoming =
 
     author: String
 
-    held: Option<Held> }
+    held: Option<Held>
+
+    /// the stamp of the last edit carried by the version the op says it replaced; None when it names
+    /// none, or this store doesn't have it
+    baseEditedTs: Option<String> }
 
 
 /// A conflict found in what arrived, and the branch to record it on.
@@ -861,6 +871,26 @@ let incoming(changes: Changes): Result<List<Incoming>, Failure> =
           else
             SCM.Bindings.query(SCM.Bindings.BindingFilter.Held(branchId, keys))
 
+        let replaced =
+          fresh
+          |> List.flatMap(fun o -> o.namings)
+          |> List.filterMap(fun n ->
+            n.previous |> Option.map(fun h -> (n.owner, n.modules, n.name, h)))
+          |> List.unique
+
+        let versions =
+          if List.isEmpty(replaced) then
+            Dict {}
+          else
+            SCM.Bindings.query(SCM.Bindings.BindingFilter.Versions(replaced))
+            |> List.map(fun b -> ($"{b.owner}/{b.modules}/{b.name}/{b.hash}", b))
+            |> Dict.fromList
+
+        let baseOf = fun n ->
+          n.previous
+          |> Option.andThen(fun h -> Dict.get(versions, $"{n.owner}/{n.modules}/{n.name}/{h}"))
+          |> Option.map(fun b -> b.editedTs)
+
         let heldAt = fun n ->
           here
           |> List.findFirst(fun b ->
@@ -872,6 +902,8 @@ let incoming(changes: Changes): Result<List<Incoming>, Failure> =
             Held
               { hash = b.hash
                 originTs = b.originTs
+                editedTs = b.editedTs
+                editedHash = b.editedHash
                 previous = b.previous
                 kind = b.itemType
                 followed = b.followed
@@ -887,7 +919,8 @@ let incoming(changes: Changes): Result<List<Incoming>, Failure> =
                 originTs = o.originTs
                 followed = o.source == "propagation"
                 author = o.author
-                held = heldAt(n) })))
+                held = heldAt(n)
+                baseEditedTs = baseOf(n) })))
     |> List.flatten
 
   Ok(found)

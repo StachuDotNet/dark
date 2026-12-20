@@ -203,6 +203,86 @@ let hello(): Hello =
   Hello { versions = versions(), id = id(), name = name(), now = now() }
 
 
+let dotted(owner: String, modules: String, name: String): String =
+  if modules == "" then $"{owner}.{name}" else $"{owner}.{modules}.{name}"
+
+
+/// Edits made apart meet here: one store's fn still calls the version of a name the other store has
+/// moved. It follows now, as it would have had both been made in one place, and is committed, so every
+/// store ends alike. Left for another store when it would carry something from this one's draft.
+let followMet(arrived: List<Store.Incoming>): Unit =
+  arrived
+  |> List.filter(fun i -> i.naming.hash != "")
+  |> List.groupBy(fun i -> i.branch)
+  |> List.iter(fun((branch, came)) ->
+    match Uuid.parse(branch) with
+    | Error(_) -> ()
+    | Ok(branchId) ->
+      let names =
+        came
+        |> List.map(fun i -> dotted(i.naming.owner, i.naming.modules, i.naming.name))
+        |> List.unique
+
+      let nameOf = fun l -> dotted(l.owner, String.join(l.modules, "."), l.name)
+
+      // what a branch calls of its parent's follows when it is rebased or merged
+      let itsOwn =
+        if SCM.Branch.isMain(branchId) then
+          []
+        else
+          SCM.PackageOps.branchBindings(branchId)
+          |> List.map(fun b -> dotted(b.owner, b.modules, b.name))
+
+      let outdated =
+        SCM.Constraints.outdatedUsagesOn(branchId)
+        |> Result.withDefault([])
+        |> List.filter(fun f ->
+          let usage = nameOf(f.usage)
+          let dependency = nameOf(f.dependency)
+          (List.contains(names, usage) || List.contains(names, dependency))
+          && (SCM.Branch.isMain(branchId) || List.contains(itsOwn, dependency)))
+
+      if Bool.not(List.isEmpty(outdated)) then
+        let before = SCM.PackageOps.draftOpIdsFor(branchId)
+        let drafted =
+          SCM.PackageOps.draftBindingsFor(branchId)
+          |> List.map(fun b -> dotted(b.owner, b.modules, b.name))
+
+        let moved =
+          outdated
+          |> List.flatMap(fun f ->
+            match f.detail with
+            | Versions(using, current) ->
+              SCM.Propagation.repointDependents(
+                branchId,
+                f.dependency,
+                f.dependencyKind,
+                [ using ],
+                current)
+              |> Result.withDefault([])
+              |> List.map(fun r -> nameOf(r.location))
+            | _ -> [])
+
+        let wrote =
+          SCM.PackageOps.draftOpIdsFor(branchId)
+          |> List.filter(fun id -> Bool.not(List.contains(before, id)))
+
+        if List.isEmpty(wrote) then
+          ()
+        else if List.any(moved, fun m -> List.contains(drafted, m)) then
+          let _ = SCM.Actions.discard(branchId, SCM.Actions.DiscardWhat.Ops(wrote))
+          ()
+        else
+          let _ =
+            SCM.PackageOps.commitOn(
+              branchId,
+              "followed edits made on another machine",
+              SCM.Actions.CommitScope.Only(wrote),
+              SCM.PackageOps.Namings.KeepAll)
+
+          ())
+
+
 /// Apply <param changes> here, recording the conflicts in them: names this store moved while the
 /// other store, <param incomingLabel>, moved them too. Also what arrived, as this store held it.
 let receive(
@@ -220,11 +300,9 @@ let receive(
           arrived,
           found |> List.filter(fun f -> List.contains(a.recorded, f.conflict.id)))
 
+      // a name new here has no callers to bring along
+      let _ = if List.any(arrived, fun i -> Option.isSome(i.held)) then followMet(arrived)
       (a, recorded, arrived)))
-
-
-let dotted(owner: String, modules: String, name: String): String =
-  if modules == "" then $"{owner}.{name}" else $"{owner}.{modules}.{name}"
 
 
 /// What this store is working on, per branch it could be standing on: main's draft, and the own

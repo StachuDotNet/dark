@@ -13,17 +13,17 @@
 /// drawn when both sides of a comparison say it, which is why the weaker reading is safe.
 module Darklang.SCM.Lineage
 
-/// The hash currently bound at `location` for `kind` on the PARENT of the branch being authored on (on
-/// main, main itself), if anything is.
+/// The hash currently bound at `location` for `kind` on the branch being authored on, if anything is:
+/// its own version, else its parent's.
 ///
-/// A branch's binding replaced what its PARENT binds, which is the fact a later merge wants: not the
-/// branch's own previous version.
+/// A branch's second edit replaces its first, so a store that holds the first can tell the second was
+/// made on top of it. What the branch forked from is its recorded base, which a merge compares with.
 let currentlyBound(
-  parent: Uuid,
+  branchId: Uuid,
   location: LanguageTools.ProgramTypes.ItemLocation,
   kind: LanguageTools.ProgramTypes.ItemKind)
   : Option<LanguageTools.ProgramTypes.Hash> =
-  PackageOps.liveBindingFor(parent, location)
+  PackageOps.liveBindingFor(branchId, location)
   |> Option.andThen(fun b ->
     if b.itemType == LanguageTools.ProgramTypes.ItemKind.toString(kind) then
       Some(LanguageTools.ProgramTypes.Hash.Hash(b.hash))
@@ -47,18 +47,12 @@ let recordPrevious(
   branchId: Uuid,
   ops: List<LanguageTools.ProgramTypes.PackageOp>)
   : List<LanguageTools.ProgramTypes.PackageOp> =
-  let parent =
-    if Branch.isMain(branchId) then
-      branchId
-    else
-      PackageOps.branchParentOf(branchId)
-
   ops
   |> List.map(fun op ->
     match op with
     | SetName(location, target, None) ->
       let previous =
-        currentlyBound(parent, location, LanguageTools.ProgramTypes.Reference.kind(target))
+        currentlyBound(branchId, location, LanguageTools.ProgramTypes.Reference.kind(target))
 
       LanguageTools.ProgramTypes.PackageOp.SetName(location, target, previous)
     // Same for an unbind: what it removes is what is live at the name on this branch, whatever kind.
