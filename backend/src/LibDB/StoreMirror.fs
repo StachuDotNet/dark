@@ -63,7 +63,8 @@ let fileRead
   fileIn dbPath file
   |> Result.bind (fun path ->
     try
-      use f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)
+      use f =
+        new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)
       if offset < 0L || length < 0L || offset + length > f.Length then
         Error $"the store's {file} ends before {offset + length}"
       else
@@ -143,6 +144,7 @@ let private triggers : string =
   @ state "branches" [ "id" ]
   @ state "branch_name_bases" [ "branch_id"; "owner"; "modules"; "name" ]
   @ state "conflicts" [ "id" ]
+  @ state "review_verdicts" [ "branch_id"; "item_name"; "item_hash"; "reviewer" ]
   |> String.concat "\n"
 
 
@@ -190,7 +192,8 @@ let position (conn : SqliteConnection) : string =
 
 /// An op's row, read inside the transaction that wrote it.
 type private OpRow =
-  { id : string
+  {
+    id : string
     branch : string
     authoredOn : string
     blob : byte[]
@@ -198,12 +201,14 @@ type private OpRow =
     source : string
     created : string
     ts : string
+    author : string
     /// Arrived in a build's embedded seed (`seed_ops`)
-    seed : bool }
+    seed : bool
+  }
 
 let private opColumns =
   "seq, id, branch_id, authored_on, op_blob, coalesce(commit_hash, ''), source, created_at, origin_ts,
-   EXISTS (SELECT 1 FROM seed_ops s WHERE s.op_id = package_ops.id)"
+   EXISTS (SELECT 1 FROM seed_ops s WHERE s.op_id = package_ops.id), author"
 
 let private readOp (r : SqliteDataReader) : string * OpRow =
   (text r 0,
@@ -215,10 +220,10 @@ let private readOp (r : SqliteDataReader) : string * OpRow =
      source = text r 6
      created = text r 7
      ts = text r 8
-     seed = r.GetInt64 9 <> 0L })
+     seed = r.GetInt64 9 <> 0L
+     author = text r 10 })
 
 let private opMetaLine (o : OpRow) : string =
-  // the author is "" until ops carry one
   line
     [ "opmeta"
       o.branch
@@ -227,7 +232,7 @@ let private opMetaLine (o : OpRow) : string =
       o.created
       o.authoredOn
       o.source
-      ""
+      o.author
       (if o.seed then "1" else "0") ]
 
 /// A truth table other than the op log: how to read its rows, and the lines a row (or its absence)
@@ -247,15 +252,14 @@ let private locationOf (owner : string) (modules : string) (name : string) : str
 
 let private tables : List<Table> =
   [ { name = "branches"
-      columns = "id, parent_id, name, created_at, merged_at, archived_at"
+      columns = "id, parent_id, name, created_at, merged_at, archived_at, owner"
       key = [ "id" ]
       order = "created_at, rowid"
       lines =
         fun fields ->
           match fields with
-          | [ id; parent; name; created; merged; archived ] ->
-            // the owner is "" until branches carry one
-            line [ "branch"; id; parent; name; created; "" ]
+          | [ id; parent; name; created; merged; archived; owner ] ->
+            line [ "branch"; id; parent; name; created; owner ]
             :: (if merged = "" && archived = "" then
                   []
                 else
@@ -282,6 +286,14 @@ let private tables : List<Table> =
                   housekeeping ] ]
           | _ -> []
       gone = fun key -> line ("commit-row-drop" :: key) }
+    // sync's: review verdicts travel with their branch
+    { name = "review_verdicts"
+      columns =
+        "branch_id, item_name, item_hash, reviewer, verdict, note, created_at"
+      key = [ "branch_id"; "item_name"; "item_hash"; "reviewer" ]
+      order = "rowid"
+      lines = fun fields -> [ line ("verdict" :: List.map hex fields) ]
+      gone = fun key -> line ("verdict-drop" :: List.map hex key) }
     { name = "conflicts"
       columns =
         "id, owner, modules, name, item_type, part, kind, candidates, auto_resolved_to,
@@ -745,8 +757,11 @@ type private Change = { what : string; keys : List<string> }
 /// A `package_blobs` row as a piece, or its `blob-drop` line once it is gone.
 let private blobPiece (conn : SqliteConnection) (hash : string) : Piece =
   match
-    rows conn "SELECT bytes FROM package_blobs WHERE hash = @h" [ "@h", hash ] (fun r ->
-      r.GetValue 0 :?> byte[])
+    rows
+      conn
+      "SELECT bytes FROM package_blobs WHERE hash = @h"
+      [ "@h", hash ]
+      (fun r -> r.GetValue 0 :?> byte[])
   with
   | [ bytes ] -> Blob(hash, bytes)
   | _ -> Line(line [ "blob-drop"; hash ])
@@ -805,6 +820,8 @@ let private delta
         |> Option.map (fun o -> Choice2Of4(oldBranch, oldCommit, o))
       | "op-delete", seq :: branch :: id :: _ when not (added.Contains seq) ->
         Some(Choice3Of4(branch, id))
+      // a sync's apply names the store what it wrote came from (`syncApply`)
+      | "from", peer :: _ -> Some(Choice4Of4 [ Line(line [ "from"; peer ]) ])
       | ("blob" | "blob-delete"), hash :: _ when Map.tryFind c lastWrite = Some i ->
         Some(Choice4Of4 [ blobPiece conn hash ])
       | name, keys when Map.tryFind c lastWrite = Some i ->

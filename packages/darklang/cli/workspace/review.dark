@@ -251,13 +251,7 @@ let reviewConflictLines(branchId: Uuid, id: String): List<String> =
   | Some(c) ->
     let binding = SCM.Conflicts.aboutABinding(c.kind)
     let what = if binding then "two versions" else "two wordings of its " + c.part
-    let why =
-      match c.reason with
-      | "later-origin-ts" -> "the later edit"
-      | "edit-over-followed" -> "the edit, over a version that only followed one"
-      | "tie-break-by-hash" -> "a tie-break, as both were made at once"
-      | other -> other
-
+    let why = SCM.Conflicts.reasonText(c.reason)
     let side(cand: SCM.Conflicts.Candidate): List<String> =
       let ours = cand.side == "local"
       let label = if ours then "ours" else "theirs"

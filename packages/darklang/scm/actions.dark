@@ -153,6 +153,10 @@ type DiscardWhat =
   /// Exactly these ops.
   | Ops(opIds: List<String>)
 
+  /// On main, after <param branchId> merged into it: of the namings it wrote, the superseded ones.
+  /// Local: only this store's history goes.
+  | Merged(branchId: Uuid)
+
 
 type Resolution =
   /// Keep the branch's version of a name: it wins on merge.

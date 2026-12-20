@@ -1,0 +1,273 @@
+/// The conflicts in what another store sent: names both stores moved while they were apart.
+///
+/// For each name the arrived ops change, the incoming LINE of versions (oldest first) is set
+/// against what this store holds there on the same branch. They diverged when this store's version
+/// is neither where the line ends nor anywhere on it: the other store never saw it, and this store
+/// moved the name while the other did. The other store, receiving this one's ops, finds the same
+/// pair from its side, so both record the same id, and the winner both name is the fold's.
+///
+/// The ids and winners come from the merge detector (`SCM.Conflicts.detect` and
+/// `detectRemovals`); this module only says which pair each line is.
+module Darklang.Sync.Conflicts
+
+/// One name's incoming line.
+type Line =
+  { branch: String
+
+    /// Oldest first.
+    versions: List<Store.Incoming> }
+
+
+let lineKey(i: Store.Incoming): String =
+  $"{i.branch}/{i.naming.owner}/{i.naming.modules}/{i.naming.name}"
+
+
+/// The arrived changes grouped by name, each line oldest first (ties by hash, as the fold breaks
+/// them).
+let lines(arrived: List<Store.Incoming>): List<Line> =
+  arrived
+  |> List.groupBy(lineKey)
+  |> List.map(fun((_, versions)) ->
+    let sorted = List.sortBy(versions, fun v -> v.originTs + "\t" + v.naming.hash)
+    let branch =
+      match versions with
+      | [first, ...] -> first.branch
+      | [] -> ""
+
+    Line { branch = branch, versions = sorted })
+
+
+/// The kind a line's versions say, else what this store holds there.
+let kindOf(line: Line, held: Store.Held): String =
+  line.versions
+  |> List.filterMap(fun v -> if v.naming.kind == "" then None else Some(v.naming.kind))
+  |> List.head
+  |> Option.withDefault(held.kind)
+
+
+let binding(
+  n: Store.Naming,
+  kind: String,
+  hash: String,
+  originTs: String,
+  previous: Option<String>,
+  followed: Bool)
+  : SCM.Conflicts.Binding =
+  SCM.Conflicts.Binding
+    { owner = n.owner
+      modules = n.modules
+      name = n.name
+      itemType = kind
+      hash = hash
+      originTs = originTs
+      author = ""
+      previous = previous
+      followed = followed }
+
+
+let removal(n: Store.Naming, originTs: String, previous: Option<String>): SCM.Conflicts.Removal =
+  SCM.Conflicts.Removal
+    { owner = n.owner
+      modules = n.modules
+      name = n.name
+      originTs = originTs
+      author = ""
+      previous = previous }
+
+
+/// A conflict whose two sides were swapped to ask the detector, put back: what it called local is
+/// incoming, and the other way round.
+let swapped(c: SCM.Conflicts.Conflict): SCM.Conflicts.Conflict =
+  { c with
+      candidates =
+        c.candidates
+        |> List.map(fun cand ->
+          { cand with side = if cand.side == "local" then "incoming" else "local" })
+        |> List.sortBy(fun cand -> if cand.side == "local" then 0 else 1)
+      reason = if c.reason == "your edit is newer" then "the edit is newer" else c.reason }
+
+
+/// A removal that came from a rename says where the name went.
+let withRename(c: SCM.Conflicts.Conflict, renamedTo: String): SCM.Conflicts.Conflict =
+  if renamedTo == "" then
+    c
+  else
+    { c with
+        candidates =
+          c.candidates
+          |> List.map(fun cand ->
+            if cand.removed then { cand with text = $"renamed to {renamedTo}" } else cand)
+        reason = if c.reason == "removal is newer" then "the rename is newer" else c.reason }
+
+
+/// Some version on <param line> is <param hash>, or was built on it.
+let onLine(line: Line, hash: String): Bool =
+  line.versions |> List.any(fun v -> v.naming.hash == hash || v.naming.previous == Some(hash))
+
+
+/// The divergence one line makes with what this store holds, if any.
+let divergence(
+  line: Line,
+  localLabel: String,
+  incomingLabel: String)
+  : List<SCM.Conflicts.Conflict> =
+  match List.head(line.versions), List.last(line.versions) with
+  | Some(first), Some(last) ->
+    match last.held with
+    | None -> []
+    | Some(local) ->
+      // each side is named by its person, where sync knows whose it is
+      let localLabel = if local.author == "" then localLabel else local.author
+      let incomingLabel = if last.author == "" then incomingLabel else last.author
+      let n = last.naming
+      let kind = kindOf(line, local)
+      if local.hash == n.hash then
+        []
+      else if local.hash != "" && onLine(line, local.hash) then
+        // The incoming line built on what this store holds.
+        []
+      else if local.hash == "" && n.hash == "" then
+        []
+      else if local.hash == "" then
+        // Removed here, changed there: a conflict when the change could not have seen the
+        // removal. It built on what this store removed, or it is older than the removal: the
+        // other store stamps after everything it holds, so an edit made there after the removal
+        // arrived is newer.
+        match local.previous with
+        | Some(removed) ->
+          let builtOnIt = line.versions |> List.any(fun v -> v.naming.previous == Some(removed))
+          if removed != n.hash && (builtOnIt || last.originTs < local.originTs) then
+            SCM.Conflicts.detectRemovals(
+              incomingLabel,
+              localLabel,
+              [ binding(n, kind, n.hash, last.originTs, first.naming.previous, last.followed) ],
+              [ removal(n, local.originTs, Some(removed)) ])
+            |> List.map(swapped)
+          else
+            []
+        | None -> []
+      else if n.hash == "" then
+        // Changed here, removed (or renamed away) there.
+        SCM.Conflicts.detectRemovals(
+          localLabel,
+          incomingLabel,
+          [ binding(n, kind, local.hash, local.originTs, local.previous, local.followed) ],
+          [ removal(n, last.originTs, n.previous) ])
+        |> List.map(fun c -> withRename(c, n.renamedTo))
+      else
+        // Both bound it. The line started from `first.previous`, which this store had already
+        // moved on from: that is the base both sides moved.
+        let bases =
+          match first.naming.previous, local.previous with
+          | None, None -> []
+          | start, _ ->
+            [ SCM.Conflicts.NameBase
+                { owner = n.owner
+                  modules = n.modules
+                  name = n.name
+                  baseHash = Option.withDefault(start, "") } ]
+
+        SCM.Conflicts.detect(
+          localLabel,
+          incomingLabel,
+          [ binding(n, kind, local.hash, local.originTs, local.previous, local.followed) ],
+          [ binding(n, kind, n.hash, last.originTs, first.naming.previous, last.followed) ],
+          bases)
+  | _ -> []
+
+
+/// The conflicts in <param arrived>, each with the branch to record it on. An edit kept over a
+/// version that only followed a change is not one: nobody chose that version.
+let find(
+  arrived: List<Store.Incoming>,
+  localLabel: String,
+  incomingLabel: String)
+  : List<Store.Found> =
+  lines(arrived)
+  |> List.map(fun line ->
+    divergence(line, localLabel, incomingLabel)
+    |> List.filter(fun c -> c.reason != "edit-over-followed")
+    |> List.map(fun c -> Store.Found { branch = line.branch, conflict = c }))
+  |> List.flatten
+
+
+/// An edit and a rename made apart, auto-resolved the way both meant: the edit follows the name to
+/// where the rename took it, and the old name stays gone, committed. The conflict stays recorded for
+/// a person to review (`dark conflicts`: ack, or override). Every store that finds it does the same,
+/// so all of them end alike. <param recorded> are the conflicts just recorded here.
+let followRenames(arrived: List<Store.Incoming>, recorded: List<Store.Found>): Unit =
+  recorded
+  |> List.iter(fun f ->
+    let c = f.conflict
+    let here =
+      arrived
+      |> List.filter(fun i ->
+        i.branch == f.branch
+        && i.naming.owner == c.owner
+        && i.naming.modules == c.modules
+        && i.naming.name == c.name)
+      |> List.last
+
+    match here, Uuid.parse(f.branch) with
+    | Some(i), Ok(branchId) ->
+      let n = i.naming
+      // (where the name went, the edit's hash, its kind)
+      let follow =
+        match i.held with
+        | Some(h) when n.renamedTo != "" && h.hash != "" -> Some((n.renamedTo, h.hash, h.kind))
+        | Some(h) when h.hash == "" && n.hash != "" ->
+          h.previous
+          |> Option.andThen(fun previous ->
+            SCM.Bindings.query(SCM.Bindings.BindingFilter.LocationOf(branchId, previous))
+            |> List.head)
+          |> Option.andThen(fun b ->
+            if b.name == c.name && b.modules == c.modules && b.owner == c.owner then
+              None
+            else
+              Some((Session.dotted(b.owner, b.modules, b.name), n.hash, n.kind)))
+        | _ -> None
+
+      match follow with
+      | Some((dotted, hash, kind)) ->
+        let parts = String.split(dotted, ".")
+        let target =
+          SCM.Deps.locationOf(
+            List.head(parts) |> Option.withDefault(""),
+            parts
+            |> List.drop(1)
+            |> List.reverse
+            |> List.drop(1)
+            |> List.reverse
+            |> String.join("."),
+            List.last(parts) |> Option.withDefault(""))
+
+        let old = SCM.Deps.locationOf(c.owner, c.modules, c.name)
+        let itemKind = SCM.Deps.kindOf(kind)
+        let reference =
+          LanguageTools.ProgramTypes.Reference.fromHashAndKind(
+            LanguageTools.ProgramTypes.Hash.Hash(hash),
+            itemKind)
+
+        let stillThere =
+          Bool.not(
+            List.isEmpty(
+              SCM.Bindings.query(
+                SCM.Bindings.BindingFilter.At(branchId, [ (c.owner, c.modules, c.name) ]))))
+
+        let ops =
+          List.concat(
+            [ LanguageTools.ProgramTypes.PackageOp.SetName(target, reference, None) ],
+            if stillThere then
+              [ LanguageTools.ProgramTypes.PackageOp.Unbind(
+                  LanguageTools.ProgramTypes.PackageLocation.ofItem(itemKind, old),
+                  None) ]
+            else
+              [])
+
+        let _ =
+          SCM.PackageOps.committedAs(branchId, c, fun _ ->
+            SCM.PackageOps.add(branchId, ops) |> Result.map(fun _ -> ()))
+
+        ()
+      | None -> ()
+    | _ -> ())

@@ -207,10 +207,12 @@ let fns () : List<BuiltInFn> =
       typeParams = []
       parameters = [ Param.make "file" TString "log or pack" ]
       returnType = TypeReference.result TInt64 TString
-      description = "The size of one of the store's own files, <param file>: log or pack."
+      description =
+        "The size of one of the store's own files, <param file>: log or pack."
       fn =
         (function
         | state, _, _, [| DString file |] ->
+          LibDB.Sqlite.Sql.mirrorOnAsk state.store
           match LibDB.StoreMirror.fileSize state.store.path file with
           | Ok size -> Dval.resultOk KTInt64 KTString (Dval.dint64 size)
           | Error e -> Dval.resultError KTInt64 KTString (DString e)
@@ -232,7 +234,8 @@ let fns () : List<BuiltInFn> =
         (function
         | state, _, _, [| DString file; DInt64 offset; DInt64 length |] ->
           match LibDB.StoreMirror.fileRead state.store.path file offset length with
-          | Ok bytes -> Dval.resultOk KTBytes KTString (LibExecution.Bytes.newEphemeral bytes)
+          | Ok bytes ->
+            Dval.resultOk KTBytes KTString (LibExecution.Bytes.newEphemeral bytes)
           | Error e -> Dval.resultError KTBytes KTString (DString e)
         | _ -> incorrectArgs ())
       previewable = Impure

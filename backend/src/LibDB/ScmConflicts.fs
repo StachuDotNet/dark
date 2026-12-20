@@ -116,7 +116,10 @@ let query (store : Store) (q : Query) : List<Row> =
        FROM conflicts l
        WHERE (id LIKE @ref || '%%'
               OR {ItemLocation.qualifiedNameSql} = @ref
-              OR name = @ref)
+              OR name = @ref
+              -- the tail of the name, whole segments: `Edit.f` for `Team.Edit.f`
+              OR substr('.' || {ItemLocation.qualifiedNameSql}, -length(@ref) - 1)
+                 = '.' || @ref)
          AND branch_id = @branch
        ORDER BY CASE WHEN status = 'pending' THEN 0 ELSE 1 END, created_at
        LIMIT 1"

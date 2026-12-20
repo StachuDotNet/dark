@@ -81,7 +81,9 @@ let settings : List<string> =
     "listing.types"
     "backups.daily"
     "instance.name"
-    "ai.agent" ]
+    "ai.agent"
+    "review.approveOwn"
+    "history.full" ]
 
 /// The settings that open HTTP's network guard or decide what traces record, the grant calls
 /// the person allowed, and their answer to the starter-set offer. They are the person's to change,
@@ -92,7 +94,8 @@ let personOnly : List<string> =
     "http.private"
     "trace.record"
     "permissions.grants"
-    "permissions.starter" ]
+    "permissions.starter"
+    "sync.hub" ]
 
 /// Every key `dark config` answers for: the settings, and `instance.id`, which is read but
 /// never set.
@@ -106,6 +109,7 @@ let private internalKeys =
     "trace.offHintShown"
     "permissions.grants"
     "permissions.starter"
+    "sync.hub"
     "onboarding"
     "workspace.panes"
     "workspace.reviewTests" ]
@@ -139,7 +143,9 @@ let check
       "http.loopback"
       "http.private"
       "exec.spread"
-      "exec.spreadPredict" ]
+      "exec.spreadPredict"
+      "review.approveOwn"
+      "history.full" ]
   let wholeNumber () = Error $"{key} takes a whole number, not {value}"
   if value = "" && List.contains key settings then
     Error $"{key} needs a value; `dark config unset {key}` goes back to the default"
@@ -208,14 +214,29 @@ let checkUnset (key : string) : Result<unit, string> =
     Error $"{key} is not a config key"
 
 
-/// Who this install is: `instance.id` is made here, once, and never changes; `instance.name` is
-/// what a person set. Both used to live in `cli-config.json` beside the store, written by Dark,
-/// so the first time the store has no id, the file's id and name move in, and the file is left
-/// alone. Every later call is one read.
+/// Where a store lives: this machine and the store's path. A copy of the store, on another machine
+/// or beside it, lives somewhere else.
+let private instanceHome (store : Store) : string =
+  let path = System.IO.Path.GetFullPath store.path
+  $"{System.Environment.MachineName}:{path}"
+
+/// Who this install is: `instance.id` is made here, once; `instance.name` is what a person set.
+/// Both used to live in `cli-config.json` beside the store, written by Dark, so the first time the
+/// store has no id, the file's id and name move in, and the file is left alone.
+///
+/// The id is kept with where it was made (`instance.home`). A store that finds itself somewhere else
+/// is a copy, and takes a new id: two stores syncing under one id would each be taken for the other.
+/// A store that merely moved pays one full comparison on its next sync. Every later call is one read.
 let ensureInstance (store : Store) : unit =
-  match get store "instance.id" with
-  | Some _ -> ()
-  | None ->
+  let here = instanceHome store
+  let known = getMany store [ "instance.id"; "instance.home" ]
+  match Map.tryFind "instance.id" known, Map.tryFind "instance.home" known with
+  | Some _, Some home when home = here -> ()
+  | Some _, None -> set store "instance.home" here
+  | Some _, Some _ ->
+    set store "instance.id" (string (System.Guid.NewGuid()))
+    set store "instance.home" here
+  | None, _ ->
     let fromFile =
       try
         let dir = System.IO.Path.GetDirectoryName store.path
@@ -248,3 +269,4 @@ let ensureInstance (store : Store) : unit =
       Map.tryFind "instance.id" fromFile
       |> Option.defaultWith (fun () -> string (System.Guid.NewGuid()))
     set store "instance.id" id
+    set store "instance.home" here

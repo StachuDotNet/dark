@@ -15,14 +15,18 @@ let renderFull(state: State, size: Cli.Tui.Size): List<Cli.UI.Layout.Span> =
   // navbar's Changes badge and the context line, so it has to agree with what Home and the Changes view
   // say -- which it can't if each of them counts for itself.
   let needsYou = state.scmStatus.needsYou
-  // The glance: what is waiting on you, or nothing.
+  // The glance: what is waiting on you, and sync when it can't keep up; or nothing.
   let unset = List.length(state.scmStatus.unsetSecrets)
   let (needsColored, needsPlain) =
-    if needsYou > 0 then
-      let t = "⚠ " + display(needsYou) + " need you"
+    let parts =
+      [ if needsYou > 0 then display(needsYou) + " need you" else "", syncTrouble(state.sync) ]
+      |> List.filter(fun p -> p != "")
+
+    match parts with
+    | [] -> ("", "")
+    | _ ->
+      let t = "⚠ " + String.join(parts, " · ")
       (Cli.UI.Colors.colorize(Cli.UI.Colors.pink, t), t)
-    else
-      ("", "")
 
   let (glanceColored, glancePlain) =
     if unset > 0 then
@@ -44,7 +48,7 @@ let renderFull(state: State, size: Cli.Tui.Size): List<Cli.UI.Layout.Span> =
     let branchStyled = Cli.UI.Colors.colorize(Cli.UI.Colors.bold + Cli.UI.Colors.purple, branch)
 
     // Drop the instance name first on narrow terminals.
-    let wherePlain = "    " + state.instanceName
+    let wherePlain = "    " + state.instanceName + syncWhere(state.sync)
     let fullLeftPlain = "  " + branch + wherePlain
     let fullLeft = "  " + branchStyled + dim(wherePlain)
     let branchOnlyPlain = "  " + branch
@@ -93,28 +97,19 @@ let renderFull(state: State, size: Cli.Tui.Size): List<Cli.UI.Layout.Span> =
 
   let hints = Cli.UI.Layout.fixedSize(1, fun r ->
     let h = Frame.fitFormatted(onboardingHints(state), r.cols)
-    let bad =
+    let (mark, background) =
       match state.messageKind with
-      | Succeeded -> false
-      | Refused -> true
-      | Failed -> true
+      | Succeeded -> (" ✓ ", Cli.UI.Colors.greenBg)
+      | Refused | Failed -> (" ✗ ", Cli.UI.Colors.pinkBg)
+      | Noted -> (" ⚠ ", Cli.UI.Colors.yellowBg)
 
-    let toastPlain =
-      if state.message == "" then
-        ""
-      else
-        (if bad then " ✗ " else " ✓ ") + state.message + " "
-
+    let toastPlain = if state.message == "" then "" else mark + state.message + " "
     let toastWidth = String.displayWidth(toastPlain)
     let toast =
       if toastPlain == "" then
         []
       else
-        let colored =
-          Cli.UI.Colors.colorize(
-            (if bad then Cli.UI.Colors.pinkBg else Cli.UI.Colors.greenBg) + Cli.UI.Colors.black,
-            toastPlain)
-
+        let colored = Cli.UI.Colors.colorize(background + Cli.UI.Colors.black, toastPlain)
         Cli.UI.Layout.at(r, 0, max(0, r.cols - toastWidth - 1), colored)
 
     // Clip the hints to stop short of the toast rather than letting the toast overwrite them. Canvas lets a

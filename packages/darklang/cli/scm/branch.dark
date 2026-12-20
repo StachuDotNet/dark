@@ -70,7 +70,7 @@ let branchRows(current: Uuid): List<ScmJson.BranchJson> =
     ScmJson.BranchJson
       { // Ids are `Uuid` inside and text only where the medium is text. JSON is text.
         id = display(b.id)
-        name = if b.name == "" then display(b.id) else b.name
+        name = SCM.Branches.handle(b)
         parent = display(b.parent)
         parentName = if SCM.Branch.isMain(b.parent) then "" else SCM.PackageOps.branchName(b.parent)
         ops = b.ops
@@ -206,7 +206,7 @@ let executeSwitchTo(state: AppState, branchRef: String, ifMissing: IfMissing): A
             // silently starting an empty impostor lets you edit a branch you believe holds your work.
             let namesake =
               SCM.Branches.list()
-              |> List.any(fun b -> b.name == handle && b.merged && b.id != branchId)
+              |> List.any(fun b -> SCM.Branches.handle(b) == handle && b.merged && b.id != branchId)
 
             if namesake then
               printNote(
@@ -430,7 +430,8 @@ val knownSubcommands =
 /// Whether <param name> is main or an unmerged branch's name. A merged branch's name is free again.
 let hasActiveBranchNamed(name: String): Bool =
   name == SCM.Branch.mainBranchName
-  || (SCM.Branches.list() |> List.any(fun b -> b.name == name && Bool.not(b.merged)))
+  || (SCM.Branches.list()
+      |> List.any(fun b -> SCM.Branches.handle(b) == name && Bool.not(b.merged)))
 
 
 /// `dark branch create <name>`: start a branch off the current one and move onto it. A name a branch
@@ -462,7 +463,7 @@ let startOrRefuse(name: String, parentId: Uuid, ifMissing: IfMissing): Option<(U
     let names =
       SCM.Branches.list()
       |> List.filter(fun b -> Bool.not(b.merged) && b.name != "")
-      |> List.map(fun b -> b.name)
+      |> List.map(fun b -> SCM.Branches.handle(b))
       |> List.prepend(SCM.Branch.mainBranchName)
 
     printError($"There is no branch named `{name}`.{Accepts.didYouMean(name, names)}")
@@ -472,11 +473,15 @@ let startOrRefuse(name: String, parentId: Uuid, ifMissing: IfMissing): Option<(U
 
 
 let start(name: String, parentId: Uuid): Option<(Uuid * Bool)> =
-  match SCM.PackageOps.ensureBranch(name, parentId) with
-  | Ok(pair) -> Some(pair)
-  | Error(e) ->
-    printError(SCM.Actions.failureMessage(e))
+  if String.contains(name, "/") then
+    printError($"\"{name}\" can't be a branch name: `<person>/<name>` is another person's branch.")
     None
+  else
+    match SCM.PackageOps.ensureBranch(name, parentId) with
+    | Ok(pair) -> Some(pair)
+    | Error(e) ->
+      printError(SCM.Actions.failureMessage(e))
+      None
 
 
 /// `dark switch [-c] [<id>]`. No argument reports where you are rather than switching, so a bare
@@ -506,8 +511,8 @@ let complete(state: AppState, args: List<String>): List<Completion.CompletionIte
 
   let branchNames =
     SCM.Branches.list()
-    |> List.map(fun b -> b.name)
-    |> List.filter(fun n -> n != "")
+    |> List.filter(fun b -> b.name != "")
+    |> List.map(fun b -> SCM.Branches.handle(b))
 
   let matching(options: List<String>, partial: String): List<Completion.CompletionItem> =
     options

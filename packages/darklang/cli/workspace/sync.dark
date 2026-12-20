@@ -1,0 +1,101 @@
+/// Sync on the workspace: a word in the header about how it stands, and what the background sync
+/// did, told once in the footer.
+///
+/// Part of `Darklang.Cli.Workspace`.
+module Darklang.Cli.Workspace
+
+/// How sync stands, for the header.
+type SyncGlance =
+  | Off
+
+  | Up
+
+  /// The token only reads: what you change stays here.
+  | ReadOnly
+
+  /// The hub hasn't answered for this many seconds.
+  | Away(seconds: Int64)
+
+  /// The hub turned this store away.
+  | TurnedAway
+
+
+/// How often the workspace looks at sync while it is on, in milliseconds.
+val syncTickMs = 5000
+
+
+let syncGlance(): SyncGlance =
+  match Sync.Client.link() with
+  | None -> SyncGlance.Off
+  | Some(_) ->
+    match Sync.Client.state() with
+    | None -> SyncGlance.Up
+    | Some(s) ->
+      match s.state with
+      | "up" -> if s.readOnly then SyncGlance.ReadOnly else SyncGlance.Up
+      | "refused" -> SyncGlance.TurnedAway
+      | _ -> SyncGlance.Away(Sync.Session.now() - s.since)
+
+
+let syncOn(state: State): Bool =
+  match state.sync with
+  | Off -> false
+  | _ -> true
+
+
+/// The header's quiet word, after the instance name; "" when there is nothing to say.
+let syncWhere(g: SyncGlance): String =
+  match g with
+  | Up -> " · synced"
+  | ReadOnly -> " · synced, read-only"
+  | Away(seconds) -> if seconds < 60 then " · synced" else ""
+  | _ -> ""
+
+
+/// The header's warning, beside "need you"; "" when sync keeps up.
+let syncTrouble(g: SyncGlance): String =
+  match g with
+  | Away(seconds) when seconds >= 60 -> $"sync offline {Sync.Client.span(seconds)}"
+  | TurnedAway -> "sync refused"
+  | _ -> ""
+
+
+/// A notice from the background sync, as the footer shows it.
+let syncNoticed(state: State, n: Sync.Client.Notice): State =
+  let (kind, text) =
+    match n with
+    | Conflicts(names) ->
+      (
+        MessageKind.Noted,
+        $"""sync: {plural(List.length(names), "name")} changed here and on another machine · ^r to settle""")
+    | ChangedUnder(lines) ->
+      let more = List.length(lines) - 1
+      let first = List.head(lines) |> Option.withDefault("")
+      (
+        MessageKind.Noted,
+        if more > 0 then
+          $"sync: {first}, and {display(more)} more"
+        else
+          $"sync: {first}")
+    | TurnedAway(_, detail) ->
+      (MessageKind.Failed, $"sync: the hub turned this store away: {detail}")
+    | OutOfReach(_, seconds) ->
+      (
+        MessageKind.Noted,
+        $"sync: the hub has been out of reach for {Sync.Client.span(seconds)}; changes wait here")
+
+  { state with message = text, messageKind = kind }
+
+
+/// Look at sync again, while it is on: the header's glance, and a notice the background sync
+/// left, if any.
+let syncLooked(state: State): State =
+  if Bool.not(syncOn(state)) then
+    state
+  else
+    let told =
+      match Sync.Client.notice() with
+      | Some(n) -> forceScmRefresh(syncNoticed(state, n))
+      | None -> state
+
+    { told with sync = syncGlance() }

@@ -51,6 +51,10 @@ type BindingFilter =
   /// ancestors. Fills owner, modules, name, kind, hash ("" for a removal).
   | AtCommit(commit: String, owner: String, modules: String, name: String)
 
+  /// What the branch's own layers hold at each (owner, modules, name, kind), its draft first,
+  /// removals included (hash ""); kind "" for any. Fills `followed` and `author` too.
+  | Held(branchId: Uuid, keys: List<(String * String * String * String)>)
+
 
 /// One binding. Which fields a filter fills is said on its case; the rest are ""
 /// (or None).
@@ -75,8 +79,11 @@ type BindingRow =
     /// The hash this binding replaced, when the op said.
     previous: Option<String>
 
-    /// Propagation wrote it: it followed a change to something it uses, nobody edited it.
-    followed: Bool }
+    /// Propagation wrote it: it followed a change, nobody edited it.
+    followed: Bool
+
+    /// The person whose store first sent the op that wrote it to a sync hub; "" for this store's.
+    author: String }
 
 
 /// The bindings <param f> asks for.

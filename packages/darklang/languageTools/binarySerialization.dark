@@ -1,12 +1,12 @@
 /// Program types in the binary format the package store keeps them in: the op blobs of
-/// `package_ops`, byte for byte (LibSerialization's format, version 11), so a blob written here
+/// `package_ops`, byte for byte (LibSerialization's format, version 1, the stable cut), so a blob written here
 /// reads there and back.
 ///
 /// Built on `Stdlib.Binary`: a writer adds to the chunks written so far, a reader returns what
 /// it read and where the next value starts, or -1 when the bytes don't hold one.
 module Darklang.LanguageTools.BinarySerialization
 
-val version = 11
+val version = 1
 
 
 // -- shared -------------------------------------------------------
@@ -39,13 +39,13 @@ let int128Text(b: Bytes, at: Int64): (BigInt * Int64) =
 /// bits 16-23 and the sign in bit 31.
 let writeDecimal(out: List<Bytes>, d: Decimal): List<Bytes> =
   let (unscaled, scale) = Decimal.toParts(d)
-  let negative = unscaled < 0z
-  let magnitude = if negative then 0z - unscaled else unscaled
-  let word = 4294967296z
-  let lo = BigInt.checkedMod(magnitude, word) |> Result.withDefault(0z)
-  let rest = BigInt.checkedDivide(magnitude, word) |> Result.withDefault(0z)
-  let mid = BigInt.checkedMod(rest, word) |> Result.withDefault(0z)
-  let hi = BigInt.checkedDivide(rest, word) |> Result.withDefault(0z)
+  let negative = unscaled < 0
+  let magnitude = if negative then 0 - unscaled else unscaled
+  let word = 4294967296
+  let lo = BigInt.checkedMod(magnitude, word) |> Result.withDefault(0)
+  let rest = BigInt.checkedDivide(magnitude, word) |> Result.withDefault(0)
+  let mid = BigInt.checkedMod(rest, word) |> Result.withDefault(0)
+  let hi = BigInt.checkedDivide(rest, word) |> Result.withDefault(0)
   let toInt = fun n -> BigInt.toInt64(n) |> Option.withDefault(0)
   let flags = scale << 16 | (if negative then 2147483648 else 0)
   out
@@ -60,11 +60,11 @@ let readDecimal(b: Bytes, at: Int64): (Decimal * Int64) =
   let (mid, a2) = Binary.Read.u32(b, a1)
   let (hi, a3) = Binary.Read.u32(b, a2)
   let (flags, a4) = Binary.Read.u32(b, a3)
-  let word = 4294967296z
+  let word = 4294967296
   let magnitude =
     (BigInt.fromInt64(hi) * word + BigInt.fromInt64(mid)) * word + BigInt.fromInt64(lo)
 
-  let unscaled = if flags >= 2147483648 then 0z - magnitude else magnitude
+  let unscaled = if flags >= 2147483648 then 0 - magnitude else magnitude
   match Decimal.fromParts(unscaled, flags >> 16 & 255) with
   | Some(d) -> (d, a4)
   | None -> (0.0dec, -1)

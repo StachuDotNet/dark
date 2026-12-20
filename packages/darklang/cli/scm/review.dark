@@ -1118,6 +1118,59 @@ let blocks(r: Record): Bool =
 
 
 /// `dark review [<branch>] [--json]`, `dark review html [<branch>]`, `dark review walk [<branch>]`
+/// The review inbox: every branch but main with items waiting for approval, the riskiest first (what
+/// reaches new effects, permissions or secrets before tests and docs), and how many conflicts wait.
+let inbox(): List<(String * Uuid * List<String> * String)> =
+  let rank = fun risk ->
+    match risk with
+    | "high" -> 0
+    | "medium" -> 1
+    | _ -> 2
+
+  SCM.Branches.list()
+  |> List.filter(fun b -> Bool.not(b.merged) && Bool.not(SCM.Branch.isMain(b.id)))
+  |> List.filterMap(fun b ->
+    match Branch.unapproved(b.id) with
+    | [] -> None
+    | waiting ->
+      let label = if b.owner == "" then b.name else b.owner + "/" + b.name
+      let risk =
+        (record(b.id, label)).items
+        |> List.filter(fun i -> List.contains(waiting, i.name))
+        |> List.map(fun i -> if i.kind == "test" then "low" else i.risk)
+        |> List.sortBy(rank)
+        |> List.head
+        |> Option.withDefault("low")
+
+      Some((label, b.id, waiting, risk)))
+  |> List.sortBy(fun((label, _, _, risk)) -> (rank(risk), label))
+
+
+let printInbox(state: AppState): AppState =
+  let waiting = inbox()
+  let conflicts =
+    SCM.Conflicts.pendingCount(state.currentBranchId)
+    + List.length(SCM.Conflicts.pendingElsewhere(state.currentBranchId))
+
+  match waiting, conflicts with
+  | [], 0 ->
+    Stderr.ok("nothing waits for review.")
+    state
+  | _ ->
+    waiting
+    |> List.iter(fun((label, _, items, risk)) ->
+      printLine(
+        $"{label}\t{risk}\t{Text.plural(List.length(items), "item")} to approve: {String.join(List.take(items, 3), ", ")}"))
+
+    if conflicts > 0 then
+      printLine($"conflicts\t-\t{Text.plural(conflicts, "conflict")} to ack or override")
+    else
+      ()
+
+    printHint("`dark review walk --all` to go through them, one key each.")
+    state
+
+
 let execute(state: AppState, args: List<String>): AppState =
   let refs = args |> List.filter(fun a -> Bool.not(String.startsWith(a, "-")))
   let answer(r: Record, asHtml: Bool): AppState =
@@ -1141,7 +1194,10 @@ let execute(state: AppState, args: List<String>): AppState =
       failed(state)
     | Some(branchId) -> answer(record(branchId, branchRef), asHtml)
 
+  let all = List.contains(args, "--all")
   match refs with
+  | [] when all -> printInbox(state)
+  | ["walk"] when all -> Walk.executeAll(state)
   | [] -> answer(draftRecord(state.currentBranchId), false)
   | ["html"] -> answer(draftRecord(state.currentBranchId), true)
   | ["html", branchRef] -> ofBranch(branchRef, true)

@@ -7,7 +7,7 @@ open Fumble
 open Prelude
 
 
-let private connStringFor (path : string) : string =
+let connStringFor (path : string) : string =
   $"Data Source={path};Mode=ReadWriteCreate;Cache=Private;Pooling=true"
 
 /// What both the Fumble queries and the raw-ADO paths open for <param store>.
@@ -367,6 +367,23 @@ module Sql =
         WriteGate.hold store (fun () ->
           use conn = openConnection (connString store)
           StoreMirror.rebuild conn store.path)
+
+  /// Make <param store>'s mirror when something asks to read it and there is none: a test's store,
+  /// which `ensureMirror` passes over, when it syncs or reads through Dark.
+  let mirrorOnAsk (store : Store) : unit =
+    if
+      store.layerOver.IsNone
+      && System.IO.File.Exists store.path
+      && not (isReadOnly store.path)
+      && not (
+        System.IO.File.Exists(
+          System.IO.Path.Combine(StoreMirror.dirOf store.path, "log")
+        )
+      )
+    then
+      WriteGate.hold store (fun () ->
+        use conn = openConnection (connString store)
+        StoreMirror.rebuild conn store.path)
 
   /// Count and time every SQL statement this process runs. Each path counts under a `sql.` name
   /// of its own; together they are every statement (`scripts/perf/_ui.py` sums them).

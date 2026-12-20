@@ -187,7 +187,8 @@ let detect
         resolvedBy = "" }
 
     match Map.tryFind k localByKey, Map.tryFind k baseByKey with
-    // Nobody edited it on either side: it follows whatever its callees settle to.
+    // Both only followed a change to something they use: nobody edited the name, so there is
+    // nothing to choose between. It follows what it uses once the two sides meet.
     | Some loc, _ when inc.followed && loc.followed -> None
     | Some loc, None when
       (bothCreatedFromNothing && loc.previous = None && inc.hash <> loc.hash)

@@ -67,3 +67,5 @@ echo "Copying the kept test store ($KEPT)"
 mkdir -p "$(dirname "$DEST")"
 rm -f "$DEST" "$DEST-wal" "$DEST-shm"
 cp "$KEPT" "$DEST"
+# Its ops came with the build, as a seed's do: a store syncing from it sends only what a test made.
+sqlite3 "$DEST" "INSERT OR IGNORE INTO seed_ops (op_id) SELECT id FROM package_ops;"

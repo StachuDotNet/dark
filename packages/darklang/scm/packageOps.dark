@@ -308,6 +308,9 @@ type OpFilter =
   /// for an empty log.
   | NextStamp
 
+  /// Which of these ops a branch holds: ids only.
+  | IdsOn(branchId: Uuid, ids: List<String>)
+
 
 /// One op-log row. `ts` is the authoring stamp (for the `Landed` cases, when the op landed here), ""
 /// where the case does not read it; `sizeBytes` is the blob's size, 0 where the case does not read the

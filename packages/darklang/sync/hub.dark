@@ -1,0 +1,358 @@
+/// The hub: the one store every other store syncs through. `dark sync serve` answers four requests
+/// over HTTP, each with a bearer token: `POST /sync/hello`, `/sync/have`, `/sync/push` and
+/// `/sync/pull`, plus `GET /health`. What each answers is `Sync.Session`'s decision; this module
+/// keeps the files beside the store (the tokens, one record per store that syncs here) and speaks
+/// HTTP.
+module Darklang.Sync.Hub
+
+/// Everything sync keeps beside the store.
+let dir(): String =
+  Cli.Path.parent(LanguageTools.LocalStore.path()) + "/sync"
+
+
+let peersDir(): String =
+  dir() + "/peers"
+
+
+let tokensPath(): String =
+  dir() + "/tokens.json"
+
+
+/// Write <param text> to <param path> so no reader sees half of it, readable only by this user.
+let writePrivate(path: String, text: String): Result<Unit, String> =
+  match Cli.Dir.createRecursive(Cli.Path.parent(path)) with
+  | Error(e) -> Error(display(e))
+  | Ok(_) ->
+    match Cli.File.writeAtomic(path, text) with
+    | Error(e) -> Error(display(e))
+    | Ok(_) ->
+      Cli.File.setPermissions(path, Cli.Posix.Modes.ownerOnly)
+      |> Result.mapError(fun e -> display(e))
+
+
+// Tokens
+
+/// One token the hub takes. Only its SHA-256 is kept, so a copy of the file lets nobody in. `id` is
+/// the hash's first 8 hex digits: what a person names to revoke one.
+type Token =
+  { id: String
+    hash: String
+    person: String
+    readOnly: Bool
+    label: String
+    createdAt: Int64
+    revokedAt: Option<Int64> }
+
+
+let hashOf(secret: String): String =
+  Base16.encode(Crypto.sha256(Utf8.encode(secret)))
+
+
+/// Every token the hub has made, revoked ones too. Read on every request, so a revoke counts from
+/// the next one.
+let tokens(): List<Token> =
+  match Cli.File.readText(tokensPath()) with
+  | Error(_) -> []
+  | Ok(text) -> Json.parse<List<Token>>(text) |> Result.withDefault([])
+
+
+let saveTokens(ts: List<Token>): Result<Unit, String> =
+  writePrivate(tokensPath(), Json.serialize<List<Token>>(ts))
+
+
+/// A new token for <param person>: the secret, shown once, and the record kept of it.
+let newToken(person: String, readOnly: Bool, label: String): Result<(String * Token), String> =
+  let secret =
+    List.range(1, 32)
+    |> List.map(fun _ -> UInt8.random(0, 255))
+    |> Bytes.fromList
+    |> Base16.encode
+
+  let hash = hashOf(secret)
+  let token =
+    Token
+      { id = String.first(hash, 8)
+        hash = hash
+        person = person
+        readOnly = readOnly
+        label = label
+        createdAt = Session.now()
+        revokedAt = None }
+
+  saveTokens(List.append(tokens(), token)) |> Result.map(fun _ -> (secret, token))
+
+
+/// <param t> is live, and <param which> is its id or its person.
+let names(t: Token, which: String): Bool =
+  t.revokedAt == None && (t.id == which || t.person == which)
+
+
+/// Revoke every live token whose id or person is <param which>. The ones revoked.
+let revoke(which: String): Result<List<Token>, String> =
+  let all = tokens()
+  let now = Session.now()
+  let revoked = all |> List.filter(fun t -> names(t, which))
+  let kept =
+    all |> List.map(fun t -> if names(t, which) then { t with revokedAt = Some(now) } else t)
+
+  match revoked with
+  | [] -> Ok([])
+  | _ -> saveTokens(kept) |> Result.map(fun _ -> revoked)
+
+
+/// The live token <param secret> is, if any. Compared in constant time.
+let check(secret: String): Option<Token> =
+  let presented = hashOf(secret)
+  tokens()
+  |> List.findFirst(fun t -> t.revokedAt == None && Crypto.constantTimeEquals(presented, t.hash))
+
+
+// The stores that sync here
+
+let peerPath(id: String): String =
+  $"{peersDir()}/{id}.json"
+
+
+/// A store's id names a file, so only what an id can hold.
+let validId(id: String): Bool =
+  id != ""
+  && String.length(id) <= 64
+  && (String.toList(id)
+      |> List.all(fun c -> String.contains("0123456789abcdefABCDEF-", String.fromChar(c))))
+
+
+let peer(id: String): Option<Session.Peer> =
+  match Cli.File.readText(peerPath(id)) with
+  | Error(_) -> None
+  | Ok(text) -> Json.parse<Session.Peer>(text) |> Result.toOption
+
+
+let savePeer(p: Session.Peer): Unit =
+  let _ = writePrivate(peerPath(p.id), Json.serialize<Session.Peer>(p))
+  ()
+
+
+let peers(): List<Session.Peer> =
+  match Cli.Dir.listFullPaths(peersDir()) with
+  | Error(_) -> []
+  | Ok(paths) ->
+    paths
+    |> List.filterMap(fun path ->
+      match Cli.File.readText(path) with
+      | Error(_) -> None
+      | Ok(text) -> Json.parse<Session.Peer>(text) |> Result.toOption)
+
+
+let backupMarker(): String =
+  dir() + "/backed-up"
+
+
+/// A backup of the hub's store, once a day while it serves. The first is a day after it started.
+let backupIfDue(): Unit =
+  let now = Session.now()
+  let last =
+    Cli.File.readText(backupMarker())
+    |> Result.toOption
+    |> Option.andThen(fun t -> Int64.parse(String.trim(t)) |> Result.toOption)
+    |> Option.withDefault(now)
+
+  let marker = backupMarker()
+  if now - last >= 86400 then
+    let _ = writePrivate(marker, display(now))
+    let _ = LanguageTools.LocalStore.backups(LanguageTools.LocalStore.BackupAction.Create)
+    ()
+  else
+    ()
+
+
+// HTTP
+
+let json(status: Int64, body: String): Http.Response =
+  Http.responseWithJson(status, body)
+
+
+let refused(r: Session.Refusal): Http.Response =
+  let status =
+    match r with
+    | Token -> 401
+    | ReadOnly -> 403
+    | Owner(_) -> 403
+    | Apply(_) -> 503
+    | Read(_) -> 503
+    | _ -> 409
+
+  json(status, Json.serialize<Session.Refusal>(r))
+
+
+let bearer(req: Http.Request): Option<String> =
+  match Http.Request.header(req, "authorization") with
+  | Some(v) ->
+    match String.splitFirst(String.trim(v), " ") with
+    | Some((scheme, secret)) when String.toLowercase(scheme) == "bearer" ->
+      Some(String.trim(secret))
+    | _ -> None
+  | None -> None
+
+
+let parsed(req: Http.Request): Result<'a, Http.Response> =
+  match Utf8.decode(req.body) with
+  | Error(_) -> Error(Http.badRequest("the body isn't UTF-8"))
+  | Ok(text) -> Json.parse<'a>(text) |> Result.mapError(fun e -> Http.badRequest(display(e)))
+
+
+let nowMs(): Int64 =
+  DateTime.subtractMs(DateTime.now(), DateTime.fromSeconds(0))
+
+
+/// What the hub logs about one request, as one JSON line on stdout.
+type LogLine =
+  { at: String
+
+    route: String
+
+    peer: String
+
+    /// The store's name and person, as the hub knows them.
+    name: String
+
+    person: String
+
+    status: Int64
+
+    /// Why the hub turned the request away; "" when it didn't.
+    refused: String
+
+    /// How many of the hub's log records the store doesn't hold yet.
+    behind: Int64
+
+    ms: Int64 }
+
+
+/// The refusal in <param response>'s body, by name; "" for an answer.
+let refusalIn(response: Http.Response): String =
+  if response.statusCode == 200 then
+    ""
+  else
+    match Utf8.decode(response.body) with
+    | Ok(text) ->
+      match Json.parse<Session.Refusal>(text) with
+      | Ok(r) ->
+        match r with
+        | Versions(_) -> "versions"
+        | Clock(_) -> "clock"
+        | Token -> "token"
+        | ReadOnly -> "read-only"
+        | Owner(_) -> "owner"
+        | NoHello -> "no-hello"
+        | Apply(_) -> "apply"
+        | Read(_) -> "read"
+      | Error(_) -> String.first(text, 80)
+    | Error(_) -> ""
+
+
+let log(route: String, peerId: String, response: Http.Response, startedMs: Int64): Unit =
+  let known = if validId(peerId) then peer(peerId) else None
+  let line =
+    LogLine
+      { at = DateTime.toStringISO8601BasicDateTime(DateTime.now())
+        route = route
+        peer = peerId
+        name =
+          known
+          |> Option.map(fun p -> p.name)
+          |> Option.withDefault("")
+        person =
+          known
+          |> Option.map(fun p -> p.person)
+          |> Option.withDefault("")
+        status = response.statusCode
+        refused = refusalIn(response)
+        behind =
+          match known with
+          | Some(p) when route == "pull" -> Store.recordsAfter(p.sent)
+          | _ -> 0
+        ms = nowMs() - startedMs }
+
+  printLine(Json.serialize<LogLine>(line))
+
+
+/// The answer to one sync request from the holder of <param token>.
+let answer(route: String, req: Http.Request, token: Token): (String * Http.Response) =
+  let caller = Session.Caller { person = token.person, readOnly = token.readOnly }
+  match route with
+  | "hello" ->
+    match parsed<Session.Hello>(req) with
+    | Error(r) -> ("", r)
+    | Ok(h) ->
+      if Bool.not(validId(h.id)) then
+        (h.id, Http.badRequest("not a store id"))
+      else
+        match Session.welcome(h, caller, peer(h.id)) with
+        | Error(r) -> (h.id, refused(r))
+        | Ok((w, p)) ->
+          let _ = savePeer(p)
+          let _ = backupIfDue()
+          (h.id, json(200, Json.serialize<Session.Welcome>(w)))
+  | "push" ->
+    match parsed<Session.PushRequest>(req) with
+    | Error(r) -> ("", r)
+    | Ok(push) ->
+      // One push at a time: each finds the conflicts with what the last one brought.
+      let done =
+        Cli.File.withLock(dir() + "/push.lock", fun () ->
+          Session.pushed(push, caller, if validId(push.id) then peer(push.id) else None))
+
+      match done with
+      | Error(e) -> (push.id, Http.serverError(display(e)))
+      | Ok(Error(r)) -> (push.id, refused(r))
+      | Ok(Ok((pushed, p))) ->
+        let _ = savePeer(p)
+        (push.id, json(200, Json.serialize<Session.Pushed>(pushed)))
+  | "pull" ->
+    match parsed<Session.PullRequest>(req) with
+    | Error(r) -> ("", r)
+    | Ok(pull) ->
+      match Session.pulled(pull, caller, if validId(pull.id) then peer(pull.id) else None) with
+      | Error(r) -> (pull.id, refused(r))
+      | Ok((changes, p)) ->
+        let _ = savePeer(p)
+        (pull.id, json(200, Json.serialize<Store.Changes>(changes)))
+  | _ -> ("", Http.notFound())
+
+
+/// The hub's router: `dark sync serve` runs it.
+let handle(req: Http.Request): Http.Response =
+  let started = nowMs()
+  let path = HttpServer.getPath(req)
+  let (route, peerId, response) =
+    match req.method, String.split(path, "/") |> List.filter(fun s -> s != "") with
+    | "GET", ["health"] -> ("health", "", Http.responseWithText(200, "ok"))
+    | "POST", ["sync", route] ->
+      match bearer(req) |> Option.andThen(check) with
+      | None -> (route, "", refused(Session.Refusal.Token))
+      | Some(token) ->
+        let (peerId, response) = answer(route, req, token)
+        (route, peerId, response)
+    | _ -> (path, "", Http.notFound())
+
+  let _ = log(route, peerId, response, started)
+  response
+
+
+/// Serve the hub at <param address>:<param port> until stopped. <param onListening> runs once the
+/// port is bound.
+let serve(address: String, port: Net.Port, onListening: Unit -> Unit): Result<Unit, String> =
+  let config =
+    { HttpServer.Config.defaults(port) with
+        address = address
+        // a first sync carries what the other store lacks in one request
+        maxBodyBytes = 1073741824
+        middleware = [] }
+
+  let _ =
+    if Cli.File.exists(backupMarker()) then
+      Ok()
+    else
+      writePrivate(backupMarker(), display(Session.now()))
+
+  HttpServer.serve(config, handle, onListening)

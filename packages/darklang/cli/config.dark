@@ -203,6 +203,27 @@ let settings(): List<Setting> =
         atStart = false }
 
     Setting
+      { key = "history.full"
+        name = "Full history"
+        group = "review"
+        what = "Keep every naming a merged branch wrote, not only each name's final version"
+        note =
+          "After a merge into main, the branch's earlier namings are compacted away unless this is on."
+        choices = [ "off", "on" ]
+        byDefault = "off"
+        atStart = false }
+
+    Setting
+      { key = "review.approveOwn"
+        name = "Approve your own branches"
+        group = "review"
+        what = "Merge this store's own branches without a `review walk` yes, on or off"
+        note = "A teammate's branch always waits for every changed item to be approved."
+        choices = [ "on", "off" ]
+        byDefault = "on"
+        atStart = false }
+
+    Setting
       { key = "listing.types"
         name = "Types in listings"
         group = "display"

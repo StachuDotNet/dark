@@ -161,6 +161,10 @@ let branch
     Error
       [ $"error: no branch with id {id} in this store"
         "  hint: `dark branches` lists yours" ]
+  | Error(LibDB.BranchSelection.NotHere name) ->
+    Error
+      [ $"error: no branch '{name}' here yet; `<person>/<name>` is another person's branch"
+        "  hint: `dark sync now` fetches it" ]
   | Ok selection ->
     let created =
       selection.created
@@ -224,6 +228,14 @@ let host
   { LibExecution.Host.withGuestOptIns
       requested
       (LibExecution.Host.Config.defaults (protectedPaths store)) with
+      // read at each request: `dark sync add` names the hub and syncs in the same run
+      ownHub =
+        fun () ->
+          try
+            LibDB.Config.get store "sync.hub"
+            |> Option.filter (fun h -> h.Trim() <> "")
+          with _ ->
+            None
       cliUnderTest = cliUnderTest |> Option.map System.IO.Path.GetFullPath
       registry = Some store.runDir
       audit = audit

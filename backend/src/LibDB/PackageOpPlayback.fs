@@ -530,48 +530,17 @@ let private liveInLayer
     pLoc cmd location
     layerParams cmd layer)
 
-/// The stamp of the last edit <param layer>'s live row at <param location> carries
-/// (`Layers.editStamp`).
-let private liveEditInLayer
+/// What wrote the live row at <param location> in <param layer>, and the hash it replaced.
+let private liveSourceInLayer
   (ctx : Ctx)
   (layer : Layers.Layer)
   (location : PT.ItemLocation)
-  : string =
-  textOption
-    ctx
-    ("SELECT "
-     + Layers.editStamp "l"
-     + " FROM locations l
-         WHERE owner = $owner AND modules = $modules AND name = $name
-           AND branch_id = $branch AND draft = $draft AND live = 1")
-    (fun cmd ->
-      pLoc cmd location
-      layerParams cmd layer)
-  |> Option.defaultValue ""
-
-/// `Layers.editStamp` of a naming not in `locations` yet.
-let private editStampOf
-  (ctx : Ctx)
-  (location : PT.ItemLocation)
-  (source : string)
-  (previous : Option<string>)
-  (ts : string)
-  : string =
-  if source <> "propagation" then
-    ts
-  else
-    textOption
-      ctx
-      ("SELECT "
-       + Layers.editStamp "l"
-       + " FROM (SELECT $owner AS owner, $modules AS modules, $name AS name, $source AS source,
-                        $previous AS previous, $ts AS origin_ts) l")
-      (fun cmd ->
-        pLoc cmd location
-        p cmd "$source" source
-        pOpt cmd "$previous" previous
-        p cmd "$ts" ts)
-    |> Option.defaultValue ts
+  : Option<string * Option<string>> =
+  pairOption ctx "SELECT source, previous FROM locations
+     WHERE owner = $owner AND modules = $modules AND name = $name
+       AND branch_id = $branch AND draft = $draft AND live = 1" (fun cmd ->
+    pLoc cmd location
+    layerParams cmd layer)
 
 /// Write a row into <param layer> at <param location>: the layer's live row there, or, when
 /// <param live> is false, one that lost to a newer row and is kept for when that one leaves the
@@ -643,16 +612,18 @@ let private applySetName
       let edit = editStampOf ctx location source previousHash t
       Some(not (Lww.unbindBeatsBinding removedTs edit))
     | Some(curHash, Some curTs), Some t when curHash <> itemHashStr ->
-      // made on top of the live one, the usual case: newer whatever it carries
-      if previousHash = Some curHash && t > curTs then
-        Some true
+      // An edit beats a version that only followed a change, when neither was made on top of
+      // the other: a followed version made on top of the edit is the edit, carried on.
+      let curFollowed, curPrevious =
+        match liveSourceInLayer ctx layer location with
+        | Some(s, p) -> s = "propagation", p
+        | None -> false, None
+      let followed = source = "propagation"
+      let apart = previousHash <> Some curHash && curPrevious <> Some itemHashStr
+      if apart && followed <> curFollowed then
+        Some(not followed)
       else
-        let edit = editStampOf ctx location source previousHash t
-        let curEdit = liveEditInLayer ctx layer location
-        if edit <> curEdit then
-          Some(edit > curEdit)
-        else
-          Some(not (Lww.isStale t itemHashStr curTs curHash))
+        Some(not (Lww.isStale t itemHashStr curTs curHash))
     | Some(curHash, Some curTs), Some t when curHash = itemHashStr ->
       if t >= curTs then None else Some true
     | _ -> Some true
@@ -673,7 +644,8 @@ let private applySetName
       previousHash
 
 /// Fold an `Unbind`: the name stops existing in <param layer>, which hides it in every layer below.
-/// Content is untouched. Ties go to the binding (`Lww.unbindBeatsBinding`).
+/// Content is untouched. Ties go to the binding (`Lww.unbindBeatsBinding`); an older removal than
+/// the live one is kept, not live.
 let private applyUnbind
   (store : Store)
   (ctx : Ctx)
@@ -686,8 +658,9 @@ let private applyUnbind
   let current = liveInLayer ctx layer location
   let isStale =
     match current, row.ts with
-    | Some(h, Some _), Some t when h <> "" ->
-      not (Lww.unbindBeatsBinding t (liveEditInLayer ctx layer location))
+    | Some(h, Some curTs), Some t when h <> "" ->
+      not (Lww.unbindBeatsBinding t curTs)
+    | Some("", Some curTs), Some t -> t < curTs
     | _ -> false
 
   let kind = kindInView store ctx layer.branch location

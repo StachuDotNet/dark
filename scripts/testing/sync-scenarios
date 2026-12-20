@@ -1,0 +1,311 @@
+#!/usr/bin/env bash
+# sync-scenarios <dark> [--keep] [<scenario>...]: one hub and four stores (alice on two machines, bob, carol), each a
+# container with its own store, syncing for real through the hub. Each scenario is a thing a team
+# meets: two people editing one fn, an edit against a rename or a deprecation, branches of one name,
+# a store offline for a while, a sync killed half way, a hub that restarts, a revoked token, a
+# large change, secrets and policy, drafts against commits. Every store must end holding the same.
+#
+# Runs on the host (it needs docker), never in CI. <dark> is a linux-x64 release CLI. Name scenarios
+# to run only those (conflict rename deprecate branches drafts offline interrupt hub token
+# reboot twonew archived gated inbox restored large secrets again newcomer); `--keep` leaves the containers up to look at. Across an upgrade:
+# `scripts/testing/sync-across-upgrade`.
+set -uo pipefail
+[[ $# -ge 1 ]] || { sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+DARK=$1; shift
+KEEP=""; [[ "${1:-}" == "--keep" ]] && { KEEP=1; shift; }
+ONLY=("$@")
+# shellcheck source=scripts/testing/_sync-team
+. "$(dirname "$0")/_sync-team"
+team rundir/sync-scenarios sync-scenarios 100.100.92 "$DARK"
+[[ -n "$KEEP" ]] && trap - EXIT
+person hub "$SUB.10"; person alice "$SUB.21"; person alice2 "$SUB.22"
+person bob "$SUB.23"; person carol "$SUB.24"
+STORES=(alice alice2 bob carol)
+TEAM="SELECT modules || '.' || name || ' ' || item_hash FROM locations
+      WHERE owner = 'Team' AND live = 1 AND draft = 0 ORDER BY 1"
+fn() { d "$1" fn "Team.$2" "(): Int64 = $3" >/dev/null; }
+commit() { d "$1" commit "$2" -y >/dev/null; }
+value() {  # stdout only: a notice from the background sync goes to stderr
+  docker exec -i "$P-$1" /work/bin/dark eval "Team.$2()" 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' | tail -1
+}
+syncAll() {  # twice round: what one store sent reaches the others on the second pass
+  for _ in 1 2; do for s in "${STORES[@]}"; do d "$s" sync now >/dev/null; done; done
+}
+agree() {  # agree <what>: every store holds the same committed Team names at the same hashes
+  local first; first=$(sq alice "$TEAM")
+  for s in "${STORES[@]:1}"; do same "$1: $s holds what alice holds" "$first" "$(sq "$s" "$TEAM")"; done
+}
+seconds() { local s=$SECONDS; "$@" >/dev/null; echo $((SECONDS - s)); }
+
+s_joining() {
+  echo "== joining: no setting to turn on first"
+  serve
+  want "alice joins" 'took|nothing new|up to date' "$(join alice)"
+  want "alice's second machine joins as alice" 'took|nothing new|up to date' "$(join alice2 alice)"
+  want "bob joins" 'took|nothing new|up to date' "$(join bob)"
+  want "carol joins" 'took|nothing new|up to date' "$(join carol)"
+  # the watchers would race the checks below; each check syncs when it means to
+  for s in "${STORES[@]}"; do docker exec "$P-$s" sh -c 'pkill -f "[s]ync watch"; rm -f /work/home/.darklang/sync/watch.pid' ; done
+}
+
+s_conflict() {
+  echo "== two people edit the same fn"
+  fn alice Edit.f 1; commit alice "f"; syncAll
+  fn alice Edit.f 2; commit alice "alice's f"
+  fn bob Edit.f 3; commit bob "bob's f"
+  syncAll
+  same "both end on one version" "$(value alice Edit.f)" "$(value bob Edit.f)"
+  want "alice has it recorded as a conflict" 'Edit.f' "$(d alice conflicts list)"
+  want "and so has bob" 'Edit.f' "$(d bob conflicts list)"
+  want "bob settles it by the name in front of him" 'acked' "$(d bob conflicts ack Edit.f)"
+  syncAll
+  wantNot "settling it on bob settles it on alice" 'Edit.f' "$(d alice conflicts list)"
+  agree "after a conflict"
+}
+
+s_rename() {
+  echo "== an edit against a rename"
+  fn alice Ren.g 1; commit alice "g"; syncAll
+  fn alice Ren.g 2; commit alice "edit g"
+  d bob rename Team.Ren.g Team.Ren.g2 >/dev/null; commit bob "rename g"
+  syncAll
+  agree "after an edit and a rename"
+  want "alice hears that her edit met the rename" 'Ren.g' "$(d alice conflicts list)"
+  want "and so does bob" 'Ren.g' "$(d bob conflicts list)"
+  syncAll
+  same "the edit followed the rename, on every store" "2 2 2 2" \
+    "$(for s in "${STORES[@]}"; do value "$s" Ren.g2; done | tr '\n' ' ' | sed 's/ $//')"
+  agree "after the edit followed the rename"
+}
+
+s_deprecate() {
+  echo "== an edit against a deprecation, and against a delete"
+  fn alice Dep.h 1; fn alice Dep.k 1; commit alice "h k"; syncAll
+  fn alice Dep.h 2; fn alice Dep.k 2; commit alice "edit h k"
+  d bob deprecate Team.Dep.h -y >/dev/null; d bob delete fn Team.Dep.k -m gone -y >/dev/null; commit bob "retire h k"
+  syncAll
+  agree "after an edit and a deprecation"
+  same "the deprecated fn still runs, the same on both" "$(value alice Dep.h)" "$(value bob Dep.h)"
+  deprecated="SELECT COUNT(*) FROM deprecations WHERE owner = 'Team' AND name IN ('h', 'k') AND live = 1"
+  same "carol has both retired, as alice has" "$(sq alice "$deprecated")" "$(sq carol "$deprecated")"
+  want "and both are retired" '^[1-9]' "$(sq carol "$deprecated")"
+}
+
+s_branches() {
+  echo "== branches of one name, made at once"
+  d alice branch create feat >/dev/null & d bob branch create feat >/dev/null; wait
+  d alice switch main >/dev/null; d bob switch main >/dev/null  # `create` switched them
+  syncAll
+  want "alice sees bob's as bob/feat" 'bob/feat' "$(d alice branches)"
+  want "and bob sees alice's as alice/feat" 'alice/feat' "$(d bob branches)"
+  d alice switch bob/feat >/dev/null; fn alice Br.onBobs 5; commit alice "on bob's feat"; d alice switch main >/dev/null
+  syncAll
+  want "alice's commit lands on bob's feat" 'on bob.s feat' "$(d bob --branch feat commits)"
+}
+
+s_drafts() {
+  echo "== drafts go to your own machines, commits to everyone"
+  fn alice Draft.d 7
+  syncAll
+  same "alice's other machine has her draft" 7 "$(value alice2 Draft.d)"
+  want "bob doesn't" 'not found' "$(d bob eval 'Team.Draft.d()')"
+  commit alice "d"; syncAll
+  same "once committed, bob has it" 7 "$(value bob Draft.d)"
+}
+
+s_offline() {
+  echo "== offline for a while, then back"
+  docker network disconnect "$NET" "$P-carol"
+  want "carol out of reach says so" 'reach|offline|couldn' "$(d carol sync now)"
+  for i in $(seq 1 10); do fn carol "Away.c$i" "$i"; commit carol "away $i"; fn alice "Away.a$i" "$i"; commit alice "home $i"; done
+  docker network connect --ip "$SUB.24" "$NET" "$P-carol"
+  syncAll
+  agree "after ten commits on each side while apart"
+}
+
+s_interrupt() {
+  echo "== a sync killed half way, and a network cut half way"
+  for i in $(seq 1 30); do fn alice "Kill.k$i" "$i"; done; commit alice "thirty"
+  d alice sync now >/dev/null
+  ( d bob sync now >/dev/null ) & sleep 1; docker exec "$P-bob" sh -c 'pkill -9 -f "[s]ync now"'; wait
+  same "bob's store is whole after kill -9" ok "$(sq bob 'PRAGMA integrity_check')"
+  ( d carol sync now >/dev/null ) & sleep 1; docker network disconnect "$NET" "$P-carol"; wait
+  docker network connect --ip "$SUB.24" "$NET" "$P-carol"
+  same "carol's store is whole after the cut" ok "$(sq carol 'PRAGMA integrity_check')"
+  syncAll
+  agree "after a kill and a cut"
+  want "and the next sync finds nothing new" 'nothing new|up to date' "$(d bob sync now)"
+}
+
+s_hub() {
+  echo "== a hub that restarts"
+  stopHub
+  fn alice Hub.r 1; commit alice "while the hub was down"
+  want "a sync with the hub down says so" 'reach|offline|couldn' "$(d alice sync now)"
+  serve
+  syncAll
+  same "after the restart it arrives" 1 "$(value bob Hub.r)"
+}
+
+s_token() {
+  echo "== a revoked token, and a wrong one"
+  d hub sync token revoke carol >/dev/null
+  out=$(d carol sync now)
+  want "carol is turned away" "token" "$out"
+  want "and told what to run" 'dark sync add' "$out"
+  fn carol Tok.t 1; commit carol "after revoke"
+  echo wrong-token > "$W/carol.bad"
+  out=$(d carol sync add "http://$SUB.10:7750" < "$W/carol.bad")
+  want "a wrong token is refused" "token" "$out"
+  want "carol rejoins with a new token" 'took|nothing new|up to date' "$(join carol)"
+  docker exec "$P-carol" sh -c 'pkill -f "[s]ync watch"; rm -f /work/home/.darklang/sync/watch.pid'
+  syncAll
+  same "and her work from while she was out arrives" 1 "$(value bob Tok.t)"
+}
+
+s_large() {
+  echo "== a large change: time and bytes"
+  { for i in $(seq 1 300); do printf 'let big%s(x: Int64): Int64 = x + %s\n' "$i" "$i"; done; } > "$W/alice/big.dark"
+  d alice import /work/big.dark /Team.Big >/dev/null; commit alice "three hundred fns"
+  t=$(seconds d alice sync now)
+  rx0=$(docker exec "$P-bob" sh -c "awk '/eth0/ {print \$2}' /proc/net/dev")
+  t2=$(seconds d bob sync now)
+  rx1=$(docker exec "$P-bob" sh -c "awk '/eth0/ {print \$2}' /proc/net/dev")
+  echo "  300 fns: alice sent in ${t}s; bob took them in ${t2}s, $(( (rx1 - rx0) / 1024 )) KiB received"
+  same "bob has them" 301 "$(d bob eval 'Team.Big.big300(1)' | tail -1)"
+  syncAll
+  agree "after three hundred fns"
+}
+
+s_secrets() {
+  echo "== secrets travel as declarations, never values; the policy stays put"
+  printf 'secret apiKey\n' > "$W/alice/secret.dark"
+  d alice import /work/secret.dark /Team.Sec >/dev/null; commit alice "a secret"
+  printf 'sekret-value-9431\n' | d alice secrets set Team.Sec.apiKey >/dev/null
+  d alice permissions allow file read /tmp/alice-only >/dev/null
+  syncAll
+  want "bob has the declaration" 'apiKey' "$(d bob secrets)"
+  for s in hub bob carol alice2; do
+    same "no store but alice's holds the value: $s" 0 \
+      "$(grep -c sekret-value-9431 "$W/$s/home/.darklang/data.db" "$W/$s/home/.darklang/"*.bin 2>/dev/null | awk -F: '{s+=$2} END {print s+0}')"
+  done
+  wantNot "alice's grant stays on alice" 'alice-only' "$(d bob permissions list)"
+}
+
+s_again() {
+  echo "== syncing again changes nothing"
+  bobLog() { docker exec "$P-bob" stat -c %s /work/home/.darklang/data-mirror/log; }
+  l0=$(bobLog)
+  syncAll
+  same "nothing new written on bob" "$l0" "$(bobLog)"
+  agree "at the end"
+}
+
+s_reboot() {
+  echo "== a machine that restarts: sync comes back on its own"
+  d carol sync off >/dev/null
+  join carol >/dev/null
+  docker restart "$P-carol" >/dev/null
+  wantNot "the restart stopped the watcher" 'watch' "$(docker exec "$P-carol" ps -eo args)"
+  d carol status >/dev/null
+  want "the next command starts it again" 'sync watch' "$(docker exec "$P-carol" ps -eo args)"
+  fn alice Reb.r 1; commit alice "after carol restarted"; d alice sync now >/dev/null
+  local got=""
+  for _ in $(seq 30); do got=$(value carol Reb.r); [[ "$got" == 1 ]] && break; sleep 1; done
+  same "and it brings alice's commit without being asked" 1 "$got"
+  docker exec "$P-carol" sh -c 'pkill -f "[s]ync watch"; rm -f /work/home/.darklang/sync/watch.pid'
+}
+
+s_twonew() {
+  echo "== the same name made on two stores, neither knowing of the other"
+  fn alice New.x 1; commit alice "alice's x"
+  fn bob New.x 2; commit bob "bob's x"
+  syncAll
+  agree "after two new fns of one name"
+  same "both end on one version" "$(value alice New.x)" "$(value bob New.x)"
+  want "alice has the clash recorded" 'New.x' "$(d alice conflicts list)"
+  want "and so has bob" 'New.x' "$(d bob conflicts list)"
+}
+
+s_archived() {
+  echo "== a branch archived on one store while a teammate commits to it"
+  d alice branch create topic >/dev/null; fn alice Arc.t 1; commit alice "on topic"; d alice switch main >/dev/null
+  syncAll
+  d bob switch alice/topic >/dev/null; fn bob Arc.t 2; commit bob "bob on alice's topic"; d bob switch main >/dev/null
+  d alice branch archive topic -y >/dev/null
+  syncAll
+  local c="SELECT COUNT(*) FROM commits WHERE message = 'bob on alice''s topic'"
+  same "bob's commit is on every store, not lost" "1 1 1 1" "$(for s in alice alice2 bob carol; do sq "$s" "$c"; done | tr '\n' ' ' | sed 's/ $//')"
+  same "the branch is back on every store" "1 1 1 1" \
+    "$(for s in alice alice2 bob carol; do sq "$s" "SELECT COUNT(*) FROM branches WHERE name = 'topic' AND archived_at IS NULL"; done | tr '\n' ' ' | sed 's/ $//')"
+  local r="SELECT status FROM conflicts WHERE kind = 'archived-vs-committed'"
+  same "alice, who archived it, has it to review" pending "$(sq alice "$r")"
+}
+
+s_restored() {
+  echo "== a store put back from a backup"
+  fn bob Bk.b1 1; commit bob "before the backup"; d bob sync now >/dev/null
+  d bob backups now >/dev/null
+  local backup; backup=$(d bob backups | grep -o 'data\.db\.[^ ]*' | tail -1)
+  fn bob Bk.b2 2; commit bob "after the backup"; syncAll
+  want "bob restores the copy" 'restor|put' "$(d bob backups restore "$backup" -y)"
+  want "which lost b2 here" 'not found' "$(d bob eval 'Team.Bk.b2()')"
+  syncAll
+  same "the next sync brings b2 back from the others" 2 "$(value bob Bk.b2)"
+  agree "after a restore"
+}
+
+s_gated() {
+  echo "== merging a teammate's branch waits for review; your own doesn't"
+  d bob branch create gate >/dev/null; fn bob Gate.x 1; commit bob "x"; d bob switch main >/dev/null
+  syncAll
+  want "alice can't merge bob's branch before she approves it" 'not approved yet' "$(d alice merge bob/gate -y)"
+  # what `review walk`'s y writes
+  local branch hash
+  branch=$(sq alice "SELECT id FROM branches WHERE name = 'gate' AND owner = 'bob'")
+  hash=$(sq alice "SELECT item_hash FROM locations WHERE owner = 'Team' AND modules = 'Gate' AND name = 'x' AND live = 1 AND branch_id = '$branch'")
+  sq alice "INSERT INTO review_verdicts (branch_id, item_name, item_hash, reviewer, verdict) VALUES ('$branch', 'Team.Gate.x', '$hash', 'alice', 'yes')"
+  want "once she has, it merges" 'Merged' "$(d alice merge bob/gate -y)"
+  d alice branch create mine >/dev/null; fn alice Gate.y 1; commit alice "y1"; fn alice Gate.y 2; commit alice "y2"
+  d alice switch main >/dev/null
+  local merged; merged=$(d alice merge mine -y)
+  want "her own branch merges without a review" 'Merged' "$merged"
+  want "keeping each name's final version" 'compacted' "$merged"
+  same "and main runs it" 2 "$(value alice Gate.y)"
+  syncAll
+  agree "after gated merges"
+}
+
+s_inbox() {
+  echo "== one review inbox: every branch waiting, and the conflicts"
+  d bob branch create inbox1 >/dev/null; fn bob Inbox.a 1; commit bob "a"; d bob switch main >/dev/null
+  d bob branch create inbox2 >/dev/null; fn bob Inbox.b 1; commit bob "b"; d bob switch main >/dev/null
+  syncAll
+  local inbox; inbox=$(d alice review --all)
+  want "alice's inbox has bob's first branch" '^bob/inbox1' "$inbox"
+  want "and his second" '^bob/inbox2' "$inbox"
+  want "and the conflicts waiting" '^conflicts' "$inbox"
+  local branch hash
+  branch=$(sq alice "SELECT id FROM branches WHERE name = 'inbox1' AND owner = 'bob'")
+  hash=$(sq alice "SELECT item_hash FROM locations WHERE owner = 'Team' AND modules = 'Inbox' AND name = 'a' AND live = 1 AND branch_id = '$branch'")
+  sq alice "INSERT INTO review_verdicts (branch_id, item_name, item_hash, reviewer, verdict) VALUES ('$branch', 'Team.Inbox.a', '$hash', 'alice', 'yes')"
+  wantNot "an approved branch leaves the inbox" '^bob/inbox1' "$(d alice review --all)"
+}
+
+s_newcomer() {
+  echo "== a newcomer joins a hub that holds everything above: time and bytes"
+  person dave "$SUB.25"
+  local s=$SECONDS out
+  out=$(join dave)
+  echo "  dave's first sync: $((SECONDS - s))s, $(( $(docker exec "$P-dave" sh -c "awk '/eth0/ {print \$2}' /proc/net/dev") / 1024 )) KiB received"
+  want "dave joins" 'took|up to date' "$out"
+  docker exec "$P-dave" sh -c 'pkill -f "[s]ync watch"; rm -f /work/home/.darklang/sync/watch.pid'
+  STORES+=(dave)
+  agree "a newcomer"
+}
+
+s_joining
+for s in "${ONLY[@]:-conflict rename deprecate branches drafts offline interrupt hub token reboot twonew archived gated inbox restored large secrets again newcomer}"; do
+  for one in $s; do "s_$one"; done
+done
+report

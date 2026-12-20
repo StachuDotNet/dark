@@ -67,7 +67,7 @@ type Branch =
 let toBranch(row: Branches.BranchRow): Branch =
   Branch
     { id = row.id
-      name = if row.name == "" then display(row.id) else row.name
+      name = Branches.handle(row)
       parentBranchId = if isMain(row.parent) then None else Some(row.parent)
       ops = row.ops
       merged = row.merged }
