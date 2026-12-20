@@ -10,7 +10,7 @@
 module Darklang.Store.Log
 
 /// Where an op's blob is.
-type Blob =
+type Place =
   /// In its record's data, at <param offset> from where the data starts
   | InRecord(offset: Int64, length: Int64)
 
@@ -55,7 +55,7 @@ type OpLine =
     /// An add's doc comment, `deprecated` or `undeprecated`, the doc part an `update-doc` sets
     extra: String
 
-    blob: Blob
+    blob: Place
 
     /// An add's dependencies
     dependencies: List<Dependency> }
@@ -155,7 +155,7 @@ type Line =
   | BaseDrop(branch: String, location: String)
 
   /// A stored blob by its hash, its bytes in the pack
-  | StoredBlob(hash: String, blob: Blob)
+  | StoredBlob(hash: String, place: Place)
 
   | StoredBlobDrop(hash: String)
 
@@ -201,11 +201,11 @@ let __unhex(s: String): String =
   |> Result.withDefault("")
 
 
-let __blob(where: String): Blob =
+let __blob(where: String): Place =
   match String.split(where, ":") with
-  | ["rec", offset, length] -> Blob.InRecord(__int(offset), __int(length))
-  | ["pack", offset, length] -> Blob.InPack(__int(offset), __int(length))
-  | _ -> Blob.Nowhere
+  | ["rec", offset, length] -> Place.InRecord(__int(offset), __int(length))
+  | ["pack", offset, length] -> Place.InPack(__int(offset), __int(length))
+  | _ -> Place.Nowhere
 
 
 let __dependencies(s: String): List<Dependency> =
