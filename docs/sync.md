@@ -71,6 +71,27 @@ come from edits only, and `dark show <commit>` folds the followed names into one
 Another person's branch (`bob/feature`) is yours to work on too: switch onto it, commit, and the
 commit reaches bob's `feature`, named as yours. Drafts on it stay on your own stores, as any draft.
 
+## Roots
+
+`dark sync add` puts you on a branch of your own, `<you>.root`. What you commit there syncs to
+everyone like any commit, and main has it once you run `dark merge <you>.root`. A root stays open
+when it merges, on every store, with the branches under it. `dark --branch <name>` starts a branch off
+your root, so an agent works there and merges back into the root.
+
+A store that joins with a draft on main stays on main: the root wouldn't show the draft.
+
+The person comes from the token, and is kept as `sync.person`. `Branches.home` is their root. Its id is
+worked out from its name, so two machines of one person make the same root while apart. Names that
+end in `.root` are kept for roots.
+
+`alice.root.Team.parse` reads `Team.parse` as alice last committed it on her root, in code and in
+`view` and `ls` (`Branches.throughRoot`). Code that calls it is pinned to the version it was saved
+against. It prints as `Team.parse` once the branch you're on has the same version.
+
+A merge moves a root's ops to main without marking the root merged, so a store that hears of it from
+the hub can't tell by the branch. A record that drops ops because of a merge says so in a `moved`
+line, and `syncApply` takes them off the root there too.
+
 ## Versions
 
 `hello` carries what each side speaks: the sync wire, the format ops are written in, the highest
@@ -94,6 +115,9 @@ the network, a hub that restarts, a revoked or wrong token, a machine that resta
 secrets and policy, a repeated sync, and a newcomer. Each ends with every store holding the same
 committed names at the same hashes. Name scenarios to run only those; `--keep` leaves the
 containers up.
+
+`scripts/testing/root-scenarios <dark>` does the same for roots: joining, reading each other's roots,
+an agent's branch, merges made while someone was away, and a newcomer.
 
 ## Backups
 

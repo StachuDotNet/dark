@@ -238,6 +238,17 @@ module Context =
       { currentModule = ctx.currentModule, preferredLocation = ctx.preferredLocation }
 
 
+  /// The location of the definition being printed, of those its hash has here. One shown through a
+  /// person's root (`feriel.root.Team.parse`) isn't among them.
+  let subjectLocation(
+    ctx: Context,
+    locations: List<LanguageTools.ProgramTypes.ItemLocation>)
+    : Option<LanguageTools.ProgramTypes.ItemLocation> =
+    match ctx.preferredLocation with
+    | Some(l) when List.head(l.modules) == Some("root") -> Some(l)
+    | _ -> LanguageTools.PackageManager.pickLocation(toPickContext(ctx), locations)
+
+
 /// Whether <param id>, a sized number, prints without its suffix.
 let suffix(ctx: Context, id: UInt64, written: String): String =
   if Dict.containsKey(bareNumbers(ctx), display(id)) then "" else written
@@ -272,8 +283,8 @@ let packageNameWithContext(
 module FQTypeName =
   module Package =
     let atDefinition(ctx: Context, hash: LanguageTools.ProgramTypes.FQTypeName.Package): String =
-      match LanguageTools.PackageManager.pickLocation(
-              Context.toPickContext(ctx),
+      match Context.subjectLocation(
+              ctx,
               LanguageTools.PackageManager.Type.locations(ctx.branchId, hash)) with
       | Some(l) -> l.name
       | None -> shortHash(hash)
@@ -298,8 +309,8 @@ module FQTypeName =
 module FQTraitName =
   module Package =
     let atDefinition(ctx: Context, hash: LanguageTools.ProgramTypes.FQTraitName.Package): String =
-      match LanguageTools.PackageManager.pickLocation(
-              Context.toPickContext(ctx),
+      match Context.subjectLocation(
+              ctx,
               LanguageTools.PackageManager.Trait.locations(ctx.branchId, hash)) with
       | Some(l) -> l.name
       | None -> shortHash(hash)
@@ -326,8 +337,8 @@ module FQValueName =
 
   module Package =
     let atDefinition(ctx: Context, hash: LanguageTools.ProgramTypes.FQValueName.Package): String =
-      match LanguageTools.PackageManager.pickLocation(
-              Context.toPickContext(ctx),
+      match Context.subjectLocation(
+              ctx,
               LanguageTools.PackageManager.Value.locations(ctx.branchId, hash)) with
       | Some(l) -> formatName(l.name)
       | None -> shortHash(hash)
@@ -369,8 +380,8 @@ module FQFnName =
 
   module Package =
     let atDefinition(ctx: Context, hash: LanguageTools.ProgramTypes.FQFnName.Package): String =
-      match LanguageTools.PackageManager.pickLocation(
-              Context.toPickContext(ctx),
+      match Context.subjectLocation(
+              ctx,
               LanguageTools.PackageManager.Function.locations(ctx.branchId, hash)) with
       | Some(l) -> formatName(l.name)
       | None -> shortHash(hash)

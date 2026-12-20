@@ -38,6 +38,7 @@ test joiningPutsYouOnYourRoot = withHub(fun(hub, a, b) ->
   let joinedB = join(hub, b, "ben")
   Stdlib.Test.all(
     [ Instance.says(joinedA, "now on ann.root", "ann is told where she is")
+
       Instance.says(
         Instance.said(a, [ "branches" ]),
         "ann.root",
