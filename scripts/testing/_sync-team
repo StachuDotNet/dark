@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # Sourced by the sync scripts: a hub and people, each a container with its own store and its own
-# dark, on one network in a tailnet range, syncing for real. Needs docker and `team-bench:1`.
+# dark, on one network in a tailnet range, syncing for real. Needs docker.
 #
 #   team <work-dir> <net-name> <subnet /24 prefix> <dark> [<newer-dark>]
 #   person <who> <ip>          a container; its dark is <dark> until `upgrade <who>`
@@ -10,7 +10,7 @@
 #   want / same / ok / bad     checks; `report` prints the tally and fails on any FAIL
 
 team() {
-  W=$(readlink -m "$1"); NET=$2; SUB=$3; P=$NET; IMG=team-bench:1; ME="$(id -u):$(id -g)"
+  W=$(readlink -m "$1"); NET=$2; SUB=$3; P=$NET; IMG=dark-sync-team:1; ME="$(id -u):$(id -g)"
   PEOPLE=()
   trap teamDown EXIT
   teamDown
@@ -19,6 +19,10 @@ team() {
   cp "$(readlink -f "$4")" "$W/bin/old"
   [[ -n "${5:-}" ]] && cp "$(readlink -f "$5")" "$W/bin/new"
   docker network create --subnet "$SUB.0/24" "$NET" >/dev/null
+  docker build -q -t "$IMG" - >/dev/null <<'IMAGE' || exit 1
+FROM debian:13-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl procps sqlite3
+IMAGE
   pass=0; fail=0
 }
 
