@@ -242,6 +242,27 @@ let syncNow(state: AppState): AppState =
 
 
 /// `dark sync add <url>`: sync with that hub from now on. The token is typed at a prompt or piped in.
+/// Put a store that has just joined on <param person>'s root. Not one with a draft on main: the root
+/// doesn't show it, and it would look lost.
+let settleIn(state: AppState, person: String): AppState =
+  let root = $"{person}.root"
+  if Bool.not(SCM.Branch.isMain(state.currentBranchId)) then
+    state
+  else if Bool.not(List.isEmpty(SCM.PackageOps.draftOpRowsFor(SCM.Branch.mainBranchId))) then
+    let _ = SCM.PackageOps.selectBranch(SCM.Branch.mainBranchId)
+    printHint($"you're still on main, which has your draft: commit it, then `dark switch {root}`.")
+    state
+  else
+    match SCM.PackageOps.ensureBranch(root, SCM.Branch.mainBranchId) with
+    | Ok((id, _)) ->
+      let _ = SCM.PackageOps.selectBranch(id)
+      printOk($"now on {root}: what you commit there syncs, and main has it once you merge.")
+      { state with currentBranchId = id }
+    | Error(e) ->
+      printError(SCM.Actions.failureMessage(e))
+      failed(state)
+
+
 let executeAdd(state: AppState, url: String): AppState =
   match Sync.Client.checkUrl(url) with
   | Error(e) ->
@@ -275,7 +296,7 @@ let executeAdd(state: AppState, url: String): AppState =
         | Ok(_) -> printHint("syncing in the background from now on; `dark sync off` stops.")
         | Error(e) -> printError($"couldn't start syncing in the background: {e}")
 
-        state
+        settleIn(state, o.link.person)
 
 
 /// `dark sync` and `dark sync status`

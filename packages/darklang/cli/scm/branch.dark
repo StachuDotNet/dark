@@ -246,6 +246,9 @@ let executeRename(state: AppState, branchRef: String, newName: String): AppState
     if SCM.Branch.isMain(branchId) then
       printError("main is the trunk; it has no name to change.")
       failed(state)
+    else if SCM.Branches.isRoot(branchId) || SCM.Branches.isRootName(newName) then
+      printError("`<person>.root` is a person's own branch, and keeps its name.")
+      failed(state)
     else
       let was = SCM.PackageOps.branchName(branchId)
       match SCM.Branch.rename(branchId, newName) with
@@ -278,6 +281,11 @@ let executeArchive(state: AppState, branchRef: String, confirm: Confirm): AppSta
   // out from under it: the child's code stops resolving, its listing shows a parent "not in this
   // store", and merging it lands ops whose dependencies are gone. Merge has refused this since it
   // was written; archive is the same act by another route and now refuses it too.
+  | Some(branchId) when SCM.Branches.isRoot(branchId) ->
+    printError(
+      $"cannot archive \"{branchRef}\": a root stays. `dark --branch {branchRef} discard` drops its draft.")
+
+    failed(state)
   | Some(branchId) when Bool.not(List.isEmpty(SCM.Branches.activeChildNames(branchId))) ->
     let kids = SCM.Branches.activeChildNames(branchId)
     printError(
@@ -475,6 +483,9 @@ let startOrRefuse(name: String, parentId: Uuid, ifMissing: IfMissing): Option<(U
 let start(name: String, parentId: Uuid): Option<(Uuid * Bool)> =
   if String.contains(name, "/") then
     printError($"\"{name}\" can't be a branch name: `<person>/<name>` is another person's branch.")
+    None
+  else if SCM.Branches.isRootName(name) then
+    printError($"\"{name}\" can't be a branch name: `<person>.root` is made when that person syncs.")
     None
   else
     match SCM.PackageOps.ensureBranch(name, parentId) with

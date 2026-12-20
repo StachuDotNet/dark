@@ -193,6 +193,7 @@ let join(hub: String, secret: String): Result<Session.Outcome, Session.Problem> 
     | Error(e) -> Error(Session.Problem.Unreachable($"couldn't keep the token: {e}"))
     | Ok(_) ->
       let _ = saveLink(o.link)
+      let _ = LanguageTools.LocalStore.configSet("sync.person", o.link.person)
       let _ = aim(Some(hub))
       let _ = record(Ok(o), Seen.Shown)
       Ok(o)
@@ -809,6 +810,8 @@ let off(): Unit =
 
   let _ =
     [ linkPath(), tokenPath(), statePath(), pidPath() ] |> List.map(fun p -> Cli.File.delete(p))
+
+  let _ = LanguageTools.LocalStore.configUnset("sync.person")
 
   aim(None)
 

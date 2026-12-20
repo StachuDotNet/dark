@@ -95,7 +95,8 @@ let personOnly : List<string> =
     "trace.record"
     "permissions.grants"
     "permissions.starter"
-    "sync.hub" ]
+    "sync.hub"
+    "sync.person" ]
 
 /// Every key `dark config` answers for: the settings, and `instance.id`, which is read but
 /// never set.
@@ -110,6 +111,7 @@ let private internalKeys =
     "permissions.grants"
     "permissions.starter"
     "sync.hub"
+    "sync.person"
     "onboarding"
     "workspace.panes"
     "workspace.reviewTests" ]

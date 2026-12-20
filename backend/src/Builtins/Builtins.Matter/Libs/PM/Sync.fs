@@ -282,8 +282,12 @@ let private applyOn
   for b in items changes "bases" do
     exec
       conn
-      "INSERT OR IGNORE INTO branch_name_bases (branch_id, owner, modules, name, base_hash)
-       VALUES ($branch, $owner, $modules, $name, $baseHash)"
+      "INSERT INTO branch_name_bases (branch_id, owner, modules, name, base_hash)
+       VALUES ($branch, $owner, $modules, $name, $baseHash)
+       ON CONFLICT DO UPDATE SET base_hash = excluded.base_hash
+       WHERE NOT EXISTS (SELECT 1 FROM locations l
+                         WHERE l.owner = $owner AND l.modules = $modules AND l.name = $name
+                           AND l.branch_id = $branch)"
       (ps b [ "branch"; "owner"; "modules"; "name"; "baseHash" ])
     |> ignore<int64>
 
@@ -330,7 +334,8 @@ let private applyOn
   finally
     LibDB.PreparedBatch.disposeCtx ctx
 
-  // Not onto a branch merged here when the op is held elsewhere: a copy from before the merge.
+  // Not onto a branch merged here when the op is held elsewhere, nor onto a root when its parent
+  // holds it: a copy from before the merge.
   let added =
     ops
     |> List.sumBy (fun o ->
@@ -340,8 +345,11 @@ let private applyOn
            (id, branch_id, authored_on, op_blob, op_kind, commit_hash, source, origin_ts, author)
          SELECT $id, $branch, $authoredOn, $blob, $kind, $commitHash, $source, $originTs, $author
          WHERE NOT EXISTS (SELECT 1 FROM package_ops WHERE id = $id AND branch_id = $branch)
-           AND NOT (EXISTS (SELECT 1 FROM branches WHERE id = $branch AND merged_at IS NOT NULL)
-                    AND EXISTS (SELECT 1 FROM package_ops WHERE id = $id))"
+           AND NOT EXISTS (
+             SELECT 1 FROM branches b JOIN package_ops p ON p.id = $id
+             WHERE b.id = $branch
+               AND (b.merged_at IS NOT NULL
+                    OR (b.name LIKE '%.root' AND p.branch_id = b.parent_id)))"
         (("$blob", box (System.Convert.FromBase64String(str o "blob")))
          :: ps
            o
@@ -435,6 +443,18 @@ let private applyOn
   |> ignore<int64>
 
   foldPending store conn
+
+  // A draft left on a root here goes on from what was just merged out from under it.
+  for g in items changes "gone" do
+    exec
+      conn
+      "UPDATE branch_name_bases AS nb SET base_hash = m.item_hash
+       FROM locations m
+       WHERE nb.branch_id = $branch AND m.branch_id = $into AND m.draft = 0 AND m.live = 1
+         AND m.owner = nb.owner AND m.modules = nb.modules AND m.name = nb.name
+         AND m.op_id IN (SELECT value FROM json_each($ids))"
+      (ps g [ "branch"; "ids"; "into" ])
+    |> ignore<int64>
 
   let waiting =
     rows conn "SELECT COUNT(*) FROM package_ops_unapplied" [] (fun r -> r.GetInt64 0)

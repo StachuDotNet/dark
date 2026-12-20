@@ -1002,6 +1002,10 @@ let private draftIds (store : Store) (b : PT.BranchId) : List<string> =
   let where, ps = draftWhere b
   ids conn ("SELECT p.id FROM package_ops p WHERE " + where) ps
 
+/// Whether <param branchId> is a person's root.
+let private isRoot (store : Store) (branchId : PT.BranchId) : bool =
+  Branches.nameOf store branchId |> Option.exists Branches.isRootName
+
 /// Can this branch merge into its parent: it holds ops, and nothing unmerged branches off it.
 /// Conflicts do not gate a merge; they are recorded.
 let private gate (store : Store) (branchId : PT.BranchId) : Result<unit, Refusal> =
@@ -1014,7 +1018,11 @@ let private gate (store : Store) (branchId : PT.BranchId) : Result<unit, Refusal
     else
       let children =
         ScmBranches.query store (ScmBranches.ChildrenOf(string branchId))
-      if List.isEmpty children then Ok() else Error HasActiveChildren
+      // work branches stay open under a root, which stays open itself
+      if List.isEmpty children || isRoot store branchId then
+        Ok()
+      else
+        Error HasActiveChildren
 
 let private ownIdsOn
   (conn : SqliteConnection)
@@ -1068,11 +1076,18 @@ let foldOn
     let _ =
       exec conn "DELETE FROM branch_name_bases WHERE branch_id = @b" [ "@b", b ]
     ()
-  let _ =
-    exec
-      conn
-      "UPDATE branches SET merged_at = datetime('now') WHERE id = @b"
-      [ "@b", b ]
+  if isRoot store branchId then
+    // it goes on, empty: what it forked from no longer says anything
+    let _ =
+      exec conn "DELETE FROM branch_name_bases WHERE branch_id = @b" [ "@b", b ]
+    ()
+  else
+    let _ =
+      exec
+        conn
+        "UPDATE branches SET merged_at = datetime('now') WHERE id = @b"
+        [ "@b", b ]
+    ()
   step "merge.marked"
   // Filed against the PARENT: the merge folded into it, and the branch is finished.
   recordConflictsOn conn parent conflicts

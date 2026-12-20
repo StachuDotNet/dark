@@ -111,7 +111,8 @@ let canMerge(branchId: Uuid): Result<Unit, MergeRefusal> =
     // "Active" must mean the same here as in the message below, which tells you to merge OR ARCHIVE the
     // children -- counting archived ones as active makes that advice a dead end.
     // A failed read raises rather than answering "no children", so the guard cannot fail open.
-    else if List.isEmpty(query(BranchFilter.ChildrenOf(branchId))) then
+    // Work branches stay open under a root, which stays open itself.
+    else if isRoot(branchId) || List.isEmpty(query(BranchFilter.ChildrenOf(branchId))) then
       Ok()
     else
       Error(MergeRefusal.HasActiveChildren)
@@ -123,13 +124,7 @@ let canMerge(branchId: Uuid): Result<Unit, MergeRefusal> =
 /// branch with no name goes by its id.
 let activeChildNames(branchId: Uuid): List<String> =
   query(BranchFilter.ChildrenOf(branchId))
-  |> List.map(fun b ->
-    if b.name == "" then
-      b.id
-    else if b.owner == "" then
-      b.name
-    else
-      $"{b.owner}/{b.name}")
+  |> List.map(fun b -> if b.name == "" then b.id else spoken(b.owner, b.name))
 
 
 //  listings
@@ -172,15 +167,27 @@ let list(): List<BranchRow> =
     | Error(_) -> None)
 
 
-/// What names <param b> on the command line: its name, `<owner>/<name>` for another person's, or
-/// its id when it has no name.
+/// Whether <param name> is a person's long-lived branch off main, `<person>.root`. It stays open when
+/// it merges.
+let isRootName(name: String): Bool =
+  String.endsWith(name, ".root")
+
+
+/// <fn isRootName>, of <param branchId>'s.
+let isRoot(branchId: Uuid): Bool =
+  query(BranchFilter.ById(branchId)) |> List.any(fun b -> isRootName(b.name))
+
+
+/// What names a branch: <param name>, or `<owner>/<name>` for another person's. A root says whose it
+/// is already.
+let spoken(owner: String, name: String): String =
+  if owner == "" || isRootName(name) then name else $"{owner}/{name}"
+
+
+/// What names <param b> on the command line: its name as <fn spoken> says it, or its id when it has
+/// none.
 let handle(b: BranchRow): String =
-  if b.name == "" then
-    display(b.id)
-  else if b.owner == "" then
-    b.name
-  else
-    $"{b.owner}/{b.name}"
+  if b.name == "" then display(b.id) else spoken(b.owner, b.name)
 
 
 /// How many branches are already merged. The `dark branches` footer needs the count of what it

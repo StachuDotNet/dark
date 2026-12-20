@@ -15,6 +15,18 @@ open LibExecution.ProgramTypes
 module PT = LibExecution.ProgramTypes
 module BS = LibSerialization.Binary.Serialization
 
+/// The name of a person's long-lived branch off main. It stays open when it merges.
+let rootName (person : string) : string = $"{person}.root"
+
+let isRootName (name : string) : bool = name.EndsWith ".root"
+
+/// A root's id comes from its name, so two machines of one person make the same one while apart.
+let private rootId (name : string) : PT.BranchId =
+  System.Security.Cryptography.SHA256.HashData(UTF8.toBytes $"dark branch {name}")
+  |> Array.take 16
+  |> System.Guid
+  |> PT.BranchId.Id
+
 /// <param sql> with the branch's id, name and parent, in a transaction of its own: a write to the
 /// branch registry goes through `Sqlite.Transaction`, like every write of the store's truth.
 let private writeBranch
@@ -100,10 +112,12 @@ let exists (store : Store) (branchId : PT.BranchId) : bool =
     |> Sql.executeRowOption (fun read -> read.int64 "n")
   Option.isSome found
 
-/// A name is one of this store's own branches, or `<owner>/<name>` for another person's: two
+/// A name is one of this store's own branches, a root, or `<owner>/<name>` for another person's: two
 /// people's `feature` branches never answer to one name.
 let namedSql =
-  "((owner = '' AND name = @name) OR (owner <> '' AND owner || '/' || name = @name))"
+  "((owner = '' AND name = @name)
+    OR (owner <> '' AND (owner || '/' || name = @name
+                         OR (name = owner || '.root' AND name = @name))))"
 
 let liveIdForName (store : Store) (name : string) : Option<PT.BranchId> =
   Sql.query
@@ -198,7 +212,11 @@ let private mintBranch
   // branches are legal: one started on another instance is a DIFFERENT branch sharing a
   // label, so only the local case (one machine minting two) is prevented. One statement, so
   // SQLite's write lock makes it atomic; the loser writes nothing and re-reads the winner.
-  let id = PT.BranchId.Id(System.Guid.NewGuid())
+  let id =
+    if isRootName name then
+      rootId name
+    else
+      PT.BranchId.Id(System.Guid.NewGuid())
 
   writeBranch
     store
@@ -244,3 +262,12 @@ let parentOf (store : Store) (branchId : PT.BranchId) : PT.BranchId =
     |> Sql.parameters [ "b", Sql.string (string branchId) ]
     |> Sql.executeRowOption (fun read -> read.string "parent_id")
   p |> Option.map PT.BranchId.ParseUnsafe |> Option.defaultValue PT.BranchId.Main
+
+/// Where work goes unless someone switches: the root of the person this store syncs as, made the
+/// first time, or main without sync.
+let home (store : Store) : PT.BranchId =
+  match Config.get store "sync.person" with
+  | None
+  | Some "" -> PT.BranchId.Main
+  | Some person ->
+    resolveOrCreate store (rootName person) PT.BranchId.Main |> fst

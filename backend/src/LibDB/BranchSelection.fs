@@ -21,7 +21,8 @@ type Tier =
 type Refusal =
   | AmbiguousPrefix of string
   | UnknownId of PT.BranchId
-  /// `<person>/<name>`: another person's branch, which hasn't arrived here. Never started here.
+  /// `<person>/<name>` or `<person>.root`: another person's branch, which hasn't arrived here. Never
+  /// started here.
   | NotHere of string
 
 type Selection =
@@ -31,8 +32,8 @@ type Selection =
     tier : Tier
     /// The flag and env tiers CREATE a name they don't know; this names it when they did.
     created : Option<string>
-    /// A stored branch that is archived or merged degrades to main; this names it. The config is reset
-    /// to main when this is set, so it is said once.
+    /// A stored branch that is archived or merged degrades to `Branches.home`; this names it. The
+    /// config is reset when this is set, so it is said once.
     goneStored : Option<string>
   }
 
@@ -62,10 +63,15 @@ let stored (store : Store) : PT.BranchId =
   |> Option.bind PT.BranchId.Parse
   |> Option.defaultValue PT.BranchId.Main
 
-/// Point the stored tier back at main. Said once: left in place, every command from here on would
-/// repeat that the branch is gone.
-let private resetStoredToMain (store : Store) : unit =
-  remember store PT.BranchId.Main
+let private on (branchId : PT.BranchId) : Option<PT.BranchId> =
+  if branchId.IsMain then None else Some branchId
+
+/// Point the stored tier back home, and answer it. Said once: left in place, every command from here
+/// on would repeat that the branch is gone.
+let private goHome (store : Store) : Option<PT.BranchId> =
+  let home = Branches.home store
+  remember store home
+  on home
 
 /// The flag: a name, a full id, or an unambiguous id prefix. `main` is spelled as the
 /// absence of a branch. Only a name nobody has is created.
@@ -76,17 +82,21 @@ let private resolveName
   if name = PT.BranchId.MainName then
     Ok(None, None)
   else
+    let home = Branches.home store
     match Branches.lookupRef store name with
     | Branches.Found id -> Ok(Some id, None)
     | Branches.Ambiguous prefix -> Error(AmbiguousPrefix prefix)
     | Branches.UnknownId id -> Error(UnknownId id)
-    | Branches.NoSuchName name when name.Contains '/' -> Error(NotHere name)
+    | Branches.NoSuchName name when
+      name.Contains '/' || Branches.isRootName name
+      ->
+      Error(NotHere name)
     | Branches.NoSuchName name ->
-      let (id, created) = Branches.resolveOrCreate store name PT.BranchId.Main
+      let (id, created) = Branches.resolveOrCreate store name home
       Ok(Some id, (if created then Some name else None))
 
 /// The stored tier: text, so it can be an id, a name, or something a previous build wrote. Resolves
-/// without creating, and degrades to main rather than failing, saying which branch is gone.
+/// without creating, and degrades to `Branches.home` rather than failing, saying which branch is gone.
 let private fromStored (store : Store) : Selection =
   match Config.get store "current_branch" with
   | Some(stored) when stored <> "" ->
@@ -105,15 +115,19 @@ let private fromStored (store : Store) : Selection =
             match label with
             | Some n when n <> "" -> n
             | _ -> stored
-          resetStoredToMain store
-          { none with tier = Stored; goneStored = Some label }
+          { none with
+              branchId = goHome store
+              tier = Stored
+              goneStored = Some label }
     | None ->
       match Branches.liveIdForName store (stored) with
       | Some id -> { none with branchId = Some id; tier = Stored }
       | None ->
-        resetStoredToMain store
-        { none with tier = Stored; goneStored = Some(stored) }
-  | _ -> none
+        { none with
+            branchId = goHome store
+            tier = Stored
+            goneStored = Some(stored) }
+  | _ -> { none with branchId = on (Branches.home store) }
 
 /// The one order. `flag` is `--branch`'s value, if given.
 let select (store : Store) (flag : Option<string>) : Result<Selection, Refusal> =

@@ -202,13 +202,7 @@ let branchName(branchId: Uuid): String =
   else
     let fallback = display(branchId)
     match Branches.query(Branches.BranchFilter.ById(branchId)) with
-    | [b, ...] ->
-      if b.name == "" then
-        fallback
-      else if b.owner == "" then
-        b.name
-      else
-        $"{b.owner}/{b.name}"
+    | [b, ...] -> if b.name == "" then fallback else Branches.spoken(b.owner, b.name)
     | [] -> fallback
 
 

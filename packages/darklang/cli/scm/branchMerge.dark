@@ -393,7 +393,7 @@ let executeMerge(
           // start resolving again the day someone reuses it. Move to the parent, and SAY so: changing where
           // the next edit lands without mentioning it is a surprise.
           let landedOn =
-            if state.currentBranchId == branchId then
+            if state.currentBranchId == branchId && Bool.not(SCM.Branches.isRoot(branchId)) then
               let (parentId, _) = parentOf(branchId)
               let _ = SCM.PackageOps.selectBranch(parentId)
               let _ = printOk($"now on {whereLabel(parentId)} -- that's where the next edit lands.")

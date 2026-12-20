@@ -180,7 +180,8 @@ let private rebound (ops : List<PT.PackageOp>) : List<PT.ItemLocation> =
   |> List.distinct
 
 /// Record, for each name <param ops> touches on <param branch>, what the branch's parent held there
-/// ('' when nothing), once: the first touch is the fork point a later merge compares against.
+/// ('' when nothing): the first touch is the fork point a later merge compares against. First since
+/// the branch last held nothing there, as a root doesn't after each merge.
 let private recordNameBases
   (store : Store)
   (ctx : Ctx)
@@ -191,10 +192,15 @@ let private recordNameBases
     exec
       ctx
       (Layers.view "$" Layers.locations
-       + " INSERT OR IGNORE INTO branch_name_bases (branch_id, owner, modules, name, base_hash)
+       + " INSERT INTO branch_name_bases (branch_id, owner, modules, name, base_hash)
            SELECT $vb, $owner, $modules, $name,
              COALESCE((SELECT item_hash FROM visible
-                       WHERE owner = $owner AND modules = $modules AND name = $name), '')")
+                       WHERE owner = $owner AND modules = $modules AND name = $name), '')
+           WHERE true
+           ON CONFLICT DO UPDATE SET base_hash = excluded.base_hash
+           WHERE NOT EXISTS (SELECT 1 FROM locations l
+                             WHERE l.owner = $owner AND l.modules = $modules AND l.name = $name
+                               AND l.branch_id = $vb)")
       (fun cmd ->
         pLoc cmd loc
         Layers.bind store cmd branch false)
