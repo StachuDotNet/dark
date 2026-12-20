@@ -560,6 +560,62 @@ let backupsVerifyNamesDamage =
       System.IO.Directory.Delete(root, true)
   }
 
+/// A restore keeps the settings it is told to as they are now, whether they were set or unset since
+/// the backup, and takes the rest from the backup.
+let restoreKeepsWhatItIsTold =
+  testTask "a restore keeps the named settings as they are now" {
+    let root =
+      System.IO.Path.Combine(
+        System.IO.Path.GetTempPath(),
+        $"restore-keeps-{System.Guid.NewGuid()}"
+      )
+    System.IO.Directory.CreateDirectory root |> ignore<System.IO.DirectoryInfo>
+    try
+      let db = System.IO.Path.Combine(root, "data.db")
+      let withStore (f : Microsoft.Data.Sqlite.SqliteCommand -> 'a) : 'a =
+        use c =
+          new Microsoft.Data.Sqlite.SqliteConnection(
+            $"Data Source={db};Pooling=False"
+          )
+        c.Open()
+        use cmd = c.CreateCommand()
+        f cmd
+      let exec (sql : string) =
+        withStore (fun cmd ->
+          cmd.CommandText <- sql
+          cmd.ExecuteNonQuery() |> ignore<int>)
+      exec
+        "CREATE TABLE config_v0 (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+         INSERT INTO config_v0 VALUES
+           ('instance.id', 'old'), ('revoked', 'on'), ('changed', 'a'), ('other', 'then')"
+      let backup = LibDB.StoreBackups.create db |> Result.defaultWith failwith
+      exec
+        "DELETE FROM config_v0 WHERE key = 'revoked';
+         UPDATE config_v0 SET value = 'b' WHERE key = 'changed';
+         UPDATE config_v0 SET value = 'now' WHERE key = 'other';
+         INSERT INTO config_v0 VALUES ('joined', 'hub')"
+      LibDB.StoreBackups.restore [ "revoked"; "changed"; "joined" ] db backup.name
+      |> Result.defaultWith failwith
+      |> ignore<LibDB.StoreBackups.Backup>
+      let held =
+        withStore (fun cmd ->
+          cmd.CommandText <-
+            "SELECT group_concat(key || '=' || value, ' ') FROM
+               (SELECT * FROM config_v0 WHERE key <> 'instance.id' ORDER BY key)"
+          string (cmd.ExecuteScalar()))
+      Expect.equal held "changed=b joined=hub other=then" "kept as they are now"
+      Expect.equal
+        (System.IO.Directory.GetFiles(
+          LibDB.StoreBackups.dirFor db,
+          "restoring.db*"
+        ))
+        [||]
+        "and nothing is left behind"
+    finally
+      Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools()
+      System.IO.Directory.Delete(root, true)
+  }
+
 /// An upgrade backup's name puts its time before the build, so a build named by digits does not
 /// read as a newer time than a backup taken after it.
 let upgradeBackupSortsByItsTime =
@@ -2591,6 +2647,7 @@ let tests : List<Test> =
     backupsCanBeTaken
     backupsRefusesToRestoreWhatIsNotThere
     storeBackupsKeepTheWal
+    restoreKeepsWhatItIsTold
     backupsVerifyNamesDamage
     upgradeBackupSortsByItsTime
     dailyBackupKeepsThree

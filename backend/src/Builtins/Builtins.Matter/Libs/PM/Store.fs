@@ -105,7 +105,9 @@ let fns () : List<BuiltInFn> =
             | "Create", [] ->
               LibDB.StoreBackups.create db |> Result.map List.singleton
             | "Restore", [ DString name ] ->
-              LibDB.StoreBackups.restore db name |> Result.map List.singleton
+              // what a person granted or turned off since the backup holds
+              LibDB.StoreBackups.restore LibDB.Config.personOnly db name
+              |> Result.map List.singleton
             | "Delete", [ DString name ] ->
               LibDB.StoreBackups.delete db name |> Result.map List.singleton
             | "Verify", [ DString name ] ->

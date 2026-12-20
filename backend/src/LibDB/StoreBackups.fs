@@ -167,18 +167,46 @@ let daily (dbPath : string) : Result<Backup, string> =
 ///
 /// The restored store takes a new `instance.id`: it is an earlier point of the store, and a store
 /// it syncs with would otherwise take its place in that store's history for the later one.
-let restore (dbPath : string) (name : string) : Result<Backup, string> =
+///
+/// The settings in <param keep> stay as they are now, unset ones included: a permission revoked
+/// since the backup stays revoked. They are put in a copy of the backup first, so the store never
+/// holds the backup's.
+let restore
+  (keep : List<string>)
+  (dbPath : string)
+  (name : string)
+  : Result<Backup, string> =
   let restoreInto (backup : Backup) =
-    copyInto backup.path dbPath
-    use conn =
-      LibDB.Sqlite.openConnection (
-        $"Data Source={dbPath};Mode=ReadWrite;Pooling=False"
-      )
-    use cmd = conn.CreateCommand()
-    cmd.CommandText <- "UPDATE config_v0 SET value = $id WHERE key = 'instance.id'"
-    cmd.Parameters.AddWithValue("$id", string (Guid.NewGuid()))
-    |> ignore<SqliteParameter>
-    cmd.ExecuteNonQuery() |> ignore<int>
+    let prepared = Path.Combine(dirFor dbPath, "restoring.db")
+    let clear () =
+      for file in [ prepared; prepared + "-wal"; prepared + "-shm" ] do
+        File.Delete file
+    clear ()
+    try
+      copyInto backup.path prepared
+      do
+        use conn =
+          LibDB.Sqlite.openConnection (
+            $"Data Source={prepared};Mode=ReadWrite;Pooling=False"
+          )
+        use cmd = conn.CreateCommand()
+        cmd.CommandText <-
+          "ATTACH DATABASE $store AS present;
+           UPDATE main.config_v0 SET value = $id WHERE key = 'instance.id';
+           DELETE FROM main.config_v0 WHERE key IN (SELECT value FROM json_each($keep));
+           INSERT INTO main.config_v0 (key, value)
+             SELECT key, value FROM present.config_v0
+             WHERE key IN (SELECT value FROM json_each($keep));
+           DETACH DATABASE present;"
+        for (parameter, value) in
+          [ "$store", dbPath
+            "$id", string (Guid.NewGuid())
+            "$keep", System.Text.Json.JsonSerializer.Serialize(List.toArray keep) ] do
+          cmd.Parameters.AddWithValue(parameter, value) |> ignore<SqliteParameter>
+        cmd.ExecuteNonQuery() |> ignore<int>
+      copyInto prepared dbPath
+    finally
+      clear ()
   match find dbPath name with
   | Error e -> Error e
   | Ok backup ->

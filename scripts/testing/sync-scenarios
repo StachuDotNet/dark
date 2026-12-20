@@ -42,6 +42,7 @@ s_joining() {
   serve
   want "alice joins" 'took|nothing new|up to date' "$(join alice)"
   want "alice's second machine joins as alice" 'took|nothing new|up to date' "$(join alice2 alice)"
+  d bob backups now >/dev/null  # from before he joined, for `restored`
   want "bob joins" 'took|nothing new|up to date' "$(join bob)"
   want "carol joins" 'took|nothing new|up to date' "$(join carol)"
   # the watchers would race the checks below; each check syncs when it means to
@@ -246,13 +247,19 @@ s_restored() {
   echo "== a store put back from a backup"
   fn bob Bk.b1 1; commit bob "before the backup"; d bob sync now >/dev/null
   d bob backups now >/dev/null
-  local backup; backup=$(d bob backups | grep -o 'data\.db\.[^ ]*' | tail -1)
+  local backup; backup=$(d bob backups | grep -o 'data\.db\.manual[^ ]*' | head -1)
   fn bob Bk.b2 2; commit bob "after the backup"; syncAll
   want "bob restores the copy" 'restor|put' "$(d bob backups restore "$backup" -y)"
   want "which lost b2 here" 'not found' "$(d bob eval 'Team.Bk.b2()')"
   syncAll
   same "the next sync brings b2 back from the others" 2 "$(value bob Bk.b2)"
   agree "after a restore"
+  # newest first, so the last is the one from before he joined
+  backup=$(d bob backups | grep -o 'data\.db\.manual[^ ]*' | tail -1)
+  want "bob restores a copy from before he joined" 'restor|put' "$(d bob backups restore "$backup" -y)"
+  want "and still reaches the hub" 'took|sent|up to date' "$(d bob sync now)"
+  syncAll
+  agree "after restoring a copy from before joining"
 }
 
 s_gated() {
