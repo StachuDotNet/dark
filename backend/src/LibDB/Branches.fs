@@ -213,10 +213,7 @@ let private mintBranch
   // label, so only the local case (one machine minting two) is prevented. One statement, so
   // SQLite's write lock makes it atomic; the loser writes nothing and re-reads the winner.
   let id =
-    if isRootName name then
-      rootId name
-    else
-      PT.BranchId.Id(System.Guid.NewGuid())
+    if isRootName name then rootId name else PT.BranchId.Id(System.Guid.NewGuid())
 
   writeBranch
     store
@@ -269,5 +266,16 @@ let home (store : Store) : PT.BranchId =
   match Config.get store "sync.person" with
   | None
   | Some "" -> PT.BranchId.Main
-  | Some person ->
-    resolveOrCreate store (rootName person) PT.BranchId.Main |> fst
+  | Some person -> resolveOrCreate store (rootName person) PT.BranchId.Main |> fst
+
+/// What <param path> is read from when it goes through a person's root, `feriel.root.Team.parse`:
+/// the committed view of that root, and the path from there.
+let throughRoot
+  (store : Store)
+  (path : PT.NamePath)
+  : Option<PT.BranchId * PT.NamePath> =
+  match path with
+  | person :: "root" :: rest ->
+    liveIdForName store (rootName person)
+    |> Option.map (fun root -> (Layers.committedView store root, rest))
+  | _ -> None

@@ -385,7 +385,7 @@ let private resolveFn () : BuiltInFn =
           |> List.map (function
             | DString s -> s
             | _ -> incorrectArgs ())
-        PMPT.resolve exeState.store (branchOfParam branchId) path
+        LibDB.PackageManager.resolve exeState.store (branchOfParam branchId) path
         |> List.map PT2DT.PackageLocation.toDT
         |> Dval.list (PT2DT.PackageLocation.knownType ())
       | _ -> incorrectArgs ())
@@ -861,11 +861,17 @@ let fns (pmOf : ExecutionState -> PT.PackageManager) : List<BuiltInFn> =
           // through `ptForBranch`'s `search`: that one reads and decodes every matched item's
           // definition and patches its docs, and this answer is names and hashes, which are the same
           // either way.
+          let (branch, path) =
+            LibDB.Branches.throughRoot exeState.store searchQuery.currentModule
+            |> Option.defaultValue (
+              branchOfParam branchId,
+              searchQuery.currentModule
+            )
           let results =
             PMPT.searchNamesAndHashes
               exeState.store
-              (branchOfParam branchId)
-              searchQuery
+              branch
+              { searchQuery with currentModule = path }
               withSubmoduleItems
 
 

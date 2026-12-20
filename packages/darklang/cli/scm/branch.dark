@@ -485,7 +485,9 @@ let start(name: String, parentId: Uuid): Option<(Uuid * Bool)> =
     printError($"\"{name}\" can't be a branch name: `<person>/<name>` is another person's branch.")
     None
   else if SCM.Branches.isRootName(name) then
-    printError($"\"{name}\" can't be a branch name: `<person>.root` is made when that person syncs.")
+    printError(
+      $"\"{name}\" can't be a branch name: `<person>.root` is made when that person syncs.")
+
     None
   else
     match SCM.PackageOps.ensureBranch(name, parentId) with

@@ -508,7 +508,11 @@ let private insertCheckedOps
   // Reserved names on every branch: bundled code changes only by propagation, which does not come
   // through here, and by `insertBundledOps`. Placeholder hashes are main's question; a branch
   // repairs them before a merge.
-  let reserved = if reservedOwnersAllowed then None else reservedOwnerViolation ops
+  let reserved =
+    OpValidation.throughRootViolation ops
+    |> Option.orElse (
+      if reservedOwnersAllowed then None else reservedOwnerViolation ops
+    )
   let violation =
     (if branch.IsMain then
        Option.orElse (placeholderHashViolation ops) reserved

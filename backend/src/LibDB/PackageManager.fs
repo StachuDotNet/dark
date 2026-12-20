@@ -807,13 +807,97 @@ let private branchPMs =
   Store.Slot(fun _ ->
     System.Collections.Concurrent.ConcurrentDictionary<PT.BranchId, PT.PackageManager>())
 
+/// <param location> with <param prefix>, the path through a root, in front.
+let private under
+  (prefix : PT.NamePath)
+  (location : PT.ItemLocation)
+  : PT.ItemLocation =
+  match prefix with
+  | owner :: modules ->
+    { location with
+        owner = owner
+        modules = modules @ location.owner :: location.modules }
+  | [] -> location
+
+/// <param pm>, answering for `<person>.root.…` from that root (<param viewOf> a branch).
+let private throughRoots
+  (store : Store)
+  (viewOf : PT.BranchId -> PT.PackageManager)
+  (pm : PT.PackageManager)
+  : PT.PackageManager =
+  let find
+    (finder : PT.PackageManager -> PT.ItemLocation -> Option<'a>)
+    (location : PT.ItemLocation)
+    : Option<'a> =
+    match Branches.throughRoot store (location.owner :: location.modules) with
+    | Some(view, owner :: modules) ->
+      finder (viewOf view) { location with owner = owner; modules = modules }
+    | Some(_, []) -> None
+    | None -> finder pm location
+  { pm with
+      findType = find _.findType
+      findValue = find _.findValue
+      findFn = find _.findFn
+      findTrait = find _.findTrait
+      findTraitImpl = find _.findTraitImpl
+      findTest = find _.findTest
+      findSecret = find _.findSecret
+      search =
+        fun query ->
+          match Branches.throughRoot store query.currentModule with
+          | None -> pm.search query
+          | Some(view, path) ->
+            let r = (viewOf view).search { query with currentModule = path }
+            let prefix = List.take 2 query.currentModule
+            let located (items : List<PT.LocatedItem<'a>>) =
+              items
+              |> List.map (fun i -> { i with location = under prefix i.location })
+            { submodules = r.submodules |> List.map (fun m -> prefix @ m)
+              types = located r.types
+              values = located r.values
+              fns = located r.fns
+              traits = located r.traits
+              impls = located r.impls
+              tests = located r.tests
+              secrets = located r.secrets } }
+
+/// What a path names on <param branch> (`PMPT.resolve`), through a root too.
+let resolve
+  (store : Store)
+  (branch : PT.BranchId)
+  (path : PT.NamePath)
+  : List<PT.PackageLocation> =
+  match Branches.throughRoot store path with
+  | None -> PMPT.resolve store branch path
+  | Some(_, []) ->
+    [ PT.PackageLocation.Module { owner = path[0]; modules = [ path[1] ] } ]
+  | Some(view, rest) ->
+    let prefix = List.take 2 path
+    PMPT.resolve store view rest
+    |> List.map (fun found ->
+      match found with
+      | PT.PackageLocation.Module m ->
+        PT.PackageLocation.Module
+          { owner = path[0]; modules = path[1] :: m.owner :: m.modules }
+      | PT.PackageLocation.Fn l -> PT.PackageLocation.Fn(under prefix l)
+      | PT.PackageLocation.Type l -> PT.PackageLocation.Type(under prefix l)
+      | PT.PackageLocation.Value l -> PT.PackageLocation.Value(under prefix l)
+      | PT.PackageLocation.Trait l -> PT.PackageLocation.Trait(under prefix l)
+      | PT.PackageLocation.TraitImpl l ->
+        PT.PackageLocation.TraitImpl(under prefix l)
+      | PT.PackageLocation.Test l -> PT.PackageLocation.Test(under prefix l)
+      | PT.PackageLocation.Secret l -> PT.PackageLocation.Secret(under prefix l))
+
 /// The PT PM for <branchId>: names as that branch sees them, with each name's own doc in place of
 /// its declaration's in located results.
-let ptForBranch (store : Store) (branchId : PT.BranchId) : PT.PackageManager =
+let rec ptForBranch (store : Store) (branchId : PT.BranchId) : PT.PackageManager =
   (branchPMs.Get store)
     .GetOrAdd(
       branchId,
-      fun b -> withLocationDocs store b (if b.IsMain then pt store else ptOn store b)
+      fun b ->
+        (if b.IsMain then pt store else ptOn store b)
+        |> withLocationDocs store b
+        |> throughRoots store (ptForBranch store)
     )
 
 /// The stamp of the op that added an impl, put on the candidate. The item does not carry it (it is

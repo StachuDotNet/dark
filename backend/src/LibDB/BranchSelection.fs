@@ -87,9 +87,7 @@ let private resolveName
     | Branches.Found id -> Ok(Some id, None)
     | Branches.Ambiguous prefix -> Error(AmbiguousPrefix prefix)
     | Branches.UnknownId id -> Error(UnknownId id)
-    | Branches.NoSuchName name when
-      name.Contains '/' || Branches.isRootName name
-      ->
+    | Branches.NoSuchName name when name.Contains '/' || Branches.isRootName name ->
       Error(NotHere name)
     | Branches.NoSuchName name ->
       let (id, created) = Branches.resolveOrCreate store name home

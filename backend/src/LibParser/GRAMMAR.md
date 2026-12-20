@@ -258,7 +258,8 @@ Constructor fields and constructor-pattern fields also use `,`. A newline
 separates items in all of these forms.
 
 For dotted names, lowercase steps are fields and uppercase steps are module path
-segments. A bare dotted name like `Stdlib.List.map` is itself a value/function
+segments. The one exception is `<person>.root.` before an uppercase step: the
+name that follows, as it is on that person's root branch. A bare dotted name like `Stdlib.List.map` is itself a value/function
 reference.
 
 A nested function let lowers to a let-bound lambda. Each parameter must be

@@ -201,7 +201,8 @@ let refusalGiven (stable : List<string>) (store : Store) : Option<Refusal> =
   let format = LibSerialization.Binary.BaseFormat.CurrentVersion
   let opTag = int LibSerialization.Binary.Serializers.PT.PackageOp.highestTag
   match storedSchema store with
-  | None when not (isFresh store) -> if List.isEmpty stable then None else Some PreStable
+  | None when not (isFresh store) ->
+    if List.isEmpty stable then None else Some PreStable
   | Some theirs when theirs > schemaVersion ->
     Some(
       Newer

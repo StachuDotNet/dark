@@ -812,7 +812,6 @@ let off(): Unit =
     [ linkPath(), tokenPath(), statePath(), pidPath() ] |> List.map(fun p -> Cli.File.delete(p))
 
   let _ = LanguageTools.LocalStore.configUnset("sync.person")
-
   aim(None)
 
 

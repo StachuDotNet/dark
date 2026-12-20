@@ -43,16 +43,33 @@ let private chainsSlot =
 
 let private chains (store : Store) = chainsSlot.Get store
 
+/// The branches `committedView` names, by its ids.
+let private committedViews =
+  Store.Slot(fun _ ->
+    System.Collections.Concurrent.ConcurrentDictionary<PT.BranchId, PT.BranchId>())
+
+/// An id whose view is what a new branch off <param branch> would see: its committed work, without
+/// its draft. The branch itself is never stored.
+let committedView (store : Store) (branch : PT.BranchId) : PT.BranchId =
+  let views = committedViews.Get store
+  match views |> Seq.tryFind (fun kv -> kv.Value = branch) with
+  | Some kv -> kv.Key
+  | None ->
+    let id = PT.BranchId.Id(System.Guid.NewGuid())
+    views[id] <- branch
+    id
+
 /// Raises when the registry cannot be read: a guessed chain would drop an ancestor's layer from every
 /// read, and record fork bases against it.
-let chainOf (store : Store) (branch : PT.BranchId) : List<PT.BranchId> =
+let rec chainOf (store : Store) (branch : PT.BranchId) : List<PT.BranchId> =
   (chains store)
     .GetOrAdd(
       branch,
       fun b ->
-        if b.IsMain then
-          [ PT.BranchId.Main ]
-        else
+        match (committedViews.Get store).TryGetValue b with
+        | true, viewed -> b :: chainOf store viewed
+        | _ when b.IsMain -> [ PT.BranchId.Main ]
+        | _ ->
           let rows =
             Sql.query
               store

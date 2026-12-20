@@ -914,6 +914,14 @@ let private isUpperIdentifier (name : string) =
   let index = if name.StartsWith "__" then 2 else 0
   name.Length > index && System.Char.IsUpper name[index]
 
+/// `feriel.root.Team…`: a name read through a person's root. No field starts with a capital, so
+/// `x.root.y` is still field access.
+let private startsAtRoot (state : ParserState) (i : int) : bool =
+  match [ 0..4 ] |> List.map (fun n -> tok state (i + n)) with
+  | [ TIdent person; TDot; TIdent "root"; TDot; TIdent next ] ->
+    not (isUpperIdentifier person) && isUpperIdentifier next
+  | _ -> false
+
 // The segments of a qualified name from `k`: `modsRev` holds those so far, last first, and
 // `cur` is the one being read. `i` is where the name starts.
 let rec private qualifiedSegments
@@ -956,13 +964,18 @@ let parseQualified
   (state : ParserState)
   (i : int)
   : (List<WT.Identifier * TokenRange> * WT.Identifier * int) =
-  let first : WT.Identifier =
-    match tok state i with
-    | TIdent s -> { range = rng state i; name = s }
+  let ident (k : int) : WT.Identifier =
+    match tok state k with
+    | TIdent s -> { range = rng state k; name = s }
     | _ ->
-      errExpectedName state i "an identifier"
-      { range = rng state i; name = "_" }
-  qualifiedSegments state i [] first (i + 1)
+      errExpectedName state k "an identifier"
+      { range = rng state k; name = "_" }
+  if startsAtRoot state i then
+    let throughRoot =
+      [ (ident (i + 2), rng state (i + 3)); (ident i, rng state (i + 1)) ]
+    qualifiedSegments state i throughRoot (ident (i + 4)) (i + 5)
+  else
+    qualifiedSegments state i [] (ident i) (i + 1)
 
 // Matches a written type name against the primitive types.
 let (|PrimTypeName|_|) (s : string) : (WT.Range -> WT.TypeReference) option =
@@ -2043,7 +2056,9 @@ and parsePatternBaseInner (state : ParserState) (i : int) : WT.MatchPattern * in
         []
         (Some "to match any value, use a variable or `_`")
     (WT.MPRecord(span openB closeB, List.rev fieldsRev, openB, closeB), p2)
-  | TIdent name when name.Length > 0 && System.Char.IsUpper name[0] ->
+  | TIdent name when
+    (name.Length > 0 && System.Char.IsUpper name[0]) || startsAtRoot state i
+    ->
     // enum pattern: `[Mod.Type.]Case(fieldPats…)`; the last segment is the case.
     // A qualified case (`Result.Ok(x)`, `Stdlib.Result.Result.Ok(x)`) matches the
     // same values as the bare case, as building one accepts `Result.Ok(5)`; the
@@ -4416,7 +4431,7 @@ and parseAtomType (state : ParserState) (i : int) : WT.TypeReference * int =
         | _ -> "_"))
      ),
      i + 1)
-  | TIdent name when isUpperIdentifier name ->
+  | TIdent name when isUpperIdentifier name || startsAtRoot state i ->
     let (mods, final, j) = parseQualified state i
     if
       tok state j = TLt

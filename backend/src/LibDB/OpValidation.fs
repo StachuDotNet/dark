@@ -13,6 +13,19 @@ module PT = LibExecution.ProgramTypes
 open LibSerialization.Hashing
 
 
+/// Reject binding a name under `<person>.root`: that is how another branch's names are read, so
+/// the binding could never be reached.
+let throughRootViolation (ops : List<PT.PackageOp>) : Option<string> =
+  ops
+  |> List.collect PT.packageOpBindingEffects
+  |> List.tryPick (function
+    | PT.PackageOp.SetName(location, _, _) when
+      List.tryHead location.modules = Some "root"
+      ->
+      Some
+        $"can't save under {location.owner}.root: it reads that person's branch. To change it, `dark switch {location.owner}.root`"
+    | _ -> None)
+
 let reservedOwners : Set<string> = Set.ofList [ "Darklang" ]
 
 /// Reject changes to package names under a reserved owner, such as `Darklang`.
