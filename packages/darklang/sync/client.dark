@@ -209,6 +209,11 @@ let aim(hub: Option<String>): Unit =
   ()
 
 
+/// Whether this store syncs with a hub, from the store's own settings: no file is read.
+let on(): Bool =
+  Option.isSome(LanguageTools.LocalStore.configGet("sync.hub"))
+
+
 // What the watcher saw
 
 /// How sync stands, as the watcher last recorded it.
