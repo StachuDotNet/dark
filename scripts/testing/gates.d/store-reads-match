@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# description: Store.View answers every name and item read as the F# store builtins do
+# ci: yes
+# shellcheck disable=SC2329  # scripts/testing/gates calls the function
+#
+# Compiled programs read the package store through Darklang.Store.View, which folds the mirror
+# F# writes beside data.db; the interpreter reads SQLite. This runs a scenario (branches, drafts,
+# a rename, a merge, a discard) on a copy of the dev store and compares the two on every read.
+#
+# Gate, not an F#/.dark test: the mirror is made by a real `dark` start on a real store.
+gate_store_reads_match() {
+  set -euo pipefail
+  CLI="${CLI:-backend/Build/out/Cli/Debug/net11.0/Cli}"
+  scripts/testing/store-reads/check rundir/data.db "$CLI"
+}

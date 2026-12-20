@@ -1,0 +1,6 @@
+// save.dark: fold the mirror and save the fold beside it, as a first read does
+match Darklang.Store.View.load() with
+| Ok(_) -> 0
+| Error(e) ->
+  Stdlib.printLine("cannot read the mirror: " + e)
+  2

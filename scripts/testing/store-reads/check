@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Every read `Darklang.Store.View` makes over the store's mirror, against the F# builtin that
+# reads SQLite: `pmFind` for every name and kind, `pmLocations` for every item ever named, `pmGet`
+# for every item. Exits 1 on any difference.
+#
+# The store is copied into a throwaway HOME, so the one given is only read.
+#
+# Usage: scripts/testing/store-reads/check [store.db] [cli]
+set -euo pipefail
+
+STORE="${1:-rundir/data.db}"
+CLI="${2:-backend/Build/out/Cli/Debug/net11.0/Cli}"
+[[ -x "$CLI" ]] || { echo "check: no CLI at $CLI" >&2; exit 2; }
+
+home=$(mktemp -d)
+trap 'rm -rf "$home"' EXIT
+mkdir "$home/.darklang"
+sqlite3 "$STORE" ".backup '$home/.darklang/data.db'"
+
+export HOME="$home"
+
+# a scenario over the store: branches off main and off a branch, drafts over commits, a rename,
+# deprecations, a merge and a discard, so every layer of a view has rows
+d() { "$CLI" "$@" < /dev/null > "$home/out" 2>&1 || { echo "scenario: dark $* failed:"; tail -3 "$home/out"; }; }
+d val Scen.M.a 1
+d val Scen.M.b 2
+d fn Scen.M.f '(x: Int64): Int64 = x * 2' --description "First words."
+# a saved fold from here on, so the rest of the scenario is read as records since it
+"$CLI" run-script "$(dirname "$0")/save.dark" < /dev/null
+d commit "scen c1" -y
+d branch create feat
+d val Scen.M.a 10
+d deprecate value Scen.M.b --reason old --yes
+d fn Scen.M.f '(x: Int64): Int64 = x * 2' --description "Feat words."
+d val Scen.M.c 3
+d commit "scen c2" -y
+d val Scen.M.d 4
+d branch create deep
+d val Scen.M.c 30
+d rename Scen.M.c Scen.M.c2
+d commit "scen c3" -y
+d val Scen.M.x 9
+d switch main
+d branch create gone
+d val Scen.M.gone 1
+d commit "scen c4" -y
+d switch main
+d branch create merged
+d val Scen.M.m 1
+d commit "scen c5" -y
+d merge -y
+d switch main
+d val Scen.M.e 5
+d val Scen.M.a 7
+d fn Scen.M.g '(x: Int64): Int64 = Scen.M.f(x) + 1'
+d deprecate fn Scen.M.f --replacement Scen.M.g --yes
+d val Scen.M.z 1
+d discard -y
+
+"$CLI" run-script "$(dirname "$0")/check.dark" < /dev/null

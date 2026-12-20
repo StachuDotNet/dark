@@ -1,0 +1,109 @@
+// every read `Store.View` answers from the mirror, against the F# builtin's answer
+// check.dark
+/// (what, asked, differences), each difference a line
+type Check = { what: String, asked: Int64, differ: List<String> }
+
+let ms(): Int64 = Stdlib.DateTime.__monotonicMilliseconds()
+
+let kinds =
+  [ Darklang.LanguageTools.ProgramTypes.ItemKind.Fn
+    Darklang.LanguageTools.ProgramTypes.ItemKind.Type
+    Darklang.LanguageTools.ProgramTypes.ItemKind.Value
+    Darklang.LanguageTools.ProgramTypes.ItemKind.Trait
+    Darklang.LanguageTools.ProgramTypes.ItemKind.TraitImpl
+    Darklang.LanguageTools.ProgramTypes.ItemKind.Test
+    Darklang.LanguageTools.ProgramTypes.ItemKind.Secret ]
+
+let check(what: String, cases: List<'a>, same: 'a -> Option<String>): Check =
+  let differ = Stdlib.List.filterMap(cases, same)
+  Check { what = what, asked = Stdlib.List.length(cases), differ = differ }
+
+let report(c: Check): Bool =
+  Stdlib.printLine($"{c.what}: {Stdlib.List.length(c.differ)} of {c.asked} differ")
+  Stdlib.List.iter(Stdlib.List.take(c.differ, 5), fun d -> Stdlib.printLine("  " + d))
+  Stdlib.List.isEmpty(c.differ)
+
+/// Every name on main, a twentieth of them and the scenario's on the other branches, each with
+/// the kind it was bound to and as a fn.
+let findCases(ix: Darklang.Store.View.Index, branches: List<Uuid>): List<(Uuid * Darklang.LanguageTools.ProgramTypes.ItemKind * Darklang.LanguageTools.ProgramTypes.ItemLocation)> =
+  let named =
+    Stdlib.Dict.toList(ix.names)
+    |> Stdlib.List.filterMap(fun((l, rows)) ->
+      let bound =
+        rows
+        |> Stdlib.List.filterMap(fun r ->
+          Stdlib.String.split(r.value, ":")
+          |> Stdlib.List.head
+          |> Stdlib.Option.andThen(Darklang.LanguageTools.ProgramTypes.ItemKind.fromString))
+      Darklang.Store.View.locationOf(l)
+      |> Stdlib.Option.map(fun loc -> (l, loc, Stdlib.List.unique(Stdlib.List.prepend(bound, Darklang.LanguageTools.ProgramTypes.ItemKind.Fn)))))
+  Stdlib.List.flatMap(branches, fun b ->
+    named
+    |> Stdlib.List.indexedMap(fun(i, x) -> (i, x))
+    |> Stdlib.List.filter(fun((i, (l, _, _))) ->
+      b == Darklang.SCM.Branch.mainBranchId || i % 20 == 0 || Stdlib.String.startsWith(l, "Scen."))
+    |> Stdlib.List.flatMap(fun((_, (_, loc, ks))) -> Stdlib.List.map(ks, fun k -> (b, k, loc))))
+
+let locationCases(ix: Darklang.Store.View.Index, branches: List<Uuid>): List<(Uuid * Darklang.LanguageTools.ProgramTypes.ItemKind * Darklang.LanguageTools.ProgramTypes.Hash)> =
+  let targets =
+    Stdlib.Dict.keys(ix.targets)
+    |> Stdlib.List.filterMap(fun t ->
+      match Stdlib.String.split(t, ":") with
+      | [k, h] ->
+        Darklang.LanguageTools.ProgramTypes.ItemKind.fromString(k)
+        |> Stdlib.Option.map(fun kind -> (kind, Darklang.LanguageTools.ProgramTypes.Hash.Hash(h)))
+      | _ -> None)
+  Stdlib.List.flatMap(branches, fun b -> Stdlib.List.map(targets, fun((k, h)) -> (b, k, h)))
+
+let shown(x: 'a): String = Stdlib.inspect(x)
+
+// the cases come from the whole fold; the answers from a read through the saved fold, as a
+// compiled program reads
+match Darklang.Store.View.load(), Darklang.Store.Log.readStore() with
+| Error(e), _ | _, Error(e) ->
+  Stdlib.printLine("cannot read the mirror: " + e)
+  2
+| Ok(r), Ok(records) ->
+  let ix = Darklang.Store.View.fold(records)
+  Stdlib.printLine(
+    if Stdlib.Option.isSome(r.saved) then
+      $"read through the saved fold, with {Stdlib.Dict.size(r.index.names)} names and {Stdlib.List.length(r.events)} commits, drops and moves since"
+    else
+      "no saved fold: read the whole log")
+  let branches =
+    Stdlib.List.prepend(
+      Stdlib.Dict.keys(ix.parents) |> Stdlib.List.filterMap(fun b -> Stdlib.Uuid.parse(b) |> Stdlib.Result.toOption),
+      Darklang.SCM.Branch.mainBranchId)
+  Stdlib.printLine($"mirror: {ix.ops} ops, {Stdlib.Dict.size(ix.items)} items, {Stdlib.List.length(branches)} branches")
+  // every answer from the whole fold in memory, and one in ten again through the saved fold
+  let full = Darklang.Store.View.Reader { index = ix, saved = None, events = [], source = Darklang.Store.View.Source.Live }
+  let sampled = fun(i, read) -> i % 10 != 0 || read(r) == read(full)
+  let t0 = ms()
+  let finds =
+    check("find", Stdlib.List.indexedMap(findCases(ix, branches), fun(i, c) -> (i, c)), fun((i, (b, k, l))) ->
+      let mine = Darklang.Store.View.find(full, b, k, l)
+      let theirs = Builtin.pmFind(b, k, l)
+      if mine == theirs && sampled(i, fun x -> Darklang.Store.View.find(x, b, k, l)) then None else Some($"{shown(b)} {shown(k)} {shown(l)}: {shown(mine)} vs {shown(theirs)}"))
+  let t1 = ms()
+  let locs =
+    check("locations", Stdlib.List.indexedMap(locationCases(ix, branches), fun(i, c) -> (i, c)), fun((i, (b, k, h))) ->
+      let mine = Darklang.Store.View.locations(full, b, k, h)
+      let theirs = Builtin.pmLocations(b, k, h)
+      if mine == theirs && sampled(i, fun x -> Darklang.Store.View.locations(x, b, k, h)) then None else Some($"{shown(b)} {shown(k)} {shown(h)}: {shown(mine)} vs {shown(theirs)}"))
+  let t2 = ms()
+  let hashes = Stdlib.Dict.keys(ix.items) |> Stdlib.List.map(fun h -> Darklang.LanguageTools.ProgramTypes.Hash.Hash(h))
+  let gets =
+    check("get", hashes, fun h ->
+      let r = if Stdlib.String.startsWith(Darklang.LanguageTools.ProgramTypes.hashToString(h), "0") then r else full
+      let same =
+        Darklang.Store.View.getFn(r, h) == Darklang.LanguageTools.PackageManager.Function.get(h)
+        && Darklang.Store.View.getType(r, h) == Darklang.LanguageTools.PackageManager.Type.get(h)
+        && Darklang.Store.View.getValue(r, h) == Darklang.LanguageTools.PackageManager.Value.get(h)
+        && Darklang.Store.View.getTrait(r, h) == Darklang.LanguageTools.PackageManager.Trait.get(h)
+        && Darklang.Store.View.getTraitImpl(r, h) == Darklang.LanguageTools.PackageManager.TraitImpl.get(h)
+        && Darklang.Store.View.getTest(r, h) == Darklang.LanguageTools.PackageManager.Test.get(h)
+      if same then None else Some(shown(h)))
+  let t3 = ms()
+  Stdlib.printLine($"find {t1 - t0} ms, locations {t2 - t1} ms, get {t3 - t2} ms")
+  let ok = Stdlib.List.map([ finds, locs, gets ], report)
+  if Stdlib.List.all(ok, fun x -> x) then 0 else 1

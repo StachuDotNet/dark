@@ -1,0 +1,57 @@
+module Darklang.Store.Tests.View
+
+// F#'s `tests/StoreMirror` scenario: Shape, five and seven named on main; a branch unbound five,
+// and was merged
+val fixture = "backend/testfiles/data/store-mirror"
+
+type ItemKind = LanguageTools.ProgramTypes.ItemKind
+
+
+let named(name: String): LanguageTools.ProgramTypes.ItemLocation =
+  LanguageTools.ProgramTypes.ItemLocation
+    { owner = "Tests", modules = [ "Mirror" ], name = name }
+
+
+let reading(f: Store.View.Reader -> Test.Result): Test.Result =
+  match Store.View.loadDir(fixture) with
+  | Ok(r) -> f(r)
+  | Error(e) -> Test.fail(e)
+
+
+test findsWhatANameHolds = reading(fun r ->
+  let holds = fun(kind, name) ->
+    Store.View.find(r, SCM.Branch.mainBranchId, kind, named(name))
+    |> Option.isSome
+
+  [ holds(ItemKind.Type, "Shape")
+    holds(ItemKind.Fn, "seven")
+    holds(ItemKind.Value, "seven")
+    holds(ItemKind.Value, "five") ]
+  |> Test.equal([ true, true, false, false ]))
+
+
+test anUnboundHashIsStillShownByItsOldName = reading(fun r ->
+  match Store.View.rowsAt(r, "Tests.Mirror.five")
+        |> List.findFirst(fun row -> row.value != "") with
+  | Some(row) ->
+    let hash =
+      String.split(row.value, ":")
+      |> List.last
+      |> Option.withDefault("")
+
+    Store.View.locations(
+      r,
+      SCM.Branch.mainBranchId,
+      ItemKind.Value,
+      LanguageTools.ProgramTypes.Hash.Hash(hash))
+    |> Test.equal([ named("five") ])
+  | None -> Test.fail("five was never bound"))
+
+
+test aRowReadsBackAsWritten = reading(fun r ->
+  let rows =
+    List.flatMap([ "Shape", "five", "seven" ], fun n ->
+      Store.View.rowsAt(r, "Tests.Mirror." + n))
+
+  List.filterMap(rows, fun row -> Store.View.__rowOf(Store.View.__rowText(row)))
+  |> Test.equal(rows))

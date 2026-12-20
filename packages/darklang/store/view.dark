@@ -1,0 +1,661 @@
+/// What a branch sees of package names and items, folded from the store's mirror (`Store.Log`).
+/// The same answers as `Builtin.pmFind`, `pmLocations` and `pmGet`, which read SQLite; compiled
+/// programs, which have no SQLite, read through these.
+///
+/// A branch's view is its own draft layer, its own committed layer, then each ancestor's committed
+/// layer up to main's, nearest first; the first layer with a row at a name answers for it. Within
+/// a layer the newest row answers: the later stamp, then a binding over a removal, then the higher
+/// hash, then the later op.
+///
+/// Folding the whole log takes a compiled program over a second, so the fold is kept beside the
+/// log as `view`, sorted lines read a block at a time, and only the records written since are
+/// folded on each read.
+module Darklang.Store.View
+
+type ItemKind = LanguageTools.ProgramTypes.ItemKind
+
+type ItemLocation = LanguageTools.ProgramTypes.ItemLocation
+
+type Hash = LanguageTools.ProgramTypes.Hash
+
+
+/// A row an op wrote at a name, in its branch's layer.
+type Row =
+  { branch: String
+
+    draft: Bool
+
+    ts: String
+
+    /// `kind:hash`, or "" for a removal
+    value: String
+
+    /// the op's place in the log
+    seq: Int64
+
+    op: String }
+
+
+/// The mirror, folded.
+type Index =
+  { /// `owner.module.name`: the rows ops wrote there, on any branch
+    names: Dict<String, List<Row>>
+
+    /// `kind:hash`: every name a row has bound it at
+    targets: Dict<String, List<String>>
+
+    /// item hash: its kind and where its first add's blob is in the pack
+    items: Dict<String, (String * Int64 * Int64)>
+
+    /// `branch\topId`: the names the op wrote rows at
+    opNames: Dict<String, List<String>>
+
+    /// branch id: its parent's
+    parents: Dict<String, String>
+
+    ops: Int64 }
+
+
+/// The `view` file: where the log stood when it was written and that record's check, where its
+/// sorted lines start, and every 64th line's key with where it starts.
+type Saved =
+  { next: Int64
+    check: Bytes
+    data: Int64
+    size: Int64
+    blocks: List<(String * Int64)> }
+
+
+/// Where the pack is read from.
+type Source =
+  /// the open store's mirror, through the store's own file primitives
+  | Live
+
+  /// a mirror's files in a directory
+  | Dir(path: String)
+
+
+/// What a read sees: the saved fold, if any, and what the records after it add. <param index> is
+/// the whole fold when nothing is saved. <param events> are the records' commits, drops and moves,
+/// which may name ops the saved fold holds.
+type Reader =
+  { index: Index
+    saved: Option<Saved>
+    events: List<Log.Line>
+    source: Source }
+
+
+let empty(ops: Int64): Index =
+  Index
+    { names = Dict.empty
+      targets = Dict.empty
+      items = Dict.empty
+      opNames = Dict.empty
+      parents = Dict.empty
+      ops = ops }
+
+
+let __main(): String =
+  display(SCM.Branch.mainBranchId)
+
+
+let __push(d: Dict<String, List<'a>>, key: String, x: 'a): Dict<String, List<'a>> =
+  Dict.set(d, key, List.prepend(Dict.get(d, key) |> Option.withDefault([]), x))
+
+
+let __pushOnce(d: Dict<String, List<String>>, key: String, x: String): Dict<String, List<String>> =
+  let xs = Dict.get(d, key) |> Option.withDefault([])
+  if List.contains(xs, x) then d else Dict.set(d, key, List.prepend(xs, x))
+
+
+/// <param ix> once op <param op> wrote <param value> at <param location>.
+let __bind(ix: Index, op: Log.OpLine, location: String, value: String): Index =
+  let row =
+    Row
+      { branch = op.branch, draft = op.draft, ts = op.ts, value = value, seq = ix.ops, op = op.id }
+
+  { ix with
+      names = __push(ix.names, location, row)
+      targets = if value == "" then ix.targets else __pushOnce(ix.targets, value, location)
+      opNames = __pushOnce(ix.opNames, op.branch + "\t" + op.id, location) }
+
+
+let __op(before: Index, op: Log.OpLine): Index =
+  let ix = { before with ops = before.ops + 1 }
+  match op.kind with
+  | "set-name" -> __bind(ix, op, op.location, op.target)
+  | "unbind" -> __bind(ix, op, op.location, "")
+  | "rename" -> __bind(__bind(ix, op, op.location, ""), op, op.location2, op.target)
+  | "decision" -> if op.target == "" then ix else __bind(ix, op, op.location, op.target)
+  | _ ->
+    // the first add of a hash is the item, as SQLite keeps it
+    match String.split(op.target, ":"), op.blob with
+    | [kind, hash], InPack(offset, length) when String.startsWith(op.kind, "add-") ->
+      match Dict.get(ix.items, hash) with
+      | Some(_) -> ix
+      | None -> { ix with items = Dict.set(ix.items, hash, (kind, offset, length)) }
+    | _ -> ix
+
+
+/// <param rows> once a commit, drop or move <param event> touched them.
+let __touched(rows: List<Row>, event: Log.Line): List<Row> =
+  let mine = fun(branch, ids, r) -> r.branch == branch && List.contains(ids, r.op)
+  match event with
+  | Commit(branch, _, ids) ->
+    List.map(rows, fun r -> if mine(branch, ids, r) then { r with draft = false } else r)
+  | Drop(branch, ids) -> List.filter(rows, fun r -> Bool.not(mine(branch, ids, r)))
+  | Move(from, into, ids) ->
+    List.map(rows, fun r -> if mine(from, ids, r) then { r with branch = into } else r)
+  | _ -> rows
+
+
+/// <param ix> once <param event> touched what <param branch>'s ops <param ids> wrote.
+let __event(ix: Index, branch: String, ids: List<String>, event: Log.Line): Index =
+  let locations =
+    ids
+    |> List.flatMap(fun id -> Dict.get(ix.opNames, branch + "\t" + id) |> Option.withDefault([]))
+    |> List.unique
+
+  let names = List.fold(locations, ix.names, fun(names, l) ->
+    match Dict.get(names, l) with
+    | Some(rows) ->
+      match __touched(rows, event) with
+      | [] -> Dict.remove(names, l)
+      | left -> Dict.set(names, l, left)
+    | None -> names)
+
+  let opNames =
+    match event with
+    | Drop(_, _) -> List.fold(ids, ix.opNames, fun(d, id) -> Dict.remove(d, branch + "\t" + id))
+    | Move(_, into, _) ->
+      List.fold(ids, ix.opNames, fun(d, id) ->
+        match Dict.get(d, branch + "\t" + id) with
+        | Some(ls) -> Dict.set(Dict.remove(d, branch + "\t" + id), into + "\t" + id, ls)
+        | None -> d)
+    | _ -> ix.opNames
+
+  { ix with names = names, opNames = opNames }
+
+
+let __line(ix: Index, line: Log.Line): Index =
+  match line with
+  | Op(op) -> __op(ix, op)
+  | Commit(branch, _, ids) -> __event(ix, branch, ids, line)
+  | Drop(branch, ids) -> __event(ix, branch, ids, line)
+  | Move(from, _, ids) -> __event(ix, from, ids, line)
+  | Branch(id, parent, _, _, _) -> { ix with parents = Dict.set(ix.parents, id, parent) }
+  | _ -> ix
+
+
+/// <param records> folded onto <param ix>.
+let foldOnto(ix: Index, records: List<Log.Record>): Index =
+  List.fold(records, ix, fun(ix, r) -> List.fold(r.lines, ix, fun(ix, l) -> __line(ix, l)))
+
+
+let fold(records: List<Log.Record>): Index =
+  foldOnto(empty(0), records)
+
+
+// -- the saved fold -------------------------------------------------------------------------
+
+let __rowText(r: Row): String =
+  String.join([ r.branch, if r.draft then "1" else "0", r.ts, r.value, display(r.seq), r.op ], " ")
+
+
+let __rowOf(text: String): Option<Row> =
+  match String.split(text, " ") with
+  | [branch, draft, ts, value, seq, op] ->
+    Some(
+      Row
+        { branch = branch
+          draft = draft == "1"
+          ts = ts
+          value = value
+          seq = Int64.parse(seq) |> Result.withDefault(0)
+          op = op })
+  | _ -> None
+
+
+/// <param ix> as the `view` file: a header line, the block index, then one line per key, sorted:
+/// `n <name>`, `t <kind:hash>`, `i <hash>`, `p <branch>`. <param tail> is where the log stood.
+let __saveText(ix: Index, tail: Log.Record): Bytes =
+  let lines =
+    List.flatten(
+      [ Dict.toList(ix.names)
+        |> List.map(fun((l, rows)) -> "n " + l + "\t" + String.join(List.map(rows, __rowText), "|"))
+
+        Dict.toList(ix.targets) |> List.map(fun((t, ls)) -> "t " + t + "\t" + String.join(ls, "|"))
+
+        Dict.toList(ix.items)
+        |> List.map(fun((h, (k, o, n))) ->
+          "i " + h + "\t" + String.join([ k, display(o), display(n) ], " "))
+
+        Dict.toList(ix.parents) |> List.map(fun((b, p)) -> "p " + b + "\t" + p) ])
+    |> List.sort
+
+  // every 64th line starts a block
+  let (blocks, _, _) = List.fold(lines, ([], 0, 0), fun((blocks, at, i), line) ->
+    let key =
+      String.split(line, "\t")
+      |> List.head
+      |> Option.withDefault("")
+
+    let next = at + Bytes.length(Utf8.encode(line)) + 1
+    if i % 64 == 0 then
+      (List.prepend(blocks, key + "\t" + display(at)), next, i + 1)
+    else
+      (blocks, next, i + 1))
+
+  let index = String.join(List.reverse(blocks), "\n") + "\n"
+  let header =
+    String.join(
+      [ "view"
+        "1"
+        display(tail.next)
+        Base16.encodeLowercase(tail.check)
+        display(ix.ops)
+        display(Bytes.length(Utf8.encode(index))) ],
+      " ")
+
+  Utf8.encode(header + "\n" + index + String.join(lines, "\n") + "\n")
+
+
+/// The header of the saved fold: (where the log stood, its check, the ops then, the index's
+/// length), and how long the header line is.
+let __header(): Option<(Int64 * Bytes * Int64 * Int64 * Int64)> =
+  Log.fileSize("view")
+  |> Result.andThen(fun size -> Log.fileRead("view", 0, if size < 160 then size else 160))
+  |> Result.toOption
+  |> Option.andThen(fun b -> Utf8.decode(b) |> Result.toOption)
+  |> Option.andThen(fun text ->
+    match String.split(text, "\n") with
+    | [first, ...] ->
+      match String.split(first, " ") with
+      | ["view", "1", next, check, ops, indexLength] ->
+        match Int64.parse(next), Base16.decode(check), Int64.parse(ops), Int64.parse(
+                indexLength) with
+        | Ok(n), Ok(c), Ok(o), Ok(il) -> Some((n, c, o, il, Bytes.length(Utf8.encode(first)) + 1))
+        | _ -> None
+      | _ -> None
+    | [] -> None)
+
+
+/// The lines of the block of the saved fold that holds <param key>, if any.
+let __block(saved: Saved, key: String): List<String> =
+  let start =
+    saved.blocks
+    |> List.filter(fun((k, _)) -> k <= key)
+    |> List.last
+    |> Option.map(fun((_, at)) -> at)
+
+  let stop =
+    saved.blocks
+    |> List.findFirst(fun((k, _)) -> k > key)
+    |> Option.map(fun((_, at)) -> at)
+    |> Option.withDefault(saved.size)
+
+  match start with
+  | None -> []
+  | Some(start) ->
+    Log.fileRead("view", saved.data + start, stop - start)
+    |> Result.toOption
+    |> Option.andThen(fun b -> Utf8.decode(b) |> Result.toOption)
+    |> Option.map(fun text -> String.split(text, "\n"))
+    |> Option.withDefault([])
+
+
+/// What the saved fold holds at <param key>.
+let __saved(r: Reader, key: String): Option<String> =
+  r.saved
+  |> Option.andThen(fun saved ->
+    __block(saved, key)
+    |> List.findFirst(fun line -> String.startsWith(line, key + "\t"))
+    |> Option.map(fun line -> String.dropFirst(line, String.length(key) + 1)))
+
+
+// -- reading --------------------------------------------------------------------------------
+
+/// Every row at <param location>, on any branch.
+let rowsAt(r: Reader, location: String): List<Row> =
+  let saved =
+    __saved(r, "n " + location)
+    |> Option.map(fun text -> String.split(text, "|") |> List.filterMap(__rowOf))
+    |> Option.withDefault([])
+
+  List.concat(
+    List.fold(r.events, saved, fun(rows, e) -> __touched(rows, e)),
+    Dict.get(r.index.names, location) |> Option.withDefault([]))
+
+
+let namesBinding(r: Reader, target: String): List<String> =
+  let saved =
+    __saved(r, "t " + target)
+    |> Option.map(fun text -> String.split(text, "|"))
+    |> Option.withDefault([])
+
+  List.unique(List.concat(saved, Dict.get(r.index.targets, target) |> Option.withDefault([])))
+
+
+let itemAt(r: Reader, hash: String): Option<(String * Int64 * Int64)> =
+  let saved =
+    __saved(r, "i " + hash)
+    |> Option.andThen(fun text ->
+      match String.split(text, " ") with
+      | [k, o, n] ->
+        match Int64.parse(o), Int64.parse(n) with
+        | Ok(o), Ok(n) -> Some((k, o, n))
+        | _ -> None
+      | _ -> None)
+
+  match saved with
+  | Some(_) -> saved
+  | None -> Dict.get(r.index.items, hash)
+
+
+let parentOf(r: Reader, branch: String): String =
+  match Dict.get(r.index.parents, branch) with
+  | Some(p) -> p
+  | None -> __saved(r, "p " + branch) |> Option.withDefault(__main())
+
+
+// -- the view -------------------------------------------------------------------------------
+
+/// <param branch> and its ancestors, nearest first, ending at main.
+let chain(r: Reader, branch: String): List<String> =
+  __chainFrom(r, branch, [], 64)
+
+
+let __chainFrom(r: Reader, branch: String, acc: List<String>, depth: Int64): List<String> =
+  let main = __main()
+  if branch == main || depth == 0 then
+    List.reverse(List.prepend(acc, main))
+  else
+    __chainFrom(r, parentOf(r, branch), List.prepend(acc, branch), depth - 1)
+
+
+/// The layers <param chain>'s first branch sees, nearest first: (rank, branch, draft).
+let layers(chain: List<String>): List<(Int64 * String * Bool)> =
+  chain
+  |> List.indexedMap(fun(i, b) ->
+    if i == 0 then [ (0, b, true), (1, b, false) ] else [ (2 * i + 1, b, false) ])
+  |> List.flatten
+
+
+/// Whether <param a> answers over <param b> in one layer.
+let newer(a: Row, b: Row): Bool =
+  if a.ts != b.ts then
+    a.ts > b.ts
+  else if a.value != "" != (b.value != "") then
+    a.value != ""
+  else if a.value != b.value then
+    a.value > b.value
+  else
+    a.seq > b.seq
+
+
+/// The row of <param rows> that answers in the layer of <param branch> that <param draft> says.
+let best(rows: List<Row>, branch: String, draft: Bool): Option<Row> =
+  List.fold(rows, None, fun(found, r) ->
+    if r.branch != branch || r.draft != draft then
+      found
+    else
+      match found with
+      | Some(other) when Bool.not(newer(r, other)) -> found
+      | _ -> Some(r))
+
+
+/// The row <param chain>'s view answers with in <param rows>, and its layer's rank.
+let pick(rows: List<Row>, chain: List<String>): Option<(Int64 * Row)> =
+  List.fold(layers(chain), None, fun(found, (rank, b, draft)) ->
+    match found with
+    | Some(_) -> found
+    | None -> best(rows, b, draft) |> Option.map(fun r -> (rank, r)))
+
+
+let locationKey(l: ItemLocation): String =
+  String.join(List.flatten([ [ l.owner ], l.modules, [ l.name ] ]), ".")
+
+
+let locationOf(key: String): Option<ItemLocation> =
+  match String.split(key, ".") with
+  | [owner, ...rest] ->
+    match List.reverse(rest) with
+    | [name, ...modules] ->
+      Some(ItemLocation { owner = owner, modules = List.reverse(modules), name = name })
+    | [] -> None
+  | [] -> None
+
+
+let targetOf(kind: ItemKind, hash: Hash): String =
+  LanguageTools.ProgramTypes.ItemKind.toString(kind)
+  + ":"
+  + LanguageTools.ProgramTypes.hashToString(hash)
+
+
+/// location -> hash for an item of <param kind> on <param branchId>: `pmFind`. A name bound to
+/// another kind holds no <param kind>, whatever an ancestor says.
+let find(r: Reader, branchId: Uuid, kind: ItemKind, location: ItemLocation): Option<Hash> =
+  let wanted = LanguageTools.ProgramTypes.ItemKind.toString(kind)
+  match pick(rowsAt(r, locationKey(location)), chain(r, display(branchId))) with
+  | Some((_, row)) ->
+    match String.split(row.value, ":") with
+    | [k, h] when k == wanted -> Some(LanguageTools.ProgramTypes.Hash.Hash(h))
+    | _ -> None
+  | None -> None
+
+
+/// The names <param target> holds in <param branch>'s view: the nearest layer's first, newest
+/// binding first.
+let namesHolding(r: Reader, branch: String, target: String): List<String> =
+  let chain = chain(r, branch)
+  namesBinding(r, target)
+  |> List.filterMap(fun l ->
+    match pick(rowsAt(r, l), chain) with
+    | Some((rank, row)) when row.value == target -> Some((rank, 0 - row.seq, l))
+    | _ -> None)
+  |> List.sortBy(fun((rank, newest, _)) -> (rank, newest))
+  |> List.map(fun((_, _, l)) -> l)
+
+
+/// Every name <param target> has ever had in <param branch>'s view, live ones first: what an old
+/// version whose name moved on is shown as.
+let namesEverHolding(r: Reader, branch: String, target: String): List<String> =
+  let layers = layers(chain(r, branch))
+  namesBinding(r, target)
+  |> List.flatMap(fun l ->
+    let rows = rowsAt(r, l)
+    List.flatMap(layers, fun((rank, b, draft)) ->
+      let live =
+        best(rows, b, draft)
+        |> Option.map(fun row -> row.seq)
+        |> Option.withDefault(-1)
+
+      rows
+      |> List.filterMap(fun row ->
+        if row.branch == b && row.draft == draft && row.value == target then
+          Some((if row.seq == live then 0 else 1, rank, 0 - row.seq, l))
+        else
+          None)))
+  |> List.sortBy(fun((notLive, rank, newest, _)) -> (notLive, rank, newest))
+  |> List.map(fun((_, _, _, l)) -> l)
+  |> List.unique
+
+
+/// Every name a hash of <param kind> is bound to on <param branchId>: `pmLocations`. Main's names
+/// first, then the ones the branch adds; with none, the names it used to have.
+let locations(r: Reader, branchId: Uuid, kind: ItemKind, hash: Hash): List<ItemLocation> =
+  let target = targetOf(kind, hash)
+  let branch = display(branchId)
+  let main = __main()
+  let first = namesHolding(r, main, target)
+  let more =
+    if branch == main then
+      []
+    else
+      namesHolding(r, branch, target) |> List.filter(fun l -> Bool.not(List.contains(first, l)))
+
+  let named = List.concat(first, more)
+  (if List.isEmpty(named) then namesEverHolding(r, branch, target) else named)
+  |> List.filterMap(locationOf)
+
+
+// -- items ------------------------------------------------------------------------------
+
+/// The op that added item <param hash> of <param kind>, if the store holds one.
+let addedBy(r: Reader, kind: ItemKind, hash: Hash): Option<LanguageTools.ProgramTypes.PackageOp> =
+  let wanted = LanguageTools.ProgramTypes.ItemKind.toString(kind)
+  match itemAt(r, LanguageTools.ProgramTypes.hashToString(hash)) with
+  | Some((k, offset, length)) when k == wanted ->
+    let blob =
+      match r.source with
+      | Live -> Log.fileRead("pack", offset, length)
+      | Dir(path) -> Log.readAt(path + "/pack", offset, length)
+
+    blob
+    |> Result.toOption
+    |> Option.andThen(LanguageTools.BinarySerialization.opOfBlob)
+  | _ -> None
+
+
+let getType(r: Reader, hash: Hash): Option<LanguageTools.ProgramTypes.PackageType.PackageType> =
+  match addedBy(r, ItemKind.Type, hash) with
+  | Some(AddType(t)) -> Some(t)
+  | _ -> None
+
+
+let getValue(r: Reader, hash: Hash): Option<LanguageTools.ProgramTypes.PackageValue.PackageValue> =
+  match addedBy(r, ItemKind.Value, hash) with
+  | Some(AddValue(v)) -> Some(v)
+  | _ -> None
+
+
+let getFn(r: Reader, hash: Hash): Option<LanguageTools.ProgramTypes.PackageFn.PackageFn> =
+  match addedBy(r, ItemKind.Fn, hash) with
+  | Some(AddFn(f)) -> Some(f)
+  | _ -> None
+
+
+let getTrait(r: Reader, hash: Hash): Option<LanguageTools.ProgramTypes.Trait.Trait> =
+  match addedBy(r, ItemKind.Trait, hash) with
+  | Some(AddTrait(t)) -> Some(t)
+  | _ -> None
+
+
+let getTraitImpl(r: Reader, hash: Hash): Option<LanguageTools.ProgramTypes.TraitImpl.TraitImpl> =
+  match addedBy(r, ItemKind.TraitImpl, hash) with
+  | Some(AddTraitImpl(i)) -> Some(i)
+  | _ -> None
+
+
+let getTest(r: Reader, hash: Hash): Option<LanguageTools.ProgramTypes.PackageTest.PackageTest> =
+  match addedBy(r, ItemKind.Test, hash) with
+  | Some(AddTest(t)) -> Some(t)
+  | _ -> None
+
+
+let getSecret(
+  r: Reader,
+  hash: Hash)
+  : Option<LanguageTools.ProgramTypes.PackageSecret.PackageSecret> =
+  match addedBy(r, ItemKind.Secret, hash) with
+  | Some(AddSecret(s)) -> Some(s)
+  | _ -> None
+
+
+// -- opening ----------------------------------------------------------------------------
+
+/// Past this many records after the saved fold, reading saves the fold again.
+val tailLimit = 256
+
+
+/// Keep <param ix>, the fold of the log up to <param last>, for later reads. Nothing depends on it
+/// landing: without it a read folds the whole log again.
+let __save(ix: Index, last: Option<Log.Record>): Unit =
+  match last with
+  | Some(last) ->
+    let _ = Log.fileReplace("view", __saveText(ix, last))
+    ()
+  | None -> ()
+
+
+/// The open store's mirror: its saved fold and the records since, or, when the saved fold is
+/// missing, stale or too far behind, the whole log folded and saved again.
+let load(): Result<Reader, String> =
+  let fromSaved =
+    __header()
+    |> Option.andThen(fun((next, check, ops, indexLength, headerLength)) ->
+      match Log.recordsSince(next, check) with
+      | Ok(tail) when List.length(tail) <= tailLimit ->
+        let blocks =
+          Log.fileRead("view", headerLength, indexLength)
+          |> Result.toOption
+          |> Option.andThen(fun b -> Utf8.decode(b) |> Result.toOption)
+          |> Option.map(fun text ->
+            String.split(text, "\n")
+            |> List.filterMap(fun line ->
+              match String.split(line, "\t") with
+              | [k, at] ->
+                Int64.parse(at)
+                |> Result.toOption
+                |> Option.map(fun a -> (k, a))
+              | _ -> None))
+          |> Option.withDefault([])
+
+        Log.fileSize("view")
+        |> Result.toOption
+        |> Option.map(fun size ->
+          let data = headerLength + indexLength
+          Reader
+            { index = foldOnto(empty(ops), tail)
+              saved =
+                Some(
+                  Saved
+                    { next = next
+                      check = check
+                      data = data
+                      size = size - data
+                      blocks = blocks })
+              events =
+                List.flatMap(tail, fun r ->
+                  List.filter(r.lines, fun l ->
+                    match l with
+                    | Commit(_, _, _) | Drop(_, _) | Move(_, _, _) -> true
+                    | _ -> false))
+              source = Source.Live })
+      | _ -> None)
+
+  match fromSaved with
+  | Some(r) -> Ok(r)
+  | None ->
+    Log.readStore()
+    |> Result.map(fun records ->
+      let ix = fold(records)
+      let _ = __save(ix, List.last(records))
+      Reader { index = ix, saved = None, events = [], source = Source.Live })
+
+
+/// Whether the files <param r> reads are still the ones it opened.
+let __unchanged(r: Reader): Bool =
+  match r.saved with
+  | None -> true
+  | Some(saved) ->
+    match __header() with
+    | Some((next, check, _, _, _)) ->
+      next == saved.next && check == saved.check && Result.isOk(Log.recordsSince(next, check))
+    | None -> false
+
+
+/// What <param f> reads from the open store's mirror, asked again if a file was replaced meanwhile.
+let read(f: Reader -> 'a): Result<'a, String> =
+  match load() with
+  | Error(e) -> Error(e)
+  | Ok(r) ->
+    let answer = f(r)
+    if __unchanged(r) then Ok(answer) else read(f)
+
+
+/// The mirror in <param dir>, folded.
+let loadDir(dir: String): Result<Reader, String> =
+  Log.read(dir)
+  |> Result.map(fun records ->
+    Reader { index = fold(records), saved = None, events = [], source = Source.Dir(dir) })
