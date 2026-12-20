@@ -570,8 +570,8 @@ let more(m: Moved, c: Store.Changes, applied: Option<Store.Applied>): Moved =
         commits =
           m.commits
           + (c.commits
-            |> List.filter(fun k -> List.any(c.ops, fun o -> o.commitHash == Some(k.hash)))
-            |> List.length)
+             |> List.filter(fun k -> List.any(c.ops, fun o -> o.commitHash == Some(k.hash)))
+             |> List.length)
         settled = m.settled
         waiting = m.waiting
         changedUnder = m.changedUnder

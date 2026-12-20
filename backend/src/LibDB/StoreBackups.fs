@@ -201,7 +201,8 @@ let restore
         for (parameter, value) in
           [ "$store", dbPath
             "$id", string (Guid.NewGuid())
-            "$keep", System.Text.Json.JsonSerializer.Serialize(List.toArray keep) ] do
+            "$keep",
+            "[" + (keep |> List.map (fun k -> $"\"{k}\"") |> String.concat ",") + "]" ] do
           cmd.Parameters.AddWithValue(parameter, value) |> ignore<SqliteParameter>
         cmd.ExecuteNonQuery() |> ignore<int>
       copyInto prepared dbPath

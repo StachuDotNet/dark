@@ -559,6 +559,70 @@ let private tornTailIsIgnored =
       dispose store
   }
 
+/// `sync` reads the log while others write it: a read that failed instead of waiting would look like
+/// a log with nothing new.
+let private readsWaitForTheWriter =
+  test "reading the log waits for a record being written" {
+    let store = freshStore ()
+    try
+      let path = Path.Combine(Mirror.dirOf store.path, "log")
+      let writer =
+        new FileStream(
+          path,
+          FileMode.Open,
+          FileAccess.ReadWrite,
+          FileShare.ReadWrite
+        )
+      let fd = int (writer.SafeFileHandle.DangerousGetHandle())
+      Expect.isOk
+        (LibExecution.HostPosix.flock fd LibExecution.HostPosix.LOCK_EX)
+        "the writer has the log"
+      let size =
+        System.Threading.Tasks.Task.Run(fun () -> Mirror.fileSize store.path "log")
+      let first =
+        System.Threading.Tasks.Task.Run(fun () ->
+          Mirror.fileRead store.path "log" 0L 4L)
+      Expect.isFalse (size.Wait 200) "the size waits"
+      Expect.isFalse (first.Wait 200) "the read waits"
+      writer.Dispose()
+      Expect.equal size.Result (Ok (FileInfo path).Length) "then says the size"
+      Expect.equal
+        first.Result
+        (Ok(Array.take 4 (File.ReadAllBytes path)))
+        "and reads the bytes"
+    finally
+      dispose store
+  }
+
+/// Stores written by several processes at once: a writer that couldn't open the log would leave its
+/// record out, and the next write would start the log over, and every sync with it.
+let private writersWaitForEachOther =
+  testTask "writes at once each add a record, and the log goes on" {
+    let store = freshStore ()
+    try
+      scenario store
+      let log = Path.Combine(Mirror.dirOf store.path, "log")
+      let before = File.ReadAllBytes log
+      do!
+        [ 1..40 ]
+        |> List.map (fun i ->
+          System.Threading.Tasks.Task.Run(fun () ->
+            write
+              store
+              [ "UPDATE branches SET name = @name WHERE id = @feature",
+                [ "@name", box $"name {i}"; "@feature", box feature ] ]
+            Expect.isOk (Mirror.fileSize store.path "log") "the log can be read"))
+        |> System.Threading.Tasks.Task.WhenAll
+      let after = File.ReadAllBytes log
+      Expect.equal
+        (Array.take before.Length after)
+        before
+        "what the log held is still there"
+      expectMirrorsTruth store "after writes at once"
+    finally
+      dispose store
+  }
+
 /// The real write paths: authoring, propagation, a commit, a branch, a deprecation, a discard, a
 /// merge, an archive.
 let private cliWritesAreMirrored =
@@ -599,4 +663,6 @@ let tests =
       behindIsCaughtUp
       missingIsMade
       tornTailIsIgnored
+      readsWaitForTheWriter
+      writersWaitForEachOther
       cliWritesAreMirrored ]

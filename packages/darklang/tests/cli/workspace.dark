@@ -1916,7 +1916,7 @@ test workspacePathCompletionIgnoresCase =
     Cli.Workspace.completionsFor(there, t) |> List.map(fun p -> Tuple2.first(p))
 
   Test.all(
-    [ words("view darklang.st") |> Test.equal([ "view Darklang.Stdlib." ])
+    [ words("view darklang.std") |> Test.equal([ "view Darklang.Stdlib." ])
 
       // Expand Stdlib to Darklang.Stdlib regardless of case.
       words("view stdlib") |> Test.equal([ "view Darklang.Stdlib." ])
@@ -1930,7 +1930,7 @@ test workspacePathCompletionIgnoresCase =
       words("view stdlib.nosuchthing.x") |> Test.equal([])
 
       // Preserve correctly capitalized input.
-      words("view Darklang.St") |> Test.equal([ "view Darklang.Stdlib." ]) ])
+      words("view Darklang.Std") |> Test.equal([ "view Darklang.Stdlib." ]) ])
 
 
 // Quoted arguments keep their spaces. Strip outer quotes only from quoted flag values.

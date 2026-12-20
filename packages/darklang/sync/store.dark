@@ -232,28 +232,30 @@ let __read(file: String, offset: Int64, length: Int64): Result<Bytes, Failure> =
   Store.Log.fileRead(file, offset, length) |> Result.mapError(fun e -> Failure.Failed(e))
 
 
-/// The good records of the log after <param since>, None when the log doesn't go on from there.
+/// The good records of the log after <param since>, None when the log doesn't go on from there. A
+/// log that can't be read is an error: taken for an empty one, it would say nothing is new.
 /// A record whose ops a build's seed brought, and that says nothing else, comes back with no
 /// lines: every store of a build holds those, and on a store's first contact they are most of its
 /// log, so they are passed over before their lines are read.
-let __recordsAfter(since: Option<Cursor>): Option<List<Store.Log.Record>> =
+let __recordsAfter(since: Option<Cursor>): Result<Option<List<Store.Log.Record>>, Failure> =
   let (next, check) =
     match since with
     | Some(c) -> (c.next, Base16.decode(c.check) |> Result.withDefault(Bytes.empty))
     | None -> (0, Bytes.fromList([ 0, 0, 0, 0, 0, 0, 0, 0 ]))
 
-  let size = Store.Log.fileSize("log") |> Result.withDefault(0)
-  if next == size then
-    Some([])
-  else if next > size then
-    None
-  else
-    match __read("log", next, size - next) with
-    | Error(_) -> None
-    | Ok(log) ->
-      match __recordsFrom(log, next, 0, check, []) with
-      | [] -> None
-      | found -> Some(found)
+  Store.Log.fileSize("log")
+  |> Result.mapError(fun e -> Failure.Failed(e))
+  |> Result.andThen(fun size ->
+    if next == size then
+      Ok(Some([]))
+    else if next > size then
+      Ok(None)
+    else
+      __read("log", next, size - next)
+      |> Result.map(fun log ->
+        match __recordsFrom(log, next, 0, check, []) with
+        | [] -> None
+        | found -> Some(found)))
 
 
 let __recordsFrom(
@@ -307,9 +309,9 @@ let recordsAfter(since: Option<Cursor>): Int64 =
   match since with
   | None -> 0
   | Some(_) ->
-    __recordsAfter(since)
-    |> Option.map(List.length)
-    |> Option.withDefault(0)
+    match __recordsAfter(since) with
+    | Ok(Some(records)) -> List.length(records)
+    | _ -> 0
 
 
 let cursorOf(r: Store.Log.Record): Cursor =
@@ -433,6 +435,9 @@ type __Fold =
     /// what each row was last written by: true where that came from the store the changes go to
     echo: Dict<String, Bool>
 
+    /// why a blob couldn't be read, if one couldn't
+    unread: Option<Failure>
+
     /// header lines read
     lines: Int64 }
 
@@ -448,6 +453,7 @@ let __emptyFold(): __Fold =
       blobs = Dict.empty
       verdicts = Dict.empty
       echo = Dict.empty
+      unread = None
       lines = 0 }
 
 
@@ -545,7 +551,7 @@ let __line(f: __Fold, r: Store.Log.Record, line: Store.Log.Line): __Fold =
               f.blobs,
               hash,
               Blob { hash = hash, length = length, bytes = Base64.encode(b) }) }
-    | Error(_) -> f
+    | Error(e) -> { f with unread = Some(e) }
   | Unknown(text) ->
     match __verdictFields(text) with
     | [branch, itemName, itemHash, reviewer, verdict, note, createdAt] ->
@@ -609,16 +615,17 @@ let __verdictKey(v: Verdict): String =
 
 
 /// The blob an op line names, from its record or the pack.
-let __blobOf(r: Store.Log.Record, op: Store.Log.OpLine): Option<Bytes> =
+let __blobOf(r: Store.Log.Record, op: Store.Log.OpLine): Result<Option<Bytes>, Failure> =
   match op.blob with
-  | InRecord(offset, length) -> __read("log", r.data + offset, length) |> Result.toOption
-  | InPack(offset, length) -> __read("pack", offset, length) |> Result.toOption
-  | Nowhere -> None
+  | InRecord(offset, length) ->
+    __read("log", r.data + offset, length) |> Result.map(fun b -> Some(b))
+  | InPack(offset, length) -> __read("pack", offset, length) |> Result.map(fun b -> Some(b))
+  | Nowhere -> Ok(None)
 
 
 /// The ops <param f> leaves somewhere, as they travel. An op whose line came before the records
 /// read is fetched from the store and written back as stored.
-let __ops(f: __Fold, keep: (String * __Row) -> Bool): List<Op> =
+let __ops(f: __Fold, keep: (String * __Row) -> Bool): Result<List<Op>, Failure> =
   let rows =
     f.ops
     |> Dict.toList
@@ -644,7 +651,7 @@ let __ops(f: __Fold, keep: (String * __Row) -> Bool): List<Op> =
       |> Dict.fromList
 
   rows
-  |> List.filterMap(fun((key, row)) ->
+  |> List.map(fun((key, row)) ->
     let (branch, id) =
       match String.split(key, "\t") with
       | [b, i] -> (b, i)
@@ -654,35 +661,42 @@ let __ops(f: __Fold, keep: (String * __Row) -> Bool): List<Op> =
       match row.line with
       | Some((line, r)) ->
         __blobOf(r, line)
-        |> Option.map(fun blob ->
-          let op =
-            if List.contains([ "set-name", "unbind", "rename" ], line.kind) then
-              LanguageTools.BinarySerialization.opOfBlob(blob)
-            else
-              None
+        |> Result.map(fun found ->
+          found
+          |> Option.map(fun blob ->
+            let op =
+              if List.contains([ "set-name", "unbind", "rename" ], line.kind) then
+                LanguageTools.BinarySerialization.opOfBlob(blob)
+              else
+                None
 
-          (blob, line.kind, line.ts, op))
+            (blob, line.kind, line.ts, op)))
       | None ->
         Dict.get(fetched, id)
         |> Option.map(fun((op, ts)) ->
           (LanguageTools.BinarySerialization.opToBlob(op), kindOf(op), ts, Some(op)))
+        |> Result.Ok
 
     found
-    |> Option.map(fun((blob, kind, ts, op)) ->
-      Op
-        { id = id
-          branch = branch
-          authoredOn = if row.authoredOn == "" then branch else row.authoredOn
-          blob = Base64.encode(blob)
-          kind = kind
-          commitHash = __optional(row.commit)
-          source = if row.source == "" then "op" else row.source
-          originTs = ts
-          namings =
-            op
-            |> Option.map(namingsOf)
-            |> Option.withDefault([])
-          author = row.author }))
+    |> Result.map(fun found ->
+      found
+      |> Option.map(fun((blob, kind, ts, op)) ->
+        Op
+          { id = id
+            branch = branch
+            authoredOn = if row.authoredOn == "" then branch else row.authoredOn
+            blob = Base64.encode(blob)
+            kind = kind
+            commitHash = __optional(row.commit)
+            source = if row.source == "" then "op" else row.source
+            originTs = ts
+            namings =
+              op
+              |> Option.map(namingsOf)
+              |> Option.withDefault([])
+            author = row.author })))
+  |> Result.collect
+  |> Result.map(fun ops -> List.filterMap(ops, fun o -> o))
 
 
 /// Changes from the records after <param since> to the end of the log, or from the first record
@@ -695,11 +709,22 @@ let changesSince(
   draftsOf: String -> Bool,
   limit: Int64)
   : Result<Changes, Failure> =
-  let (since, records) =
-    match __recordsAfter(since) with
-    | Some(rs) -> (since, rs)
-    | None -> (None, __recordsAfter(None) |> Option.withDefault([]))
+  __recordsAfter(since)
+  |> Result.andThen(fun found ->
+    match found with
+    | Some(records) -> Ok((since, records))
+    | None -> __recordsAfter(None) |> Result.map(fun all -> (None, Option.withDefault(all, []))))
+  |> Result.andThen(fun((since, records)) -> __changesIn(since, records, peer, draftsOf, limit))
 
+
+/// `changesSince`, from the <param records> after <param since>.
+let __changesIn(
+  since: Option<Cursor>,
+  records: List<Store.Log.Record>,
+  peer: String,
+  draftsOf: String -> Bool,
+  limit: Int64)
+  : Result<Changes, Failure> =
   // the seed's ops go to no store, and count toward no page: every store of a build holds them
   let seedIn = fun r ->
     r.lines
@@ -778,7 +803,13 @@ let changesSince(
       | Some(c) -> c
       | None -> Cursor { next = 0, check = "" }
 
-  Ok(
+  let ops =
+    match folded.unread with
+    | Some(e) -> Error(e)
+    | None -> ops
+
+  ops
+  |> Result.map(fun ops ->
     Changes
       { from = LanguageTools.LocalStore.configGet("instance.id") |> Option.withDefault("")
         upTo = upTo
