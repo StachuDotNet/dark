@@ -39,13 +39,13 @@ let int128Text(b: Bytes, at: Int64): (BigInt * Int64) =
 /// bits 16-23 and the sign in bit 31.
 let writeDecimal(out: List<Bytes>, d: Decimal): List<Bytes> =
   let (unscaled, scale) = Decimal.toParts(d)
-  let negative = unscaled < 0
-  let magnitude = if negative then 0 - unscaled else unscaled
-  let word = 4294967296
-  let lo = BigInt.checkedMod(magnitude, word) |> Result.withDefault(0)
-  let rest = BigInt.checkedDivide(magnitude, word) |> Result.withDefault(0)
-  let mid = BigInt.checkedMod(rest, word) |> Result.withDefault(0)
-  let hi = BigInt.checkedDivide(rest, word) |> Result.withDefault(0)
+  let negative = unscaled < 0z
+  let magnitude = if negative then 0z - unscaled else unscaled
+  let word = 4294967296z
+  let lo = BigInt.checkedMod(magnitude, word) |> Result.withDefault(0z)
+  let rest = BigInt.checkedDivide(magnitude, word) |> Result.withDefault(0z)
+  let mid = BigInt.checkedMod(rest, word) |> Result.withDefault(0z)
+  let hi = BigInt.checkedDivide(rest, word) |> Result.withDefault(0z)
   let toInt = fun n -> BigInt.toInt64(n) |> Option.withDefault(0)
   let flags = scale << 16 | (if negative then 2147483648 else 0)
   out
@@ -60,11 +60,11 @@ let readDecimal(b: Bytes, at: Int64): (Decimal * Int64) =
   let (mid, a2) = Binary.Read.u32(b, a1)
   let (hi, a3) = Binary.Read.u32(b, a2)
   let (flags, a4) = Binary.Read.u32(b, a3)
-  let word = 4294967296
+  let word = 4294967296z
   let magnitude =
     (BigInt.fromInt64(hi) * word + BigInt.fromInt64(mid)) * word + BigInt.fromInt64(lo)
 
-  let unscaled = if flags >= 2147483648 then 0 - magnitude else magnitude
+  let unscaled = if flags >= 2147483648 then 0z - magnitude else magnitude
   match Decimal.fromParts(unscaled, flags >> 16 & 255) with
   | Some(d) -> (d, a4)
   | None -> (0.0dec, -1)
@@ -861,14 +861,14 @@ module Expr =
     let head = fun(t, id) -> Binary.Write.u64(Binary.Write.u8(out, t), id)
     match p with
     | EPipeVariable(id, name, args) ->
-      Binary.Write.list(Binary.Write.string(head(0, id), name), args, write)
+      Binary.Write.list(Binary.Write.string(head(0, id), name), args, fun(o, e) -> write(o, e))
     | EPipeLambda(id, pats, body) -> write(writeNonEmpty(head(1, id), pats, LetPattern.write), body)
     | EPipeInfix(id, infix, e, implFn) ->
       FQFnName.writeImplChoice(write(Infix.write(head(2, id), infix), e), implFn)
     | EPipeFnCall(id, name, typeArgs, args, boundImpls) ->
       let o1 = FQFnName.writeResolution(head(3, id), name)
       let o2 = Binary.Write.list(o1, typeArgs, TypeReference.write)
-      let o3 = Binary.Write.list(o2, args, write)
+      let o3 = Binary.Write.list(o2, args, fun(o, e) -> write(o, e))
       Binary.Write.list(o3, boundImpls, FQFnName.writeBoundImpl)
     | EPipeEnum(id, typeName, caseName, fields) ->
       let o1 = FQTypeName.writeResolution(head(4, id), typeName)
@@ -979,7 +979,7 @@ module Expr =
     match t with
     | 0 ->
       let (name, a3) = Binary.Read.string(b, a2)
-      let (args, a4) = Binary.Read.list(b, a3, read)
+      let (args, a4) = Binary.Read.list(b, a3, fun(bs, a) -> read(bs, a))
       (ProgramTypes.PipeExpr.EPipeVariable(id, name, args), a4)
     | 1 ->
       let (pats, a3) = readNonEmpty(b, a2, LetPattern.read)
@@ -993,13 +993,13 @@ module Expr =
     | 3 ->
       let (name, a3) = FQFnName.readResolution(b, a2)
       let (typeArgs, a4) = Binary.Read.list(b, a3, TypeReference.read)
-      let (args, a5) = Binary.Read.list(b, a4, read)
+      let (args, a5) = Binary.Read.list(b, a4, fun(bs, a) -> read(bs, a))
       let (boundImpls, a6) = Binary.Read.list(b, a5, FQFnName.readBoundImpl)
       (ProgramTypes.PipeExpr.EPipeFnCall(id, name, typeArgs, args, boundImpls), a6)
     | 4 ->
       let (typeName, a3) = FQTypeName.readResolution(b, a2)
       let (caseName, a4) = Binary.Read.string(b, a3)
-      let (fields, a5) = Binary.Read.list(b, a4, read)
+      let (fields, a5) = Binary.Read.list(b, a4, fun(bs, a) -> read(bs, a))
       (ProgramTypes.PipeExpr.EPipeEnum(id, typeName, caseName, fields), a5)
     | _ -> (ProgramTypes.PipeExpr.EPipeVariable(id, "", []), -1)
 
