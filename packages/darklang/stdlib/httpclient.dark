@@ -69,7 +69,7 @@ type RequestError =
   /// Occurs when the request method is not invalid.
   | BadMethod
 
-  /// This runtime has no HTTP client: the browser build, for now.
+  /// This runtime makes no HTTP requests: the browser build.
   | NotAvailable
 
   /// Occurs when a request was redirected more times than <fn Middleware.followRedirects> allows
@@ -126,7 +126,8 @@ let toString(e: RequestError): String =
     | IoFailure(authority, detail) -> "Request to " + authority + " failed: " + detail
   | TlsError(message) -> message
   | BadMethod -> "Bad Method"
-  | NotAvailable -> "HTTP isn't available in the browser build yet"
+  | NotAvailable ->
+    "Code in a browser tab can't make HTTP requests; install Dark to run it: curl -fsSL https://wip.darklang.com/install | sh"
   | TooManyRedirects -> "Too many redirects"
   | Decode(message) -> message
   | BadJson(e) -> display(e)

@@ -1057,7 +1057,8 @@ test routerClientSendsInProcess =
 
 test notAvailableSaysWhere =
   Stdlib.HttpClient.toString(Stdlib.HttpClient.RequestError.NotAvailable)
-  |> Stdlib.Test.equal("HTTP isn't available in the browser build yet")
+  |> Stdlib.Test.equal(
+    "Code in a browser tab can't make HTTP requests; install Dark to run it: curl -fsSL https://wip.darklang.com/install | sh")
 
 
 let __hop(

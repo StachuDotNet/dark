@@ -87,9 +87,12 @@ window.dark = (() => {
   return { invoke: call, boot, run, save: () => call("save"), restored: () => restoreOutcome, notice: () => notice, stripAnsi, splitArgv, sideFile, takesTheScreen: (argv) => screenCommands.has(argv[0]) };
 })();
 
-// On the preview host, build.json says which branch and commit this is: a corner banner.
+// On the preview host, build.json says which branch and commit this is, for a corner banner, and
+// where "Install Dark" leads.
 dark.sideFile("build.json").then((b) => {
   if (!b) return;
+  const install = document.getElementById("install");
+  if (install && b.install) install.href = b.install;
   const el = document.createElement("a");
   el.id = "build-banner"; el.href = "/"; el.title = "built " + b.built + " from " + b.sha;
   el.textContent = (b.pr ? "#" + b.pr + " " : "") + b.branch + " @ " + String(b.sha).slice(0, 7);

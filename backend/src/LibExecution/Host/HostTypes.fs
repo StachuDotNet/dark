@@ -233,7 +233,7 @@ type HttpRequestError =
   /// The TLS handshake failed; the message says why, in words to act on.
   | TlsError of message : string
   | BadMethod
-  /// This host has no HTTP client: a browser tab, for now.
+  /// This host makes no HTTP requests: a browser tab.
   | NotAvailable
 
 type HttpResponse =

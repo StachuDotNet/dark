@@ -1423,8 +1423,8 @@ let private execute (run : Execute) : Task<Outcome> =
 ///
 /// Only what genuinely cannot work. Files, directories and environment variables work in the
 /// browser against emscripten's in-memory filesystem (descriptor calls through `HostPosix`'s
-/// managed table, the rest through `System.IO`), nothing of it survives a reload, and HTTP
-/// requests work over `fetch` for hosts that allow it.
+/// managed table, the rest through `System.IO`), and nothing of it survives a reload. HTTP is
+/// refused in `resolveHttp`, with an error Dark code can match on.
 let private browserRefusal (op : Operation) : Option<Outcome> =
   if not (System.OperatingSystem.IsBrowser()) then
     None

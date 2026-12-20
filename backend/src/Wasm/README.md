@@ -120,8 +120,17 @@ shares that origin, so nothing with a cookie or a token may ever be served from 
 - A page of your own in `wwwroot/`, and `landing` pointing at it. `site.js` gives it
   `dark.boot`, `dark.run(argv)` and `dark.invoke`; `eval.html` is the smallest example.
 
-What a preview cannot show is what a tab cannot do: `serve` (no listening socket), OS
-processes, `Exec.spawn`, push. Say so in the PR rather than let a reviewer hunt for it.
+What a preview cannot show is what a tab cannot do: HTTP requests, `serve` (no listening
+socket), OS processes, `Exec.spawn`, push. Say so in the PR rather than let a reviewer hunt for it.
+
+## What a tab may reach
+
+Nothing but its own site. Dark refuses HTTP (`NotAvailable`), and the preview host sends a
+`Content-Security-Policy` with `connect-src 'self'`, so a branch that changes the F# or the pages
+is held to the same. The terminal (xterm.js 5.5.0, addon-fit 0.10.0) is in `wwwroot/xterm/` for that
+reason: the policy allows no CDN. Files are the tab's own, in memory.
+
+    backend/src/Wasm/deploy/preview/test [site-dir]   # on the host: docker and chromium
 
 ## Testing headless
 
@@ -137,6 +146,5 @@ The worker's console comes through too, marked `worker`.
 
 - No push from the tab (no secret ships). Pull from a server is untried.
 - Posix: cwd, env, mkdir, rmdir, unlink, rename, listDir and stat answer through `System.IO`;
-  descriptors, symlinks, chmod, kill and processes answer ENOSYS. HTTP: CORS-enabled public
-  hosts only; the SSRF guard refuses loopback and private ranges here as it does natively.
+  descriptors, symlinks, chmod, kill and processes answer ENOSYS.
 - One thread: `Exec.spawn` and anything else that wants a second thread refuses.

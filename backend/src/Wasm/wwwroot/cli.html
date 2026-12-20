@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Darklang CLI</title>
   <link rel="stylesheet" href="site.css" />
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css" />
+  <link rel="stylesheet" href="xterm/xterm.css" />
   <!-- The store downloads while the runtime does; Boot's fetch of the same URL hits the cache. -->
   <link rel="preload" href="data.db.br" as="fetch" crossorigin="anonymous" />
   <style>
@@ -29,6 +29,7 @@
   <header>
     <h1>Darklang CLI</h1>
     <a href="index.html">home</a>
+    <a id="install" href="https://wip.darklang.com/install" title="For HTTP, your own files, and running programs">Install Dark</a>
     <button id="toggle" type="button" class="on" title="A shell beside the workbench: dark commands, same store">shell</button>
     <span class="status" id="status">loading runtime</span>
   </header>
@@ -37,10 +38,15 @@
     <div id="panel"><div id="shell"></div></div>
   </div>
 
-  <script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.js"></script>
+  <script src="xterm/xterm.js"></script>
+  <script src="xterm/addon-fit.js"></script>
   <script src="site.js"></script>
   <script>
+    // The install address is a script for a shell: a click shows the command, not a download.
+    const install = document.getElementById("install");
+    const installCommand = () => `curl -fsSL ${install.href} | sh`;
+    install.addEventListener("click", (ev) => { ev.preventDefault(); window.prompt("Run this in a terminal:", installCommand()); });
+
     const status = document.getElementById("status");
     const setStatus = (text, cls) => { status.textContent = text; status.className = "status " + (cls || ""); };
 
@@ -184,9 +190,9 @@
       const notSaving = dark.restored().startsWith("newer");
       term.write([
         "\x1b[90mThis is the real CLI and package store, running in your browser tab.",
-        "  works: eval, packages, branches and commits, and HTTP requests to hosts that allow",
-        "         other sites to call them (CORS). Files and env vars live in the tab.",
-        "  not here: running programs, `dark serve`, background `Exec.spawn`, push.",
+        "  works: eval, packages, branches, and commits. Files and env vars live in the tab.",
+        "  not here: HTTP requests, your own files, running programs, `dark serve`, and push.",
+        "            For those, install Dark: " + installCommand(),
         notSaving
           ? "  not saving: your work in this browser is from a newer version, kept for it as it is."
           : "  your work is kept in this browser, and comes back when you reload.",

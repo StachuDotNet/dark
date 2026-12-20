@@ -2,13 +2,15 @@
 # The preview host, from the outside: one fly app, one volume, a directory per site.
 #
 #   preview/host.sh upload <path> [site-dir]   put a published site at <path>
+#   preview/host.sh stage <out> <path> [site-dir]   what an upload would send, into <out>
 #   preview/host.sh remove <path>              take one off
 #   preview/host.sh cleanup [--dry-run]        remove everything but latest and open PRs
 #
 # <path> is pulls/<n> or latest (the newest release; there is only one). site-dir
 # defaults to rundir/wasm-repl/wwwroot after a publish and make-store.sh. Needs flyctl
-# (logged in, or FLY_API_TOKEN), gzip, jq. PREVIEW_APP, PREVIEW_HOST, PREVIEW_REPO override
-# the app, the hostname in the printed URL, and the repo whose PRs cleanup consults.
+# (logged in, or FLY_API_TOKEN), gzip, jq. PREVIEW_APP, PREVIEW_HOST, PREVIEW_REPO,
+# PREVIEW_INSTALL override the app, the hostname in the printed URL, the repo whose PRs cleanup
+# consults, and where the page's "Install Dark" leads.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../../../../.." && pwd)"
@@ -25,24 +27,22 @@ on_host() {
 }
 valid_path() { [[ "$1" =~ ^(pulls/[0-9]+|latest)$ ]] || { echo "path must be pulls/<n> or latest" >&2; exit 2; }; }
 
-upload() {
-  local path="${1:-}" site="${2:-$ROOT/rundir/wasm-repl/wwwroot}"
-  valid_path "$path"
+# The files the host serves for a site, written to <out>.
+stage() {
+  local out="$1" path="$2" site="${3:-$ROOT/rundir/wasm-repl/wwwroot}"
   [[ -f "$site/cli.html" && -d "$site/_framework" && -f "$site/data.db.br" ]] \
     || { echo "no site at $site; publish, then make-store.sh" >&2; exit 1; }
 
-  # Stage: drop symbols, the publish's .br and stale .gz (not the store's), and the raw store,
+  # Drop symbols, the publish's .br and stale .gz (not the store's), and the raw store,
   # whose .br and .gz nginx serves in its place; gzip what is worth it; then drop the
   # _framework originals, since nginx serves the .gz regardless.
-  local ctx; ctx="$(mktemp -d)"
-  # shellcheck disable=SC2064 # expanded now on purpose: ctx is local to this function
-  trap "rm -rf '$ctx'" EXIT
-  cp -R "$site/." "$ctx/site/"
-  find "$ctx/site" \( -name '*.pdb' -o \( -name '*.gz' ! -name 'data.db.gz' \) -o -path '*/_framework/*.br' \) -delete
-  rm -f "$ctx/site/data.db"
-  find "$ctx/site" -type f \( -name '*.wasm' -o -name '*.js' -o -name '*.json' -o -name '*.html' \
+  mkdir -p "$out"
+  cp -R "$site/." "$out/"
+  find "$out" \( -name '*.pdb' -o \( -name '*.gz' ! -name 'data.db.gz' \) -o -path '*/_framework/*.br' \) -delete
+  rm -f "$out/data.db"
+  find "$out" -type f \( -name '*.wasm' -o -name '*.js' -o -name '*.json' -o -name '*.html' \
     -o -name '*.css' -o -name '*.dat' \) -size +1k -exec gzip -k -f -6 {} +
-  find "$ctx/site/_framework" -name '*.gz' | while read -r gz; do rm -f "${gz%.gz}"; done
+  find "$out/_framework" -name '*.gz' | while read -r gz; do rm -f "${gz%.gz}"; done
 
   # build.json: who this is, for the banner and the directory. CI sets PREVIEW_*; locally
   # git answers. A showcase.json in the site names the directory card's landing page.
@@ -51,9 +51,18 @@ upload() {
   jq -n --arg branch "${PREVIEW_BRANCH:-$(git -C "$ROOT" branch --show-current)}" \
         --arg sha "${PREVIEW_SHA:-$(git -C "$ROOT" rev-parse HEAD)}" \
         --arg pr "${PREVIEW_PR:-}" --arg title "${PREVIEW_TITLE:-}" --arg author "${PREVIEW_AUTHOR:-}" \
-        --arg built "$(date -u +%Y-%m-%dT%H:%MZ)" --arg path "$path" --argjson sc "$showcase" \
-        '{$branch, $sha, $pr, $title, $author, $built, $path,
-          showcase: ($sc.title // ""), landing: ($sc.landing // "cli.html")}' > "$ctx/site/build.json"
+        --arg built "$(date -u +%Y-%m-%dT%H:%MZ)" --arg path "$path" --arg install "${PREVIEW_INSTALL:-https://wip.darklang.com/install}" --argjson sc "$showcase" \
+        '{$branch, $sha, $pr, $title, $author, $built, $path, $install,
+          showcase: ($sc.title // ""), landing: ($sc.landing // "cli.html")}' > "$out/build.json"
+}
+
+upload() {
+  local path="${1:-}"
+  valid_path "$path"
+  local ctx; ctx="$(mktemp -d)"
+  # shellcheck disable=SC2064 # expanded now on purpose: ctx is local to this function
+  trap "rm -rf '$ctx'" EXIT
+  stage "$ctx/site" "$path" "${@:2}"
   echo "uploading $(du -sh "$ctx/site" | cut -f1)"
 
   # Extract beside the live directory, then rename in, so a half-upload is never served.
@@ -95,6 +104,6 @@ cleanup() {
 }
 
 case "${1:-}" in
-  upload|remove|cleanup) "$@" ;;
+  stage|upload|remove|cleanup) "$@" ;;
   *) sed -n '2,/^set /p' "$0" | sed '$d;s/^# \{0,1\}//'; exit 2 ;;
 esac
